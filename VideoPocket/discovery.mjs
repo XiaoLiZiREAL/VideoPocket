@@ -31,7 +31,7 @@ function cleanHttp(value) {
 
 function classify(value, contentType, dom = false) {
   const url = cleanHttp(value);
-  if (!url) return null;
+  if (!url || (url.hostname==='lf-douyin-pc-web.douyinstatic.com' && url.pathname==='/obj/douyin-pc-web/uuu_265.mp4')) return null;
   const type = (contentType || '').split(';')[0].trim().toLowerCase();
   const path = url.pathname;
   if (type === 'application/dash+xml' || (/\.mpd$/i.test(path) && !/html|json/.test(type))) {

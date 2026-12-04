@@ -85,8 +85,12 @@
     video.addEventListener('emptied', () => encrypted.delete(video));
   }
 
+  function douyinTestVideo(video){
+    return /^https:\/\/lf-douyin-pc-web\.douyinstatic\.com\/obj\/douyin-pc-web\/uuu_265\.mp4(?:[?#]|$)/.test(video.currentSrc || video.getAttribute('src') || '');
+  }
   function mediaSource(video) {
     if (video.srcObject) return {url: '', type: ''};
+    if(douyinTestVideo(video))return {url:'',type:''};
     const sources = Array.from(video.querySelectorAll(':scope > source[src]'));
     // A selected blob is a stream handle. Alternative <source> tags may describe a
     // different version, so only use a fallback before the browser has selected one.
@@ -177,7 +181,7 @@
 
   // Walk open component trees only when the toolbar requests a fresh inventory.
   function videosIn(root, result) {
-    for (const video of root.querySelectorAll('video')) result.push(video);
+    for (const video of root.querySelectorAll('video')) if(!douyinTestVideo(video))result.push(video);
     const elements = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
     while (elements.nextNode()) {
       const shadow = elements.currentNode.shadowRoot;
@@ -794,7 +798,7 @@
   }
 
   function show(video) {
-    if (hudHidden || !video?.isConnected || protectedVideo(video)) { dismiss(); return; }
+    if (hudHidden || !video?.isConnected || douyinTestVideo(video) || protectedVideo(video)) { dismiss(); return; }
     if (!hudKnown) {
       if (!hudQuery) {
         hudQuery = chrome.runtime.sendMessage({type: 'VP_QUERY_HUD'}).then(result => {

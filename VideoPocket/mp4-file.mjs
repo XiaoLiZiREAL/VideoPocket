@@ -59,6 +59,7 @@ export async function readVideoFile(url,makeSink,request,size,onProgress,kind,pe
     signal.throwIfAborted();
     if(pending)signal.addEventListener('abort',()=>pending.controller.abort(),{once:true});
     const response = pending?.response ?? await fetch(url,{...request,credentials:'omit',signal});
+    if([401,403].includes(response.status))throw Error('网站未允许下载这个文件（HTTP '+response.status+'）。');
     const declaredSize=response.headers.get('Content-Length');
     const encoding=response.headers.get('Content-Encoding')?.trim().toLowerCase();
     if (size === undefined && declaredSize !== null && (!encoding || encoding==='identity')) {

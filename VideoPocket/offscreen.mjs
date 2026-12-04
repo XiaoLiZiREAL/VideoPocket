@@ -1,3 +1,4 @@
+import {saveDouyinPost} from './douyin.mjs';
 import {listenForPages} from './page-lookup.mjs';
 const takeResponse=listenForPages();
 import {waitForPublicPlayer} from './x-public-player.mjs';
@@ -210,13 +211,13 @@ async function assemble(job, source) {
   }
 }
 
-async function saveFileLink({url,original,kind,exactFile,pending,tikTokPage},{signal,onProgress}) {
+async function saveFileLink({url,original,kind,exactFile,pending,tikTokPage,douyinPage},{signal,onProgress}) {
   // Web Crypto reads the complete file into memory for the final digest.
   if (original && (!Number.isSafeInteger(original.size) || original.size < 32 || original.size > 100_000_000)) {
     throw Error('原片大小超出校验范围，请在帖子中播放后保存。');
   }
   const request={redirect:original || exactFile?'error':'follow',referrerPolicy:'no-referrer',signal};
-  const file=tikTokPage ? await saveTikTokShare(tikTokPage,createRecordingSink,signal,onProgress) : await readVideoFile(url,createRecordingSink,request,original?.size,onProgress,kind,pending);
+  const file=douyinPage ? await saveDouyinPost(douyinPage,createRecordingSink,signal,onProgress) : tikTokPage ? await saveTikTokShare(tikTokPage,createRecordingSink,signal,onProgress) : await readVideoFile(url,createRecordingSink,request,original?.size,onProgress,kind,pending);
   if (original) {
     try { await verifyBlueskyBlob(file.blob,original.cid,signal); }
     catch (error) { await file.clean?.(); throw error; }
@@ -224,7 +225,7 @@ async function saveFileLink({url,original,kind,exactFile,pending,tikTokPage},{si
   return {blob:new Blob([file.blob],{type:'video/'+kind}),cleanup:file.clean,ext:kind};
 }
 
-function startAssembly({tabId, resultTabId, helperToken, title, url, kind, pair, original, exactFile, tikTokPage, responseToken, linkScope = false, pageToken, documentId, frameId, cctvPlayer, cctvPlaylist, liveEdges, owner}) {
+function startAssembly({tabId, resultTabId, helperToken, title, url, kind, pair, original, exactFile, tikTokPage, douyinPage, responseToken, linkScope = false, pageToken, documentId, frameId, cctvPlayer, cctvPlaylist, liveEdges, owner}) {
   if (assembly) throw new Error('正在保存另一个视频，请等待完成或先取消。');
   if (!['dash', 'hls', 'bili','mp4','webm'].includes(kind)) throw new Error('无法识别视频格式。');
   if (!Number.isInteger(tabId) || (kind === 'bili' ? !pair : !/^https?:\/\//i.test(url))) {
@@ -235,7 +236,7 @@ function startAssembly({tabId, resultTabId, helperToken, title, url, kind, pair,
   }};
   const pending=responseToken?takeResponse(responseToken,url,kind):null;
   assembly = job;
-  void assemble(job, kind === 'bili' ? pair : ['mp4','webm'].includes(kind) ? {url,original,kind,exactFile,pending,tikTokPage} : url);
+  void assemble(job, kind === 'bili' ? pair : ['mp4','webm'].includes(kind) ? {url,original,kind,exactFile,pending,tikTokPage,douyinPage} : url);
 }
 
 async function matchManifest({kind, url, evidence, duration, compatibilityOnly, hlsGroup, liveTimeline, cctvPlayer, collectEdges}) {

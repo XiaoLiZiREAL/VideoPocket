@@ -1,3 +1,4 @@
+import {douyinPost} from './douyin.mjs';
 import {weiboLink,inspectWeiboPost} from './weibo-link.mjs';
 import {redditLink,redditSource,redditPageSource} from './reddit.mjs';
 import {biliTabAvailable,downloadBiliInBackground,installBiliTabTracking,recoverBiliTabs,releaseBiliTab} from './bili-background.mjs';
@@ -598,6 +599,18 @@ async function handlePopup(msg) {
         return {ok:result?.ok===true,accepted:result?.ok===true};
       }
       return {ok:true,needsPost:true,page:post.page};
+    }
+    case "DOUYIN_LINK_SAVE": {
+      const post=douyinPost(msg.page);
+      if(!post)throw Error('请输入抖音视频链接。');
+      const tab=await chrome.tabs.get(tabId);await ensureEngine();
+      if(msg.current){
+        const [active]=await chrome.tabs.query({active:true,lastFocusedWindow:true});
+        if(active?.id!==tabId || douyinPost(active.url)?.id!==post.id || (active.pendingUrl && douyinPost(active.pendingUrl)?.id!==post.id))
+          throw Error('抖音作品已切换，请重新打开视频口袋。');
+      }
+      const job=await engine('assemble',{kind:'mp4',url:post.page,title:'抖音 '+post.id,douyinPage:post.page,tabId,linkScope:tab.incognito?'private':'normal'});
+      return {ok:true,accepted:true,jobId:job.assembly?.id};
     }
     case "TIKTOK_LINK_SAVE": {
       const post=tikTokPostLink(msg.page);

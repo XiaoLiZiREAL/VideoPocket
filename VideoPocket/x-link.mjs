@@ -1,3 +1,4 @@
+import {douyinPost,douyinShort,resolveDouyinShort} from './douyin.mjs';
 import {weiboLink} from './weibo-link.mjs';
 import {tikTokShort,tikTokShortHost,resolveTikTokShort} from './tiktok-short.mjs';
 import {tikTokPostLink} from './tiktok.mjs';
@@ -69,13 +70,15 @@ async function findPost(page,pickedUrl) {
   const reddit=redditLink(address);
   const ttShort=!page && tikTokShort(address);
   let tt=!page && tikTokPostLink(address);
+  const dyShort=!page && douyinShort(address);
+  let dy=douyinPost(address);
   const wb=weiboLink(address);
   const clip=!page && streamablePage(address);
   const bluesky=blueskyPostLink(address);
   const bili=!page && biliShare(address);
   const file=!page && !isXShortHost(address) && !tikTokShortHost(address) && mediaLink(address);
-  const webpage=!wb && !page && !ttShort && !tikTokShortHost(address) && !tt && !short && !post && !reddit && !clip && !file && !bluesky && !bili && otherVideoPage(address);
-  if(!wb && !ttShort && !tt && !short && !post && !reddit && !clip && !file && !bluesky && !bili && !webpage){
+  const webpage=!dyShort && !dy && !wb && !page && !ttShort && !tikTokShortHost(address) && !tt && !short && !post && !reddit && !clip && !file && !bluesky && !bili && otherVideoPage(address);
+  if(!dyShort && !dy && !wb && !ttShort && !tt && !short && !post && !reddit && !clip && !file && !bluesky && !bili && !webpage){
     status.textContent='请粘贴完整的视频网页、文件链接或分享文字。';input.focus();return;
   }
   const version = generation;
@@ -83,6 +86,11 @@ async function findPost(page,pickedUrl) {
   submit.disabled = true;
   status.textContent = bili ? '正在准备 B 站视频，必要时会打开静音后台标签页…' : clip || file ? '正在读取链接…' : '正在读取公开帖子，请保持面板打开…';
   try {
+    if(dyShort){
+      const target=await resolveDouyinShort(dyShort,active.signal);
+      if(generation!==version)return;
+      dy=douyinPost(target);
+    }
     if(ttShort){
       const target=await resolveTikTokShort(ttShort,active.signal);
       if(generation!==version)return;
@@ -171,13 +179,13 @@ async function findPost(page,pickedUrl) {
       }
       return;
     }
-    if (wb || tt || clip || file || reddit) {
+    if (dy || wb || tt || clip || file || reddit) {
       input.disabled=true;
       try {
         const [tab]=await chrome.tabs.query({active:true,lastFocusedWindow:true});
         if(generation!==version)return;
         if(page && tab?.id!==page.id)throw Error('当前标签页已切换，请重新打开视频口袋。');
-        const message=wb ? {type:'WEIBO_LINK_SAVE',page:wb.page} : tt ? {type:'TIKTOK_LINK_SAVE',page:tt.page} : reddit ? {type:'REDDIT_LINK_SAVE',page:address,current:!!page} : file ? {type:'MEDIA_LINK_SAVE',url:file.url} : {type:'STREAMABLE_LINK_SAVE',page:clip};
+        const message=dy ? {type:'DOUYIN_LINK_SAVE',page:dy.page,current:!!page} : wb ? {type:'WEIBO_LINK_SAVE',page:wb.page} : tt ? {type:'TIKTOK_LINK_SAVE',page:tt.page} : reddit ? {type:'REDDIT_LINK_SAVE',page:address,current:!!page} : file ? {type:'MEDIA_LINK_SAVE',url:file.url} : {type:'STREAMABLE_LINK_SAVE',page:clip};
         const reply=await chrome.runtime.sendMessage({...message,tabId:tab?.id});
         if(wb && reply?.needsPost && generation===version){
           const open=document.createElement('a');open.href=wb.page;open.target='_blank';open.rel='noopener noreferrer';open.textContent='打开微博原帖';
@@ -219,7 +227,7 @@ async function findPost(page,pickedUrl) {
 }
 export function downloadCurrentPost(tab) {
   const post = parseXPostLink(tab.url);
-  if ((!post && !blueskyPostLink(tab.url) && !redditLink(tab.url)) || submit.disabled) return;
+  if ((!post && !douyinPost(tab.url) && !blueskyPostLink(tab.url) && !redditLink(tab.url)) || submit.disabled) return;
   return findPost({id:tab.id,url:tab.url,ordinal:post?.ordinal});
 }
 form.addEventListener('submit', event => { event.preventDefault(); void findPost(); });
@@ -235,7 +243,7 @@ window.addEventListener('paste',event=>{
   if(event.defaultPrevented || submit.disabled || input.disabled ||
      event.target?.closest?.('input,textarea,[contenteditable]:not([contenteditable="false"])'))return;
   const text=event.clipboardData?.getData('text/plain');
-  if(!text || text.length>32768 || !(/https?:\/\/\S/i.test(text) || xShortLink(text) || tikTokShort(text) || biliShare(text) || parseXPostLink(text)))return;
+  if(!text || text.length>32768 || !(/https?:\/\/\S/i.test(text) || xShortLink(text) || douyinShort(text) || tikTokShort(text) || biliShare(text) || parseXPostLink(text)))return;
   event.preventDefault();
   reset();
   document.getElementById('x-links').open=true;
