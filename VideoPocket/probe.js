@@ -23,6 +23,7 @@
   let hudQuery;
   let pageJob;
   const recordingOffers = new WeakMap();
+  const downloadAttempts = new WeakMap();
   let playerCapture;
 
   function httpAddress(value) {
@@ -353,13 +354,30 @@
 
   chrome.runtime.onMessage.addListener((message, sender, respond) => {
     if (sender.id !== chrome.runtime.id) return;
+    if (message?.type === 'VP_DOWNLOAD_FAILED') {
+      const videos = [];
+      videosIn(document,videos);
+      const video = videos.find(v => downloadAttempts.get(v)?.id === message.attemptId);
+      if (video) {
+        const attempt = downloadAttempts.get(video);
+        attempt.failed = true;
+        const offered = offerRecording(video,attempt.stamp,true);
+        if (!offered && video.paused && sameVideo(video,attempt.stamp)) {
+          video.addEventListener('playing', () => {
+            if (downloadAttempts.get(video) === attempt) offerRecording(video,attempt.stamp,true);
+          }, {once:true});
+        }
+      }
+      respond({ok:true});
+      return;
+    }
     if (message?.type === 'VP_START_PLAYER') {
       const videos = [];
       videosIn(document,videos);
       const video = videos.find(v => playerTargets.get(v)?.key === message.key);
       if (!video) { respond({ok:false,error:'播放器已切换，请刷新后再录制。'}); return; }
-      startPlayerCapture(video,playerTargets.get(video).stamp).then(() => respond({ok:true}),
-        error => respond({ok:false,error:error.message}));
+      startPlayerCapture(video,playerTargets.get(video).stamp,message.videoOnly === true).then(() => respond({ok:true}),
+        error => respond({ok:false,error:error.message,code:error.code}));
       return true;
     }
     if (message?.type === 'VP_PLAYER_ALIVE') {
@@ -434,24 +452,44 @@
       video.srcObject === stamp.stream && video.poster === stamp.poster && loadTimes.get(video) === stamp.since;
   }
 
+  function localId() {
+    return Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2,'0')).join('');
+  }
+
+  function offerRecording(video, stamp, failed = false) {
+    if (playerCapture || protectedVideo(video) || !sameVideo(video,stamp)) return false;
+    const canRecord = globalThis.videoPocketPlayerRecording?.canOffer(video);
+    if (canRecord && !sameVideo(video,recordingOffers.get(video))) recordingOffers.set(video,stamp);
+    if (activeVideo === video && (failed || canRecord)) {
+      show(video);
+      const hint = canRecord ? '点画面上的录制按钮，从现在开始保存。' : '点工具栏里的「视频口袋」录制当前标签页。';
+      showMessage((failed ? '下载失败。' : '') + hint);
+    }
+    return !!canRecord;
+  }
+
   async function recordingMessage(message) {
     const result = await chrome.runtime.sendMessage(message);
     if (!result?.ok) throw new Error(result?.error || '录制连接已断开，请重新播放后再试。');
     return result;
   }
 
-  async function startPlayerCapture(video, stamp = recordingOffers.get(video)) {
+  async function startPlayerCapture(video, stamp = recordingOffers.get(video), videoOnly = false) {
     const recorder = globalThis.videoPocketPlayerRecording;
     if (!sameVideo(video,stamp) || !recorder?.canOffer(video) || playerCapture) {
       throw new Error('请重新选择正在播放的视频。');
     }
+    if (videoOnly && (!recordingOffers.get(video)?.videoOnly || !sameVideo(video,recordingOffers.get(video)))) {
+      throw new Error('播放器已变化，请重新选择录制方式。');
+    }
     recordingOffers.delete(video);
-    const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2,'0')).join('');
+    const id = localId();
     const capture = {id, video, stamp};
     playerCapture = capture;
     let nextIndex = 0;
     try {
       capture.session = await recorder.start(video, {
+        videoOnly,
         protectedVideo:() => protectedVideo(video),
         isCurrent:() => sameVideo(video,stamp),
         async onReady() {
@@ -487,12 +525,17 @@
       else if (capture.stopRequested) capture.session.stop();
     } catch (error) {
       if (playerCapture === capture) playerCapture = null;
+      if (error.code === 'PLAYER_VIDEO_ONLY_AVAILABLE' && sameVideo(video,stamp) && !protectedVideo(video)) {
+        recordingOffers.set(video,{...stamp,videoOnly:true});
+      } else if (error.code === 'PLAYER_AUDIO_AVAILABLE' && sameVideo(video,stamp) && !protectedVideo(video)) {
+        recordingOffers.set(video,{...stamp,videoOnly:false});
+      }
       if (activeVideo === video) show(video);
       throw error;
     }
     if (activeVideo === video && playerCapture === capture) {
       show(video);
-      showMessage('只录这条视频，从现在开始。想提前结束，点「停止并保存」。');
+      showMessage(videoOnly ? '正在只录画面。要结束，点「停止并保存」。' : '只录这条视频，从现在开始。想提前结束，点「停止并保存」。');
     }
   }
 
@@ -525,7 +568,7 @@
         pageJob = null;
         if (activeVideo === video) {
           show(video);
-          if (result?.message || result?.error) showMessage(result.message || result.error);
+          if ((result?.message || result?.error) && !sameVideo(video,recordingOffers.get(video))) showMessage(result.message || result.error);
         }
         return;
       }
@@ -555,7 +598,8 @@
         return;
       }
       if (sameVideo(video,recordingOffers.get(video))) {
-        await startPlayerCapture(video);
+        const offer = recordingOffers.get(video);
+        await startPlayerCapture(video,offer,offer.videoOnly === true);
         return;
       }
       if (jobLabel(video)) {
@@ -573,17 +617,14 @@
         if (await blobFormat(video, current)) url = current;
       }
       if (!url) showMessage('正在查找这条视频…');
-      const response = await chrome.runtime.sendMessage(url ? {type: 'PAGE_SAVE', url} :
-        {type: 'PAGE_SAVE_CURRENT', playerSrc: mediaSource(video).url});
+      const attempt = {id:localId(),stamp};
+      downloadAttempts.set(video,attempt);
+      const response = await chrome.runtime.sendMessage(url ? {type: 'PAGE_SAVE', url, attemptId:attempt.id} :
+        {type: 'PAGE_SAVE_CURRENT', playerSrc:mediaSource(video).url, attemptId:attempt.id});
+      if (attempt.failed) return;
       if (response?.jobId) trackJob(response.jobId, video, source, stream);
       if (video === activeVideo) {
-        if (response?.offerPlayerRecording && !playerCapture && sameVideo(video,stamp) && !protectedVideo(video) &&
-            globalThis.videoPocketPlayerRecording?.canOffer(video)) {
-          recordingOffers.set(video,stamp);
-          show(video);
-          showMessage('点「录制这条视频」，从现在开始保存。');
-          return;
-        }
+        if (response?.offerPlayerRecording && offerRecording(video,stamp)) return;
         showMessage(response?.message || response?.error || (response?.ok ? '已提交' : '请打开工具栏中的扩展查看'));
       }
     } catch (error) { showMessage(error?.message || '请打开工具栏中的扩展查看'); }
@@ -653,7 +694,8 @@
     if (activeVideo !== video) notice.textContent = '';
     activeVideo = video;
     let label = jobLabel(video) || (explicitUrl(video) ? '下载视频' : '保存视频');
-    if (sameVideo(video,recordingOffers.get(video))) label = '录制这条视频';
+    const offer = recordingOffers.get(video);
+    if (sameVideo(video,offer)) label = offer.videoOnly ? '只录画面' : '录制这条视频';
     if (playerCapture?.video === video) label = playerCapture.stopRequested ? '正在保存…' : '停止并保存';
     button.lastElementChild.textContent = label;
     overlay.style.setProperty('display', 'block', 'important');

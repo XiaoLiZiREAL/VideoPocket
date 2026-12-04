@@ -2,6 +2,7 @@ import {saveHls, matchHlsEvidence, matchHlsGroup, checkHlsCompatibility} from '.
 import {saveDash, saveDeclaredPair, canReadDeclaredPair, matchDashEvidence} from './dash.mjs';
 import {TabRecording} from './tab-recording.mjs';
 import {PlayerRecordingSink} from './player-recording-sink.mjs';
+import {LiveStorageError} from './live-hls.mjs';
 
 let recordingJob = null;
 let assembly = null;
@@ -19,8 +20,8 @@ function tellWorker(message) {
   return chrome.runtime.sendMessage({to: 'worker', ...message});
 }
 
-function notice(tabId, message, failed = false, jobId) {
-  void tellWorker({type: 'ENGINE_NOTICE', tabId, message, failed, jobId}).catch(() => {});
+function notice(tabId, message, failed = false, jobId, owner) {
+  void tellWorker({type: 'ENGINE_NOTICE', tabId, message, failed, jobId, owner}).catch(() => {});
 }
 
 async function release(url) {
@@ -155,7 +156,7 @@ async function readFromTab(token, {url, range}, limit, signal) {
 async function assemble(job, source) {
   const {signal} = job.control;
   const {tabId, title} = job.progress;
-  let message, failed = false;
+  let message, failed = false, offerRecording = false;
   try {
     const save = {dash: saveDash, hls: saveHls, bili: saveDeclaredPair}[job.progress.kind];
     const file = await save(source, {
@@ -180,20 +181,22 @@ async function assemble(job, source) {
   } catch (error) {
     failed = !signal.aborted;
     message = failed ? error.message || '分段视频保存失败。' : '已取消分段视频下载。';
+    offerRecording = failed && !job.finish.signal.aborted && job.progress.phase !== 'saving' &&
+      !(error instanceof LiveStorageError) && error.name !== 'NotAllowedError' && !/受保护|加密|播放保护/.test(message);
   } finally {
     if (assembly === job) assembly = null;
     if (job.pageToken) void tellWorker({type: 'ENGINE_RANGE_END', token: job.pageToken}).catch(() => {});
-    notice(tabId, message || '', failed, job.progress.id);
+    notice(tabId, message || '', failed, job.progress.id, offerRecording ? job.owner : undefined);
   }
 }
 
-function startAssembly({tabId, title, url, kind, pair, pageToken, documentId, frameId, cctvPlayer, liveEdges}) {
+function startAssembly({tabId, title, url, kind, pair, pageToken, documentId, frameId, cctvPlayer, liveEdges, owner}) {
   if (assembly) throw new Error('正在合并另一个视频，请等待完成或先取消。');
   if (!['dash', 'hls', 'bili'].includes(kind)) throw new Error('无法识别视频格式。');
   if (!Number.isInteger(tabId) || (kind === 'bili' ? !pair : !/^https?:\/\//i.test(url))) {
     throw new Error('视频地址无效，请重新播放后重试。');
   }
-  const job = {control: new AbortController(), finish: new AbortController(), pageToken, cctvPlayer, liveEdges, progress: {
+  const job = {control: new AbortController(), finish: new AbortController(), pageToken, cctvPlayer, liveEdges, owner, progress: {
     id: crypto.randomUUID(), tabId, title, kind, documentId, frameId, needsPage: !!pageToken, done: 0, total: 0, phase: 'fetching'
   }};
   assembly = job;

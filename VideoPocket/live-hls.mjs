@@ -3,6 +3,8 @@ import {createLiveMp4Clock} from './live-mp4.mjs';
 const byteLimit = 4 * 1024 ** 3;
 let directoryReady;
 
+export class LiveStorageError extends Error {}
+
 async function spoolDirectory() {
   const root = await navigator.storage.getDirectory();
   const dir = await root.getDirectoryHandle('video-pocket-live', {create:true});
@@ -25,7 +27,7 @@ export async function createSpool(ext) {
     return {
       async write(data) {
         try { await writer.write(data); }
-        catch { throw new Error('直播临时文件写入失败，请检查磁盘剩余空间。'); }
+        catch { throw new LiveStorageError('直播临时文件写入失败，请检查磁盘剩余空间。'); }
       },
       async finish() {
         try {
@@ -33,7 +35,7 @@ export async function createSpool(ext) {
           const file = await handle.getFile();
           const type = ext === 'ts' ? 'video/mp2t' : 'video/mp4';
           return {blob:file.slice(0, file.size, type), ext, cleanup};
-        } catch { throw new Error('直播临时文件未能保存，请检查磁盘剩余空间。'); }
+        } catch { throw new LiveStorageError('直播临时文件未能保存，请检查磁盘剩余空间。'); }
       },
       async abort() {
         await writer.abort().catch(() => {});
@@ -42,7 +44,7 @@ export async function createSpool(ext) {
     };
   } catch {
     if (dir && name) await dir.removeEntry(name).catch(() => {});
-    throw new Error('浏览器无法建立直播临时文件，请检查可用空间或使用标签页录制。');
+    throw new LiveStorageError('浏览器无法建立直播临时文件，请检查磁盘剩余空间。');
   }
 }
 

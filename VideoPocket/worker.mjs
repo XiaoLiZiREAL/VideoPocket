@@ -120,6 +120,14 @@ async function release(url) {
   if (url && await engineExists()) await engine("release", {url});
 }
 
+// The isolated script remembers which video submitted this attempt. A reused
+// player or a different document will ignore a late failure.
+async function offerAfterFailure(tabId, owner) {
+  if (!owner?.documentId || !owner.attemptId) return;
+  await chrome.tabs.sendMessage(tabId, {type:"VP_DOWNLOAD_FAILED", attemptId:owner.attemptId},
+    {documentId:owner.documentId}).catch(() => {});
+}
+
 async function finishDownload(id) {
   // A completion event may arrive during the initial "still in progress"
   // lookup. Queue a fresh lookup so that the last event always takes effect.
@@ -129,21 +137,35 @@ async function finishDownload(id) {
     const task = (await chrome.storage.session.get(key))[key];
     if (!task) return;
     const [download] = await chrome.downloads.search({id});
-    if (download?.state === "in_progress") return;
-    if (download?.state === "interrupted" && download.canResume && download.error !== "USER_CANCELED") {
+    const wrongType = !task.blob && /^(?:text\/html|application\/(?:json|xhtml\+xml))\b/i.test(download?.mime || "");
+    if (download?.state === "in_progress") {
+      if (wrongType && !task.rejectedType) {
+        await chrome.storage.session.set({[key]:{...task,rejectedType:true}});
+        await chrome.downloads.cancel(id).catch(() => {});
+      }
+      return;
+    }
+    if (!task.rejectedType && download?.state === "interrupted" && download.canResume && download.error !== "USER_CANCELED") {
       await notice(task.tabId, "下载已中断。可在浏览器下载记录中继续，请先保持浏览器打开。", true, id, task.jobId);
+      if (task.owner && !task.offered && /^(?:NETWORK_|SERVER_)/.test(download.error || "")) {
+        await chrome.storage.session.set({[key]:{...task,offered:true}});
+        await offerAfterFailure(task.tabId,task.owner);
+      }
       return;
     }
     try {
-      if (download?.state === "complete") {
-        const unexpected = !task.blob && /^(text\/html|application\/json)/i.test(download.mime || "");
-        const message = unexpected ? "网站返回了网页。请重新播放视频，或使用录制。" : "已保存到下载文件夹";
-        await notice(task.tabId, task.warning ? message + "。" + task.warning : message, unexpected, id, task.jobId);
+      if (task.rejectedType || (download?.state === "complete" && wrongType)) {
+        await notice(task.tabId, "网站返回了网页，视频保存失败。", true, id, task.jobId);
+        await offerAfterFailure(task.tabId,task.owner);
+      } else if (download?.state === "complete") {
+        const message = "已保存到下载文件夹";
+        await notice(task.tabId, task.warning ? message + "。" + task.warning : message, false, id, task.jobId);
       } else {
         const message = download?.error === "USER_CANCELED" ? "下载已取消"
           : task.blob ? "成品保存失败，请检查下载文件夹和磁盘空间后重新保存。"
           : "下载中断，可在浏览器下载记录中重试，也可以录制。";
         await notice(task.tabId, message, true, id, task.jobId);
+        if (!task.offered && /^(?:NETWORK_|SERVER_)/.test(download?.error || "")) await offerAfterFailure(task.tabId,task.owner);
       }
     } finally {
       await release(task.blob);
@@ -157,16 +179,16 @@ async function finishDownload(id) {
 }
 
 chrome.downloads.onChanged.addListener(delta => {
-  if (delta.state || delta.canResume) finishDownload(delta.id).catch(console.error);
+  if (delta.state || delta.canResume || delta.mime) finishDownload(delta.id).catch(console.error);
 });
 chrome.downloads.onErased.addListener(id => { finishDownload(id).catch(console.error); });
 
-async function browserDownload(tabId, url, title, ext, blob = false, jobId, warning) {
+async function browserDownload(tabId, url, title, ext, blob = false, jobId, warning, owner) {
   const args = {url, conflictAction: "uniquify", saveAs: false};
   if (/^[a-z0-9]{1,8}$/i.test(ext)) args.filename = filename(title, ext.toLowerCase());
   const id = await chrome.downloads.download(args);
   await notice(tabId, "正在下载，可在浏览器下载记录中查看进度", false, id, jobId);
-  await chrome.storage.session.set({[taskKey(id)]: {tabId, blob: blob ? url : null, jobId, warning}});
+  await chrome.storage.session.set({[taskKey(id)]: {tabId, blob: blob ? url : null, jobId, warning, owner}});
   // A small file can finish before the tracking entry is written.
   await finishDownload(id);
   return id;
@@ -265,7 +287,9 @@ function popupMedia(media) {
     playerRecordTarget:media.playerRecordTarget, incompatibleSource: !!media.incompatibleSource, items};
 }
 
-async function save(tabId, url, currentMedia, sender) {
+async function save(tabId, url, currentMedia, sender, attemptId) {
+  const owner = sender?.documentId && /^[0-9a-f]{32}$/.test(attemptId || "")
+    ? {documentId:sender.documentId,attemptId} : undefined;
   const lock = tabId + "|" + url;
   if (starting.has(lock)) return {ok: true, message: "下载正在启动"};
   starting.add(lock);
@@ -286,7 +310,7 @@ async function save(tabId, url, currentMedia, sender) {
       let started;
       try {
         started = await engine("assemble", {...source, pageToken, title: item.title, tabId, kind: item.kind, cctvPlayer: item.cctvPlayer,
-          liveEdges: item.liveEdges, documentId: sender?.documentId || item.documentId, frameId: sender?.frameId ?? item.frameId});
+          liveEdges: item.liveEdges, owner, documentId: sender?.documentId || item.documentId, frameId: sender?.frameId ?? item.frameId});
       } catch (error) {
         if (pageToken) await chrome.storage.session.remove("pageRead:" + pageToken);
         throw error;
@@ -295,7 +319,7 @@ async function save(tabId, url, currentMedia, sender) {
       return {ok: true, jobId: started.assembly?.id, message: item.live ? "正在保存直播" : "正在处理分段视频"};
     }
     if (!/^https?:\/\//i.test(item.url)) throw new Error("视频地址无效。请播放视频后重试。");
-    const id = await browserDownload(tabId, item.url, item.title, item.ext);
+    const id = await browserDownload(tabId, item.url, item.title, item.ext, false, undefined, undefined, owner);
     return {ok: true, id, message: "已发起下载"};
   } finally {
     starting.delete(lock);
@@ -365,8 +389,11 @@ async function handlePopup(msg) {
       if (media.protected || !target || target.key !== msg.target?.key || target.documentId !== msg.target?.documentId) {
         throw new Error("播放器已变化，请重新播放后刷新视频口袋。");
       }
-      const result = await chrome.tabs.sendMessage(tabId, {type:"VP_START_PLAYER", key:target.key},
+      const result = await chrome.tabs.sendMessage(tabId, {type:"VP_START_PLAYER", key:target.key, videoOnly:msg.videoOnly === true},
         {documentId:target.documentId}).catch(() => null);
+      if (result?.code === "PLAYER_VIDEO_ONLY_AVAILABLE" || result?.code === "PLAYER_AUDIO_AVAILABLE") {
+        return {ok:false, error:result.error, code:result.code};
+      }
       if (!result?.ok) throw new Error(result?.error || "播放器已关闭，请重新播放后再试。");
       return {ok:true};
     }
@@ -449,7 +476,7 @@ async function handlePage(msg, sender) {
     }
     return {ok: true};
   }
-  if (msg.type === "PAGE_SAVE") return save(tabId, msg.url, undefined, sender);
+  if (msg.type === "PAGE_SAVE") return save(tabId, msg.url, undefined, sender,msg.attemptId);
   if (msg.type === "PAGE_PROTECTED") {
     const state = await engineState();
     if (state.recording?.tabId === tabId) {
@@ -498,7 +525,7 @@ async function handlePage(msg, sender) {
         poster: selected.boundPoster}, {documentId: sender.documentId}).catch(() => null);
       if (!current?.ok) return {ok: true, message: "播放器已切换，请在想保存的视频上再点一次。"};
       if (selected.live && clicked.edges.size) selected.liveEdges = [...clicked.edges.values()];
-      return save(tabId, selected.url, media, sender);
+      return save(tabId, selected.url, media, sender,msg.attemptId);
     }
   }
   if (media.protected && !media.items.length) return {ok: true, message: "播放器已启用内容保护，请使用网站的离线入口。"};
@@ -539,6 +566,7 @@ async function handleEngine(msg) {
     return {ok: true, id};
   }
   if (msg.message) await notice(msg.tabId, msg.message, !!msg.failed, null, msg.jobId);
+  if (msg.failed && msg.owner) await offerAfterFailure(msg.tabId,msg.owner);
   if (Number.isInteger(msg.tabId)) await syncBadge(msg.tabId);
   return {ok: true};
 }

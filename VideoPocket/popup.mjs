@@ -9,11 +9,12 @@ let loading = true;
 let pageOK = false;
 let selectedUrl;
 let failedPlayerTarget;
+let pictureOnlyTarget;
 let refreshSequence = 0;
 
 async function send(type, extra) {
   const result = await chrome.runtime.sendMessage({type, tabId: tab.id, ...extra});
-  if (!result?.ok) throw new Error(result?.error || "请重新打开视频口袋。");
+  if (!result?.ok) throw Object.assign(new Error(result?.error || "请重新打开视频口袋。"),{code:result?.code});
   return result;
 }
 
@@ -104,7 +105,19 @@ function draw() {
   } else if (item) {
     mode = "ready"; title = item.title || tab.title || "当前视频"; desc = label(item);
     caption = item.live ? "开始保存直播" : isSegmented(item) ? "下载完整视频" : "下载视频";
-    symbol = "↓"; action = () => perform("SAVE", {url: item.url});
+    symbol = "↓";
+    action = async () => {
+      if (busy) return;
+      await perform("SAVE", {url: item.url});
+      if (item.kind === "direct" && localNotice?.failed) {
+        localNotice.retryUrl = item.url;
+        draw();
+      }
+    };
+    if (media.hasVideo && !media.protected && localNotice?.retryUrl === item.url &&
+        (!state.notice || localNotice.time > state.notice.time)) {
+      desc += "。把鼠标移到想保存的视频上，再点视频右上角的按钮。";
+    }
     if (!media.protected) extra.push([recordLabel, recordAction]);
   } else {
     title = media.hasVideo ? "可以录制这段视频" : "先播放想保存的视频";
@@ -117,10 +130,11 @@ function draw() {
       (!item || (item.ambiguous && !selectedUrl))) {
     const target = media.playerRecordTarget;
     if (target.key !== failedPlayerTarget?.key || target.documentId !== failedPlayerTarget?.documentId) {
-      title = "可以单独录制这条视频";
-      desc = "只保存播放器的画面和声音，从当前进度开始。";
-      caption = "录制这条视频"; symbol = "●";
-      action = () => perform("RECORD_PLAYER",{target});
+      const videoOnly = target.key === pictureOnlyTarget?.key && target.documentId === pictureOnlyTarget?.documentId;
+      title = videoOnly ? "这个播放器只提供画面" : "可以单独录制这条视频";
+      desc = videoOnly ? "只想保存画面，点下方按钮。还要录网页上的声音，可选「录制整个标签页」。" : "只保存播放器的画面和声音，从当前进度开始。";
+      caption = videoOnly ? "只录画面" : "录制这条视频"; symbol = "●";
+      action = () => perform("RECORD_PLAYER",{target,videoOnly});
       extra.push(["录制整个标签页",recordAction]);
     }
   }
@@ -197,6 +211,7 @@ async function refresh() {
 
 async function perform(type, extra) {
   if (busy) return;
+  if (type === "RECORD_PLAYER" && extra.videoOnly) pictureOnlyTarget = null;
   busy = true; localNotice = null; draw();
   try {
     const result = await send(type, type === "RECORD" ? {...extra, pixelRatio: window.devicePixelRatio} : extra);
@@ -205,15 +220,19 @@ async function perform(type, extra) {
     await updateState();
     if (type === "SAVE" && !state.notice && !state.assembly && result.message) feedback(result.message);
   } catch (e) {
-    if (type === "RECORD_PLAYER") failedPlayerTarget = extra.target;
-    feedback(e.message, true);
+    const pictureAvailable = type === "RECORD_PLAYER" && e.code === "PLAYER_VIDEO_ONLY_AVAILABLE";
+    const audioAvailable = type === "RECORD_PLAYER" && e.code === "PLAYER_AUDIO_AVAILABLE";
+    if (pictureAvailable) pictureOnlyTarget = extra.target;
+    else if (audioAvailable) feedback(e.message);
+    else if (type === "RECORD_PLAYER") failedPlayerTarget = extra.target;
+    if (!pictureAvailable && !audioAvailable) feedback(e.message, true);
     await updateState().catch(() => {});
   } finally {
     busy = false; draw();
   }
 }
 
-el("refresh").onclick = () => { selectedUrl = null; failedPlayerTarget = null; localNotice = null; refresh(); };
+el("refresh").onclick = () => { selectedUrl = null; failedPlayerTarget = null; pictureOnlyTarget = null; localNotice = null; refresh(); };
 el("showfile").onclick = () => perform("SHOW_FILE");
 
 try {

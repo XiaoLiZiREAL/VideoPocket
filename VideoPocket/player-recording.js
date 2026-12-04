@@ -18,7 +18,7 @@
     } catch { return false; }
   }
 
-  async function start(video, {protectedVideo, isCurrent, onReady, onChunk, onFinish}) {
+  async function start(video, {protectedVideo, isCurrent, onReady, onChunk, onFinish, videoOnly = false}) {
     const protectedNow = () => !!video.mediaKeys || protectedVideo(video);
     if (protectedNow()) throw new Error('这个播放器已启用播放保护。');
     if (!canOffer(video)) throw new Error('浏览器无法单独录制当前播放器。' + fallback);
@@ -32,12 +32,28 @@
     const releaseTracks = () => stream.getTracks().forEach(track => track.stop());
     const videos = stream.getVideoTracks(), audios = stream.getAudioTracks();
     const usable = t => t.readyState === 'live' && t.enabled && !t.muted;
-    if (videos.length !== 1 || audios.length !== 1 || ![...videos,...audios].every(usable)) {
+    const hasAudioEvidence = () => video.webkitAudioDecodedByteCount > 0 || video.audioTracks?.length > 0;
+    const missingAudio = audios.length === 0 && !hasAudioEvidence();
+    if (videos.length !== 1 || !usable(videos[0]) || audios.length > 1 || !audios.every(usable) ||
+        (!audios.length && !missingAudio)) {
       releaseTracks();
       throw new Error('播放器没有提供可录制的画面和声音。' + fallback);
     }
+    if (missingAudio && !videoOnly) {
+      releaseTracks();
+      const error = new Error('这个播放器没有提供音轨。可选「只录画面」，或从工具栏录制整个标签页的画面和声音。');
+      error.code = 'PLAYER_VIDEO_ONLY_AVAILABLE';
+      throw error;
+    }
+    if (videoOnly && !missingAudio) {
+      releaseTracks();
+      const error = new Error('播放器现在带有声音，点「录制这条视频」即可一起保存。');
+      error.code = 'PLAYER_AUDIO_AVAILABLE';
+      throw error;
+    }
     let recorder;
-    for (const mimeType of ['video/webm;codecs=vp8,opus', 'video/webm;codecs=vp9,opus']) {
+    for (const codec of ['vp8','vp9']) {
+      const mimeType = 'video/webm;codecs=' + codec + (videoOnly ? '' : ',opus');
       if (!MediaRecorder.isTypeSupported(mimeType)) continue;
       const videoBitsPerSecond = Math.max(2e6, Math.min(24e6, video.videoWidth * video.videoHeight * 3.5));
       try { recorder = new MediaRecorder(stream,{mimeType,videoBitsPerSecond}); break; }
@@ -55,9 +71,11 @@
     let queued = 0, savedMs = 0, note = '', writes = Promise.resolve();
     let settle;
     const done = new Promise(resolve => { settle = resolve; });
-    const noOutput = () => video.muted || video.volume === 0
-      ? '播放器没有输出录制数据。请打开视频声音后重新录制。'
-      : '播放器没有输出可保存的画面和声音。' + fallback;
+    function noOutput() {
+      if (videoOnly) return '播放器没有输出可保存的画面。' + fallback;
+      if (video.muted || video.volume === 0) return '播放器没有输出录制数据。请打开视频声音后重新录制。';
+      return '播放器没有输出可保存的画面和声音。' + fallback;
+    }
 
     function elapsed() {
       return started ? Math.max(0,(stoppedAt || pausedAt || performance.now()) - started - pausedMs) : 0;
@@ -95,6 +113,8 @@
 
     const protection = () => stop({discardFile:true,reason:'播放器已启用播放保护，录制已结束。'});
     const switched = () => stop({incomplete:true,reason:'播放器已切换，已结束这次录制。'});
+    const audioAppeared = () => videoOnly && (stream.getAudioTracks().length > 0 || hasAudioEvidence());
+    const endVideoOnly = () => stop({incomplete:true,reason:'播放器出现音轨，纯画面录制已结束。'});
     const lostTrack = () => {
       if (!stopped && !video.ended) stop({incomplete:true,reason:'播放器的画面或声音已中断。'});
     };
@@ -108,6 +128,7 @@
     // already returned those same tracks before MediaRecorder started.
     const initialTracks = new Set([...videos,...audios]);
     const tracksChanged = () => {
+      if (audioAppeared()) { endVideoOnly(); return; }
       const current = stream.getTracks();
       if (current.length !== initialTracks.size || current.some(t => !initialTracks.has(t))) lostTrack();
     };
@@ -136,6 +157,7 @@
       if (discard || dropTail || !data.size) return;
       if (protectedNow()) { protection(); return; }
       if (!sameSource()) { switched(); return; }
+      if (audioAppeared()) { endVideoOnly(); return; }
       lastData = performance.now();
       if (queued + data.size > queueLimit) {
         stop({incomplete:true,reason:'写入速度跟不上播放，录制提前结束。'});
@@ -155,7 +177,7 @@
     try {
       await onReady();
       reserved = true;
-      if (stopped || protectedNow() || !sameSource() || video.paused || video.ended) {
+      if (stopped || protectedNow() || !sameSource() || audioAppeared() || video.paused || video.ended) {
         throw new Error('播放器状态已变化，请在要保存的视频上重新点击。');
       }
       started = lastData = performance.now();
@@ -163,6 +185,7 @@
       timer = setInterval(() => {
         if (protectedNow()) { protection(); return; }
         if (!sameSource()) { switched(); return; }
+        if (audioAppeared()) { endVideoOnly(); return; }
         if (stopped || video.paused || video.seeking) return;
         if (![...videos,...audios].every(usable)) { lostTrack(); return; }
         if (performance.now() - lastData > 5000) {

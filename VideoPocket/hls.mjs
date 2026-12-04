@@ -1,7 +1,7 @@
 import {httpUrl, readBytes, matchesFragments} from './media-fetch.mjs';
 import {muxFmp4} from './mp4-mux.mjs';
 import {isKnownHlsProbeUrl, rejectsStandaloneAvc} from './ts-compatibility.mjs';
-import {captureLiveHls} from './live-hls.mjs';
+import {captureLiveHls, LiveStorageError} from './live-hls.mjs';
 import {captureSplitLive} from './split-live.mjs';
 
 const MiB = 1024 * 1024;
@@ -394,7 +394,7 @@ async function downloadPlaylist(url, options, seen = new Set(), depth = 0, allow
       return await downloadPlaylist(variant.url, options, seen, depth + 1, variant.allowSilent);
     } catch (err) {
       signal?.throwIfAborted();
-      if (err.liveStarted || options.finishSignal?.aborted) throw err;
+      if (err instanceof LiveStorageError || err.liveStarted || options.finishSignal?.aborted) throw err;
       if (!firstError || err.name === 'NotAllowedError') firstError = err;
       if (seen.size >= 24) break;
     }
