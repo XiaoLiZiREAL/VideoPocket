@@ -14,7 +14,7 @@ export function otherVideoPage(value) {
   if(!url)return null;
   const host=url.hostname;
   const specialized=/^(?:(?:www|mobile|platform)\.)?(?:x|twitter)\.com$|^(?:[\w-]+\.)*bilibili\.com$|^b23\.tv$|^(?:www\.)?(?:streamable\.com|bsky\.app)$|^(?:(?:www|old|new|m)\.)?reddit\.com$|^(?:v\.)?redd\.it$/i;
-  return specialized.test(host)?null:url;
+  return specialized.test(host) || ['t.co','pic.twitter.com'].includes(host)?null:url;
 }
 
 const videoFilenameTypes=new Map([['mp4','video/mp4'],['m4v','video/mp4'],['webm','video/webm'],['m3u8','application/vnd.apple.mpegurl'],['mpd','application/dash+xml']]);

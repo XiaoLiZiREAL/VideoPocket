@@ -1,3 +1,4 @@
+import {isXShortHost,xShortLink,resolveXShortLink} from './x-short.mjs';
 import {otherVideoPage} from './page-link.mjs';
 import {lookupPage} from './page-lookup.mjs';
 import {redditLink} from './reddit.mjs';
@@ -60,14 +61,15 @@ async function findPost(page,pickedUrl) {
   let address;
   try { address=page ? page.url : pickedUrl || shareAddress(input.value); }
   catch(error){status.textContent=error.message;return;}
-  const post=parseXPostLink(address);
+  const short=!page && xShortLink(address);
+  let post=parseXPostLink(address);
   const reddit=redditLink(address);
   const clip=!page && streamablePage(address);
   const bluesky=blueskyPostLink(address);
   const bili=!page && biliShare(address);
-  const file=!page && mediaLink(address);
-  const webpage=!page && !post && !reddit && !clip && !file && !bluesky && !bili && otherVideoPage(address);
-  if(!post && !reddit && !clip && !file && !bluesky && !bili && !webpage){
+  const file=!page && !isXShortHost(address) && mediaLink(address);
+  const webpage=!page && !short && !post && !reddit && !clip && !file && !bluesky && !bili && otherVideoPage(address);
+  if(!short && !post && !reddit && !clip && !file && !bluesky && !bili && !webpage){
     status.textContent='请粘贴完整的视频网页、文件链接或分享文字。';input.focus();return;
   }
   const version = generation;
@@ -75,6 +77,11 @@ async function findPost(page,pickedUrl) {
   submit.disabled = true;
   status.textContent = bili ? '正在准备 B 站视频，必要时会打开静音后台标签页…' : clip || file ? '正在读取链接…' : '正在读取公开帖子，请保持面板打开…';
   try {
+    if(short){
+      const target=await resolveXShortLink(short,active.signal);
+      if(generation!==version)return;
+      post=parseXPostLink(target);
+    }
     if(webpage){
       status.textContent='正在查找网页里列出的视频，请保持面板打开…';
       const controller=active;
