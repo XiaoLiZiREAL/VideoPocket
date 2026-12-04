@@ -1,3 +1,4 @@
+import {tikTokShort,tikTokShortHost,resolveTikTokShort} from './tiktok-short.mjs';
 import {tikTokPostLink} from './tiktok.mjs';
 import {isXShortHost,xShortLink,resolveXShortLink} from './x-short.mjs';
 import {otherVideoPage} from './page-link.mjs';
@@ -65,13 +66,14 @@ async function findPost(page,pickedUrl) {
   const short=!page && xShortLink(address);
   let post=parseXPostLink(address);
   const reddit=redditLink(address);
-  const tt=!page && tikTokPostLink(address);
+  const ttShort=!page && tikTokShort(address);
+  let tt=!page && tikTokPostLink(address);
   const clip=!page && streamablePage(address);
   const bluesky=blueskyPostLink(address);
   const bili=!page && biliShare(address);
-  const file=!page && !isXShortHost(address) && mediaLink(address);
-  const webpage=!page && !tt && !short && !post && !reddit && !clip && !file && !bluesky && !bili && otherVideoPage(address);
-  if(!tt && !short && !post && !reddit && !clip && !file && !bluesky && !bili && !webpage){
+  const file=!page && !isXShortHost(address) && !tikTokShortHost(address) && mediaLink(address);
+  const webpage=!page && !ttShort && !tikTokShortHost(address) && !tt && !short && !post && !reddit && !clip && !file && !bluesky && !bili && otherVideoPage(address);
+  if(!ttShort && !tt && !short && !post && !reddit && !clip && !file && !bluesky && !bili && !webpage){
     status.textContent='请粘贴完整的视频网页、文件链接或分享文字。';input.focus();return;
   }
   const version = generation;
@@ -79,6 +81,11 @@ async function findPost(page,pickedUrl) {
   submit.disabled = true;
   status.textContent = bili ? '正在准备 B 站视频，必要时会打开静音后台标签页…' : clip || file ? '正在读取链接…' : '正在读取公开帖子，请保持面板打开…';
   try {
+    if(ttShort){
+      const target=await resolveTikTokShort(ttShort,active.signal);
+      if(generation!==version)return;
+      tt=tikTokPostLink(target);
+    }
     if(short){
       const target=await resolveXShortLink(short,active.signal);
       if(generation!==version)return;
@@ -217,5 +224,17 @@ input.addEventListener('paste',event=>{
   event.preventDefault();
   input.setRangeText(text.replace(/[\r\n]+/g,' '),input.selectionStart,input.selectionEnd,'end');
   reset();
+});
+window.addEventListener('paste',event=>{
+  if(event.defaultPrevented || submit.disabled || input.disabled ||
+     event.target?.closest?.('input,textarea,[contenteditable]:not([contenteditable="false"])'))return;
+  const text=event.clipboardData?.getData('text/plain');
+  if(!text || text.length>32768 || !(/https?:\/\/\S/i.test(text) || xShortLink(text) || tikTokShort(text) || biliShare(text) || parseXPostLink(text)))return;
+  event.preventDefault();
+  reset();
+  document.getElementById('x-links').open=true;
+  input.value=text.trim().replace(/[\r\n]+/g,' ');
+  input.focus();
+  input.setSelectionRange(input.value.length,input.value.length);
 });
 window.addEventListener('pagehide', reset);
