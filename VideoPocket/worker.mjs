@@ -1,5 +1,6 @@
 import {findMangoPlayback,getMedia, installDiscovery, savePageBlob, setCaptureHud} from "./discovery.mjs";
 import {matchMangoFragment} from "./hls.mjs";
+import {resolveBiliShare} from './bili-share.mjs';
 import {biliPage, getBiliMedia, readBiliPageRange, releaseBiliRead} from "./bili.mjs";
 import {isXPlayerFrame} from "./x-player.mjs";
 import {parseXPostLink, readXPostLinkItems, readXWidgetItems, saveWidgetPopupChoice, widgetPopupChoices} from "./x-widget-source.mjs";
@@ -523,8 +524,7 @@ async function handlePopup(msg) {
   if (!Number.isInteger(tabId)) throw new Error("请先打开要保存的视频页面。");
   switch (msg.type) {
     case "BILI_LINK_SAVE": {
-      const target=biliPage(msg.page);
-      if (!target) throw Error('请输入完整的哔哩哔哩 BV 视频链接。');
+      const target=await resolveBiliShare(msg.page);
       const origin=await chrome.tabs.get(tabId);
       const linkScope=origin.incognito?'private':'normal';
       const key='bili-link|'+linkScope+'|'+target.page;
@@ -552,13 +552,13 @@ async function handlePopup(msg) {
               const report={resultTabId:tabId,linkScope};
               const result=await save(page.id,item.url,media,null,null,report);
               if (!result.jobId) throw Error('这条视频正在准备下载。');
-              return {ok:true,accepted:true,jobId:result.jobId};
+              return {ok:true,accepted:true,jobId:result.jobId,page:target.page};
             } catch(error) {
               if(error.code!=='BILI_SOURCE_CHANGED') throw error;
             }
           }
         }
-        return {ok:true,needsPlayback:true};
+        return {ok:true,needsPlayback:true,page:target.page};
       } finally { starting.delete(key); }
     }
     case "BSKY_LINK_SAVE": {

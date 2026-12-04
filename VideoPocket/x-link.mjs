@@ -1,7 +1,8 @@
 import {parseXPostLink, publicWidgetUrl, readXPostLinkItems} from './x-widget-source.mjs';
 import {streamablePage} from './streamable.mjs';
 import {blueskyPostLink} from './bsky.mjs';
-import {biliPage} from './bili.mjs';
+import {biliShare} from './bili-share.mjs';
+import {shareAddress} from './share-text.mjs';
 import {mediaLink} from './media-link.mjs';
 
 const form = document.getElementById('x-link-form');
@@ -82,33 +83,38 @@ async function download(item, source, version, page, requestedOrdinal) {
 async function findPost(page) {
   if (submit.disabled) return;
   reset();
-  const post = parseXPostLink(page ? page.url : input.value);
   document.getElementById(page ? 'x-current-result' : 'x-links').append(choices,status);
-  const clip=!page && streamablePage(input.value);
-  const bluesky=blueskyPostLink(page ? page.url : input.value);
-  const bili=!page && biliPage(input.value);
-  const file=!page && mediaLink(input.value);
+  let address;
+  try { address=page ? page.url : shareAddress(input.value); }
+  catch(error){status.textContent=error.message;return;}
+  const post=parseXPostLink(address);
+  const clip=!page && streamablePage(address);
+  const bluesky=blueskyPostLink(address);
+  const bili=!page && biliShare(address);
+  const file=!page && mediaLink(address);
   if (!post && !clip && !file && !bluesky && !bili) { status.textContent = '请粘贴哔哩哔哩 BV 视频、X、Bluesky、Streamable 的帖子链接，或 MP4、M3U8、MPD 视频链接。'; input.focus(); return; }
   const version = generation;
   active = new AbortController();
   submit.disabled = true;
-  status.textContent = bili ? '正在查找第 '+bili.part+' P 的播放器…' : clip || file ? '正在读取链接…' : '正在读取公开帖子，请保持面板打开…';
+  status.textContent = bili ? '正在识别 B 站视频和分 P…' : clip || file ? '正在读取链接…' : '正在读取公开帖子，请保持面板打开…';
   try {
     if (bili) {
       input.disabled=true;
       const [tab]=await chrome.tabs.query({active:true,lastFocusedWindow:true});
-      const reply=await chrome.runtime.sendMessage({type:'BILI_LINK_SAVE',tabId:tab?.id,page:bili.page});
+      const reply=await chrome.runtime.sendMessage({type:'BILI_LINK_SAVE',tabId:tab?.id,page:address});
       if (generation!==version) return;
       if (!reply?.ok) throw Error(reply?.error || '哔哩哔哩视频下载失败。');
+      const target=biliShare(reply.page)?.target;
+      if (!target) throw Error('视频链接已变化，请重新粘贴。');
       if (reply.needsPlayback) {
         const open=document.createElement('a');
-        open.href=bili.page;open.target='_blank';open.rel='noopener noreferrer';
-        open.textContent='打开第 '+bili.part+' P';
+        open.href=target.page;open.target='_blank';open.rel='noopener noreferrer';
+        open.textContent='打开第 '+target.part+' P';
         choices.append(open);
         status.textContent='请播放这一段，再点画面上的「保存视频」。';
       } else {
         status.dataset.jobId=reply.jobId;
-        status.textContent='正在下载第 '+bili.part+' P。可以关闭面板，请保持视频网页打开。';
+        status.textContent='正在下载第 '+target.part+' P。可以关闭面板，请保持视频网页打开。';
       }
       return;
     }
@@ -169,4 +175,11 @@ export function downloadCurrentPost(tab) {
 }
 form.addEventListener('submit', event => { event.preventDefault(); void findPost(); });
 input.addEventListener('input', reset);
+input.addEventListener('paste',event=>{
+  const text=event.clipboardData?.getData('text/plain');
+  if(!text || !/[\r\n]/.test(text))return;
+  event.preventDefault();
+  input.setRangeText(text.replace(/[\r\n]+/g,' '),input.selectionStart,input.selectionEnd,'end');
+  reset();
+});
 window.addEventListener('pagehide', reset);
