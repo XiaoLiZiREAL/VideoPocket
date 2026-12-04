@@ -24,6 +24,7 @@
   let pageJob;
   const recordingOffers = new WeakMap();
   const downloadAttempts = new WeakMap();
+  const pendingClicks = new WeakSet();
   let playerCapture;
 
   function httpAddress(value) {
@@ -580,12 +581,13 @@
   }
 
   async function clicked(event) {
-    if (hudHidden || !event.isTrusted || !activeVideo?.isConnected || button.disabled) return;
+    if (hudHidden || !event.isTrusted || !activeVideo?.isConnected || pendingClicks.has(activeVideo)) return;
     const video = activeVideo;
     const source = mediaSource(video).url;
     const stream = video.srcObject;
     const stamp = sourceStamp(video);
-    button.disabled = true;
+    pendingClicks.add(video);
+    button.setAttribute('aria-disabled','true');
     try {
       if (protectedVideo(video)) {
         showMessage('此视频使用了播放保护');
@@ -607,28 +609,32 @@
           const current = pageJob;
           const result = await chrome.runtime.sendMessage({type:'PAGE_FINISH_LIVE', jobId:current.id});
           if (result?.ok && pageJob === current) current.phase = 'finishing';
-          showMessage(result?.error || '正在生成直播文件…');
+          if (video === activeVideo && sameVideo(video,stamp)) showMessage(result?.error || '正在生成直播文件…');
         } else showMessage('正在保存，可在视频口袋里查看进度');
         return;
       }
       let url = explicitUrl(video);
       if (!url) {
-        const current = mediaSource(video).url;
-        if (await blobFormat(video, current)) url = current;
+        if (await blobFormat(video, source)) url = source;
+        if (!sameVideo(video,stamp)) return;
       }
-      if (!url) showMessage('正在查找这条视频…');
+      if (!url && video === activeVideo) showMessage('正在查找这条视频…');
       const attempt = {id:localId(),stamp};
       downloadAttempts.set(video,attempt);
       const response = await chrome.runtime.sendMessage(url ? {type: 'PAGE_SAVE', url, attemptId:attempt.id} :
-        {type: 'PAGE_SAVE_CURRENT', playerSrc:mediaSource(video).url, attemptId:attempt.id});
+        {type: 'PAGE_SAVE_CURRENT', playerSrc:source, attemptId:attempt.id});
       if (attempt.failed) return;
       if (response?.jobId) trackJob(response.jobId, video, source, stream);
-      if (video === activeVideo) {
-        if (response?.offerPlayerRecording && offerRecording(video,stamp)) return;
+      if (response?.offerPlayerRecording && offerRecording(video,stamp)) return;
+      if (video === activeVideo && sameVideo(video,stamp)) {
         showMessage(response?.message || response?.error || (response?.ok ? '已提交' : '请打开工具栏中的扩展查看'));
       }
-    } catch (error) { showMessage(error?.message || '请打开工具栏中的扩展查看'); }
-    finally { button.disabled = false; }
+    } catch (error) {
+      if (video === activeVideo && sameVideo(video,stamp)) showMessage(error?.message || '请打开工具栏中的扩展查看');
+    } finally {
+      pendingClicks.delete(video);
+      if (video === activeVideo) button.removeAttribute('aria-disabled');
+    }
   }
 
   function createControl() {
@@ -644,7 +650,7 @@
       'background:#143e37;color:white;border:1px solid #ffffff55;border-radius:9px;padding:7px 11px;' +
       'font:600 13px/18px system-ui,"Microsoft YaHei",sans-serif;cursor:pointer;box-shadow:0 2px 8px #0003}' +
       'button:hover,button:focus-visible{background:#205e51;outline:2px solid white;outline-offset:1px}' +
-      'button:disabled{opacity:.65} .mark{font:700 16px/16px system-ui}' +
+      'button[aria-disabled="true"]{opacity:.65} .mark{font:700 16px/16px system-ui}' +
       'output{position:absolute;right:0;top:calc(100% + 5px);width:max-content;max-width:min(240px,80vw);' +
       'font:13px/1.5 system-ui,"Microsoft YaHei",sans-serif;color:white;background:#183631f5;' +
       'border-radius:6px;padding:5px 9px;overflow-wrap:anywhere}output:empty{display:none}';
@@ -691,8 +697,14 @@
     if (mount instanceof HTMLVideoElement || !mount) { dismiss(); return; }
     if (!overlay) createControl();
     if (overlay.parentNode !== mount) mount.append(overlay);
-    if (activeVideo !== video) notice.textContent = '';
+    if (activeVideo !== video) {
+      clearTimeout(feedbackTimer);
+      feedbackTimer = null;
+      notice.textContent = '';
+    }
     activeVideo = video;
+    if (pendingClicks.has(video)) button.setAttribute('aria-disabled','true');
+    else button.removeAttribute('aria-disabled');
     let label = jobLabel(video) || (explicitUrl(video) ? '下载视频' : '保存视频');
     const offer = recordingOffers.get(video);
     if (sameVideo(video,offer)) label = offer.videoOnly ? '只录画面' : '录制这条视频';
@@ -705,7 +717,11 @@
 
   function atPoint(root, x, y) {
     for (const hit of root.elementsFromPoint?.(x, y) || []) {
-      if (hit === overlay) return activeVideo;
+      if (hit === overlay) {
+        const rect = activeVideo?.getBoundingClientRect();
+        if (rect && x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom) return activeVideo;
+        continue;
+      }
       if (hit instanceof HTMLVideoElement) return hit;
       if (hit.shadowRoot) {
         // Some engines include outer hosts in ShadowRoot.elementsFromPoint.
@@ -718,6 +734,7 @@
   }
 
   let reposition = false;
+  let pointerMoved = false;
   function schedulePointer(forcePosition = false) {
     if (hudHidden) return;
     reposition ||= forcePosition === true;
@@ -728,12 +745,16 @@
       if (hudHidden) return;
       const force = reposition;
       reposition = false;
+      const moved = pointerMoved;
+      pointerMoved = false;
+      const video = pointerX == null ? null : atPoint(document, pointerX, pointerY);
+      const keyboardFocus = document.activeElement === overlay && button?.matches(':focus-visible');
+      if ((moved || (force && !keyboardFocus)) && video && video !== activeVideo) { show(video); return; }
       if (document.activeElement === overlay || (feedbackTimer && activeVideo)) {
         if (force || !activeVideo?.isConnected) show(activeVideo);
         return;
       }
       if (pointerX == null) { dismiss(); return; }
-      const video = atPoint(document, pointerX, pointerY);
       if (video) {
         if (video !== activeVideo || force || !video.isConnected) show(video);
       }
@@ -741,6 +762,7 @@
     });
   }
   document.addEventListener('pointermove', event => {
+    pointerMoved = true;
     pointerX = event.clientX; pointerY = event.clientY;
     schedulePointer();
   }, {capture: true, passive: true});
