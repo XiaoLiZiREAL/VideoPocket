@@ -34,3 +34,75 @@ export function bindXPlayer(frame, current, clicked) {
     return {video, accepts: url => resourceAsset(url) === asset};
   } catch { return null; }
 }
+
+const numericId = /^\d{1,22}$/;
+
+function officialUrl(value, host) {
+  if (typeof value !== 'string') return null;
+  try {
+    const url = new URL(value);
+    return url.origin === `https://${host}` && !url.username && !url.password ? url : null;
+  } catch { return null; }
+}
+
+function matchesPost(payload, postId) {
+  if (typeof postId !== 'string' || !numericId.test(postId)) return false;
+  const {id, id_str} = payload;
+  if (id_str !== undefined && id_str !== postId) return false;
+  if (typeof id === 'string') return id === postId;
+  // The numeric copy of a Snowflake in JSON may already have been rounded.
+  if (typeof id === 'number') return id_str === postId ? id === Number(postId) : Number.isSafeInteger(id) && String(id) === postId;
+  return id === undefined && id_str === postId;
+}
+
+function widgetPoster(address) {
+  const url = officialUrl(address, 'pbs.twimg.com');
+  if (!url) return null;
+  const path = url.pathname.replace(/\.(?:jpe?g|png|webp)(?::(?:thumb|small|medium|large|orig))?$/i, '');
+  const numbered = /^\/(amplify_video|ext_tw_video)_thumb\/(\d{1,22})\/(?:pu\/)?img\/[\w-]+$/.exec(path);
+  const gif = /^\/tweet_video_thumb\/([\w-]+)$/.exec(path);
+  if (!numbered && !gif && !/^\/media\/[\w-]+$/.test(path)) return null;
+  return {url: url.href, key: path, asset: numbered ? `${numbered[1]}/${numbered[2]}` : gif ? `tweet_video/${gif[1]}` : ''};
+}
+
+function widgetSelection(media, poster) {
+  if (!['video', 'animated_gif'].includes(media?.type) || !poster || !Array.isArray(media.video_info?.variants)) return null;
+  const assets = new Set(poster.asset ? [poster.asset] : []);
+  const choices = [];
+  for (const variant of media.video_info.variants) {
+    const source = officialUrl(variant?.url, 'video.twimg.com');
+    if (!source) continue;
+    const path = source.pathname;
+    const numbered = /^\/(amplify_video|ext_tw_video)\/(\d{1,22})\//.exec(path);
+    const gif = /^\/tweet_video\/([\w-]+)\.mp4$/.exec(path);
+    if (!numbered && !gif) continue;
+    assets.add(numbered ? `${numbered[1]}/${numbered[2]}` : `tweet_video/${gif[1]}`);
+    const size = /^\/(?:amplify_video|ext_tw_video)\/\d+\/(?:pu\/)?vid\/(?:[\w-]+\/)?(\d{1,5})x(\d{1,5})\/[\w.-]+\.mp4$/.exec(path);
+    if (variant.content_type !== 'video/mp4' || (!size && !gif)) continue;
+    const bitrate = Number.isSafeInteger(variant.bitrate) && variant.bitrate > 0 ? variant.bitrate : 0;
+    choices.push({url: source.href, bitrate, width: size ? Number(size[1]) : 0, height: size ? Number(size[2]) : 0});
+  }
+  if (assets.size !== 1 || !choices.length) return null;
+  const [family, sourceId] = [...assets][0].split('/');
+  const declared = [media.id_str, media.media_key === undefined ? undefined : /^\d+_(\d{1,22})$/.exec(media.media_key)?.[1] || ''].filter(id => id !== undefined);
+  if (declared.some(id => typeof id !== 'string' || !numericId.test(id)) || new Set(declared).size > 1 ||
+      (family !== 'tweet_video' && declared.some(id => id !== sourceId))) return null;
+  choices.sort((a, b) => b.bitrate - a.bitrate || b.width * b.height - a.width * a.height);
+  return {mediaId: declared[0] || sourceId, ...choices[0]};
+}
+
+// The official embed can render only covers for a multi-video post. Each
+// mediaDetails entry owns its cover and variants. A quoted post or a neighbor
+// with the same dimensions cannot provide a missing variant for this entry.
+export function xWidgetItems(payload, postId) {
+  if (!payload || !matchesPost(payload, postId) || !Array.isArray(payload.mediaDetails)) return [];
+  const posters = payload.mediaDetails.map(media => widgetPoster(media?.media_url_https));
+  const items = payload.mediaDetails.flatMap((media, index) => {
+    const poster = posters[index];
+    if (!poster || posters.some((other, i) => i !== index && other?.key === poster.key)) return [];
+    const selected = widgetSelection(media, poster);
+    return selected ? [{postId, index, poster: poster.url, ...selected}] : [];
+  });
+  return items.filter(item => !items.some(other => other.index !== item.index &&
+    (other.mediaId === item.mediaId || other.url === item.url)));
+}

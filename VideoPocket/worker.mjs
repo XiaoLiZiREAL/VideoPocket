@@ -2,6 +2,7 @@ import {findMangoPlayback,getMedia, installDiscovery, savePageBlob, setCaptureHu
 import {matchMangoFragment} from "./hls.mjs";
 import {getBiliMedia, readBiliPageRange} from "./bili.mjs";
 import {isXPlayerFrame} from "./x-player.mjs";
+import {readXWidgetItems} from "./x-widget-source.mjs";
 import {resolveTikTokFile} from "./tiktok.mjs";
 import {isKnownHlsProbeUrl} from "./ts-compatibility.mjs";
 
@@ -500,8 +501,33 @@ async function handlePlayerRecording(msg, sender) {
     note:typeof msg.note === "string" ? msg.note.slice(0,160) : undefined});
 }
 
+async function handleXWidget(msg, sender) {
+  const {tab, documentId, frameId} = sender;
+  if (!documentId || !Number.isInteger(frameId) || !Number.isInteger(tab?.id)) throw new Error('这张 X 视频卡片已关闭。');
+  if (msg.type === 'PAGE_X_WIDGET_LIST') {
+    const items = await readXWidgetItems(sender.url, msg.source);
+    return {ok:true, items:items.map(({index,mediaId,poster}) => ({index,mediaId,poster}))};
+  }
+  if (!Number.isSafeInteger(msg.index) || msg.index < 0 || !/^[0-9a-f]{32}$/.test(msg.attemptId || '') ||
+      typeof msg.mediaId !== 'string' || typeof msg.poster !== 'string') throw new Error('请再点一次想下载的视频。');
+  const lock = `${tab.id}|${documentId}|widget|${msg.index}`;
+  if (starting.has(lock)) throw new Error('这段视频正在核对中，请稍后再试。');
+  starting.add(lock);
+  try {
+    const items = await readXWidgetItems(sender.url, msg.source, true);
+    const item = items.find(i => i.index === msg.index && i.mediaId === msg.mediaId && i.poster === msg.poster);
+    if (!item) throw new Error('这段视频已变化，请刷新页面后重试。');
+    const current = await chrome.tabs.sendMessage(tab.id, {type:'VP_X_WIDGET_CONFIRM', index:item.index, mediaId:item.mediaId,
+      poster:item.poster, attemptId:msg.attemptId}, {documentId}).catch(() => null);
+    if (current?.ok !== true) throw new Error('视频卡片已切换，请在想下载的那一段上再点一次。');
+    const id = await browserDownload(tab.id, item.url, `X ${item.postId} 第 ${item.index + 1} 段`, 'mp4');
+    return {ok:true, id, message:'已开始下载 MP4'};
+  } finally { starting.delete(lock); }
+}
+
 async function handlePage(msg, sender) {
   const tabId = sender.tab.id;
+  if (msg.type === 'PAGE_X_WIDGET_LIST' || msg.type === 'PAGE_X_WIDGET_SAVE') return handleXWidget(msg, sender);
   if (msg.type.startsWith("PAGE_PLAYER_")) return handlePlayerRecording(msg,sender);
   if (msg.type === "PAGE_JOB" || msg.type === "PAGE_FINISH_LIVE") {
     if (typeof msg.jobId !== "string" || !msg.jobId) return {ok:false, error:"这次保存已结束"};
@@ -632,7 +658,7 @@ chrome.runtime.onMessage.addListener((msg, sender, respond) => {
   if (sender.url === engineUrl && msg.to === "worker") pending = handleEngine(msg);
   else if (sender.url === popupUrl) pending = handlePopup(msg);
   else if (sender.tab && ["PAGE_SAVE","PAGE_SAVE_CURRENT","PAGE_OPTIONS","PAGE_PROTECTED","PAGE_RECORD_END","PAGE_JOB","PAGE_FINISH_LIVE",
-    "PAGE_PLAYER_BEGIN","PAGE_PLAYER_STARTED","PAGE_PLAYER_CHUNK","PAGE_PLAYER_END"].includes(msg.type)) pending = handlePage(msg, sender);
+    "PAGE_PLAYER_BEGIN","PAGE_PLAYER_STARTED","PAGE_PLAYER_CHUNK","PAGE_PLAYER_END","PAGE_X_WIDGET_LIST","PAGE_X_WIDGET_SAVE"].includes(msg.type)) pending = handlePage(msg, sender);
   else return false;
   pending.then(respond, error => respond(fail(error)));
   return true;

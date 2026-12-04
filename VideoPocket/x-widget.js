@@ -1,0 +1,204 @@
+(() => {
+  // Multi-video widgets can display covers linking to X without creating any video elements.
+  const postId = new URL(location.href).searchParams.get('id');
+  if (location.pathname !== '/embed/Tweet.html' || !/^\d{1,22}$/.test(postId || '')) return;
+
+  const controls = new Map();
+  const ownButtons = new WeakSet();
+  let items = [], source = '', scheduled = false, hidden = true, hudVersion = 0;
+  let loading = false, failures = 0;
+
+  function posterKey(address) {
+    try {
+      const url = new URL(address);
+      if (url.origin !== 'https://pbs.twimg.com' || url.username || url.password) return '';
+      return url.pathname.replace(/\.(?:jpe?g|png|webp)(?::(?:thumb|small|medium|large|orig))?$/i, '');
+    } catch { return ''; }
+  }
+
+  function metadataResource(entry) {
+    if (!['xmlhttprequest', 'fetch'].includes(entry.initiatorType)) return false;
+    try {
+      const url = new URL(entry.name);
+      return url.origin === 'https://cdn.syndication.twimg.com' && url.pathname === '/tweet-result' &&
+        !url.username && !url.password && url.searchParams.get('id') === postId;
+    } catch { return false; }
+  }
+
+  async function load(address) {
+    if (loading || source || failures >= 2) return;
+    loading = true;
+    try {
+      const result = await chrome.runtime.sendMessage({type:'PAGE_X_WIDGET_LIST', source:address});
+      if (!result?.ok) throw Error();
+      source = address;
+      items = result.items;
+      resources.disconnect();
+      if (items.length) {
+        new MutationObserver(changes => {
+          if (changes.some(change => !ownButtons.has(change.target))) schedule();
+        }).observe(document.documentElement, {
+          subtree:true, childList:true, attributes:true, attributeFilter:['src','srcset','hidden','aria-hidden','class','style']
+        });
+        resize.observe(document.documentElement);
+        schedule();
+      }
+    } catch {
+      if (++failures < 2) setTimeout(() => load(address), 1500);
+    } finally { loading = false; }
+  }
+
+  const visible = node => node.checkVisibility({opacityProperty:true, visibilityProperty:true});
+  function posterSurface(image, key) {
+    if (image.closest('[hidden],[aria-hidden="true"]')) return null;
+    if (visible(image)) return image;
+    // X pairs its transparent img with a sibling that paints the same cover.
+    const matches = Array.from(image.parentElement.children).filter(node => {
+      if (node === image || !visible(node)) return false;
+      const paint = /^url\("([^"]+)"\)$/.exec(getComputedStyle(node).backgroundImage);
+      return paint && posterKey(paint[1]) === key;
+    });
+    return matches.length === 1 ? matches[0] : null;
+  }
+
+  function visibleBox(surface) {
+    const rect = surface.getBoundingClientRect();
+    let left = Math.max(0, rect.left), top = Math.max(0, rect.top);
+    let right = Math.min(innerWidth, rect.right), bottom = Math.min(innerHeight, rect.bottom);
+    for (let node = surface.parentElement; node && right > left && bottom > top; node = node.parentElement) {
+      const style = getComputedStyle(node);
+      if (style.overflowX === 'visible' && style.overflowY === 'visible') continue;
+      const clip = node.getBoundingClientRect();
+      if (style.overflowX !== 'visible') { left = Math.max(left, clip.left); right = Math.min(right, clip.right); }
+      if (style.overflowY !== 'visible') { top = Math.max(top, clip.top); bottom = Math.min(bottom, clip.bottom); }
+    }
+    return right - left >= 84 && bottom - top >= 42 ? {left, top, right, bottom} : null;
+  }
+
+  function currentCards() {
+    const cards = new Map();
+    if (hidden || !source || new URL(location.href).searchParams.get('id') !== postId) return cards;
+    const videos = Array.from(document.querySelectorAll('video'), v => v.getBoundingClientRect());
+    const covers = [];
+    for (const img of document.images) {
+      const key = posterKey(img.currentSrc || img.src);
+      if (!key) continue;
+      const item = items.find(i => posterKey(i.poster) === key);
+      if (!item) continue;
+      const surface = posterSurface(img, key);
+      const box = surface && visibleBox(surface);
+      if (!box) continue;
+      covers.push(box);
+      // The ordinary player HUD takes over when X replaces a cover with a player.
+      const x = (box.left + box.right) / 2, y = (box.top + box.bottom) / 2;
+      if (videos.some(v => x >= v.left && x < v.right && y >= v.top && y < v.bottom)) continue;
+      cards.set(item.index, cards.has(item.index) ? null : {item, img, surface, box});
+    }
+    // During a carousel transition two distinct covers can occupy the same space.
+    for (const [index, card] of cards) {
+      if (card && covers.some(box => box !== card.box &&
+          Math.min(box.right, card.box.right) - Math.max(box.left, card.box.left) > 1 &&
+          Math.min(box.bottom, card.box.bottom) - Math.max(box.top, card.box.top) > 1)) cards.delete(index);
+    }
+    return cards;
+  }
+
+  function stillOnCard(state, card) {
+    if (!card || card.img !== state.img || card.surface !== state.surface || !state.button.isConnected) return false;
+    const rect = state.button.getBoundingClientRect();
+    const box = card.box;
+    return rect.width > 0 && rect.height > 0 && rect.left >= box.left && rect.right <= box.right &&
+      rect.top >= box.top && rect.bottom <= box.bottom;
+  }
+
+  function createControl(card) {
+    const {item, img, surface} = card;
+    const button = document.createElement('button');
+    const state = {button, img, surface, attemptId:null};
+    ownButtons.add(button);
+    button.type = 'button';
+    button.dataset.vpXDownload = String(item.index);
+    function label(text) {
+      button.textContent = text;
+      button.setAttribute('aria-label', '第 ' + (item.index + 1) + ' 个视频，' + text);
+    }
+    button.setAttribute('aria-live', 'polite');
+    label('下载视频');
+    button.style.cssText = 'position:fixed;z-index:2147483647;box-sizing:border-box;padding:5px 10px;border:1px solid #ffffff75;border-radius:16px;background:#173f36;color:white;font:600 13px/18px system-ui,sans-serif;cursor:pointer;white-space:nowrap;';
+    button.addEventListener('click', async event => {
+      event.stopPropagation();
+      if (!event.isTrusted || state.attemptId) return;
+      if (!stillOnCard(state, currentCards().get(item.index))) { schedule(); return; }
+      const attemptId = crypto.randomUUID().replaceAll('-', '');
+      state.attemptId = attemptId;
+      label('正在获取');
+      try {
+        const result = await chrome.runtime.sendMessage({type:'PAGE_X_WIDGET_SAVE', source,
+          index:item.index, mediaId:item.mediaId, poster:item.poster, attemptId});
+        if (!result?.ok || !Number.isInteger(result.id)) throw Error(result?.error || '下载未开始，请重试');
+        label('已开始下载');
+        button.title = '按 Ctrl+J 查看下载进度';
+      } catch (error) {
+        label('重试下载');
+        button.title = error.message;
+      } finally {
+        state.attemptId = null;
+        setTimeout(() => { if (button.isConnected && !state.attemptId && button.textContent === '已开始下载') label('下载视频'); }, 2600);
+      }
+    });
+    resize.observe(surface);
+    document.body.append(button);
+    return state;
+  }
+
+  function render() {
+    scheduled = false;
+    const cards = currentCards();
+    for (const [index, state] of controls) {
+      const card = cards.get(index);
+      if (card?.img === state.img && card.surface === state.surface && state.button.isConnected) continue;
+      resize.unobserve(state.surface);
+      state.button.remove();
+      controls.delete(index);
+    }
+    for (const [index, card] of cards) {
+      if (!card) continue;
+      if (!controls.has(index)) controls.set(index, createControl(card));
+      const {button} = controls.get(index);
+      button.style.right = Math.round(innerWidth - card.box.right + 5) + 'px';
+      button.style.top = Math.round(card.box.top + 5) + 'px';
+    }
+  }
+
+  function schedule() {
+    if (!scheduled) { scheduled = true; requestAnimationFrame(render); }
+  }
+
+  const resize = new ResizeObserver(schedule);
+  const resources = new PerformanceObserver(list => {
+    const found = list.getEntries().find(metadataResource);
+    if (found) load(found.name);
+  });
+  chrome.runtime.onMessage.addListener((message, sender, respond) => {
+    if (sender.id !== chrome.runtime.id) return;
+    if (message?.type === 'VP_CAPTURE_HUD') {
+      ++hudVersion;
+      hidden = !!message.hidden;
+      render();
+    } else if (message?.type === 'VP_X_WIDGET_CONFIRM') {
+      const card = currentCards().get(message.index);
+      const state = controls.get(message.index);
+      respond({ok:!!state?.attemptId && state.attemptId === message.attemptId && stillOnCard(state, card) &&
+        card.item.mediaId === message.mediaId && card.item.poster === message.poster});
+    }
+  });
+  chrome.runtime.sendMessage({type:'VP_QUERY_HUD'}).then(result => {
+    if (!hudVersion) { hidden = !!result?.hidden; schedule(); }
+  }).catch(() => {});
+  addEventListener('resize', schedule, {passive:true});
+  addEventListener('scroll', schedule, {capture:true, passive:true});
+  document.addEventListener('transitionend', schedule, true);
+  document.addEventListener('animationend', schedule, true);
+  document.addEventListener('load', e => { if (e.target instanceof HTMLImageElement) schedule(); }, true);
+  resources.observe({type:'resource', buffered:true});
+})();
