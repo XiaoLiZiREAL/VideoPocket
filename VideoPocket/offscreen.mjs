@@ -1,3 +1,4 @@
+import {waitForPublicPlayer} from './x-public-player.mjs';
 import {saveHls, matchHlsEvidence, matchHlsGroup, checkHlsCompatibility} from './hls.mjs';
 import {saveDash, saveDeclaredPair, canReadDeclaredPair, matchDashEvidence} from './dash.mjs';
 import {TabRecording,createRecordingSink} from './tab-recording.mjs';
@@ -278,6 +279,7 @@ async function handle(message) {
       await handOff({blob:new Blob([file.blob],{type:'video/mp4'}),clean:file.clean},message.tabId,message.title,'mp4');
       break;
     }
+    case 'publicXSource': return {source:await waitForPublicPlayer(message.postId,new AbortController().signal)};
     case 'status': break;
     case 'record': await startRecording(message); break;
     case 'playerBegin': await startPlayer(message); break;

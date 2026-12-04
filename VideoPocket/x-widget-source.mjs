@@ -1,4 +1,4 @@
-import {matchesPost,xWidgetItems} from './x-player.mjs';
+import {matchesPost,xWidgetItems,widgetPoster} from './x-player.mjs';
 
 const embedOrigins = new Set(['https://platform.twitter.com', 'https://platform.x.com']);
 const maxMetadataBytes = 512 * 1024;
@@ -128,6 +128,26 @@ export async function readXPostLinkItems(postId,source,ordinal,revalidate = fals
     }
   }
   return items;
+}
+
+// A clicked cover must belong to exactly one attachment, even when another
+// attachment sharing that image has no downloadable MP4.
+export async function readXCardVideo(postId,source,poster) {
+  const key=widgetPoster(poster)?.key;
+  if(!key)return null;
+  const post=await readWidgetPost(publicWidgetUrl(postId),source,true);
+  const candidates=[];
+  for(const entry of [post,post?.quoted_tweet]){
+    if(!Array.isArray(entry?.mediaDetails))continue;
+    for(const [index,media] of entry.mediaDetails.entries()){
+      if(widgetPoster(media?.media_url_https)?.key===key)candidates.push({entry,index});
+    }
+  }
+  if(candidates.length!==1)return null;
+  const {entry,index}=candidates[0];
+  const id=entry===post ? postId : entry.id_str ?? String(entry.id);
+  if(entry!==post && id===postId)return null;
+  return xWidgetItems(entry,id).find(item=>item.index===index) || null;
 }
 
 // Popup selections name a particular embedded document and post, even if another

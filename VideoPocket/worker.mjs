@@ -2,8 +2,8 @@ import {findMangoPlayback,getMedia, installDiscovery, savePageBlob, setCaptureHu
 import {matchMangoFragment} from "./hls.mjs";
 import {resolveBiliShare} from './bili-share.mjs';
 import {biliPage, getBiliMedia, readBiliPageRange, releaseBiliRead} from "./bili.mjs";
-import {isXPlayerFrame} from "./x-player.mjs";
-import {parseXPostLink, readXPostLinkItems, readXWidgetItems, saveWidgetPopupChoice, widgetPopupChoices} from "./x-widget-source.mjs";
+import {isXPlayerFrame,widgetPoster} from "./x-player.mjs";
+import {parseXPostLink, readXCardVideo, readXPostLinkItems, readXWidgetItems, saveWidgetPopupChoice, widgetPopupChoices} from "./x-widget-source.mjs";
 import {resolveTikTokFile} from "./tiktok.mjs";
 import {bindBlueskyVideo, resolveBlueskyFile, blueskyPostLink, resolveBlueskyPost} from "./bsky.mjs";
 import {saveWeiboFile} from "./weibo.mjs";
@@ -41,8 +41,8 @@ async function ensureEngine() {
   if (!creating) {
     creating = chrome.offscreen.createDocument({
       url: "offscreen.html",
-      reasons: ["USER_MEDIA", "BLOBS"],
-      justification: "录制用户选定的标签页，并将视频分段写成可保存的文件。"
+      reasons: ["USER_MEDIA", "BLOBS", "IFRAME_SCRIPTING"],
+      justification: "录制用户选定的标签页，处理视频文件，并读取用户点选的 X 公开播放器。"
     }).finally(() => { creating = null; });
   }
   await creating;
@@ -757,6 +757,29 @@ async function handleXWidget(msg, sender) {
   } finally { starting.delete(lock); }
 }
 
+async function savePublicXCard(msg,sender) {
+  if(sender.frameId!==0 || !sender.documentId || !/^https:\/\/(?:(?:www|mobile)\.)?(?:x|twitter)\.com(?:\/|$)/.test(sender.url || '') ||
+      !/^\d{1,22}$/.test(msg.xPost || '') || !/^[0-9a-f]{32}$/.test(msg.attemptId || ''))return;
+  const poster=widgetPoster(msg.poster);
+  if(!poster)return;
+  const tabId=sender.tab.id;
+  const confirm=()=>chrome.tabs.sendMessage(tabId,{type:'VP_CONFIRM_PLAYER',xPost:msg.xPost,
+    attemptId:msg.attemptId,playerSrc:msg.playerSrc,poster:msg.poster},{documentId:sender.documentId}).catch(()=>null);
+  const changed={ok:true,playerChanged:true,message:'帖子或视频已切换，请在想保存的画面上再点一次。'};
+  if(!(await confirm())?.ok)return changed;
+  let item;
+  try {
+    await ensureEngine();
+    const {source}=await engine('publicXSource',{postId:msg.xPost});
+    item=await readXCardVideo(msg.xPost,source,msg.poster);
+  } catch { /* Continue to ordinary player saving options when the public widget is unavailable. */ }
+  if(!(await confirm())?.ok)return changed;
+  if(!item)return;
+  const owner={documentId:sender.documentId,attemptId:msg.attemptId};
+  const id=await browserDownload(tabId,item.url,'X '+item.postId+' 第 '+(item.index+1)+' 段','mp4',false,undefined,undefined,owner);
+  return {ok:true,id,message:'已开始下载第 '+(item.index+1)+' 段'+(item.width && item.height?'（'+item.width+'×'+item.height+'）':'')+'。'};
+}
+
 async function handlePage(msg, sender) {
   const tabId = sender.tab.id;
   if (msg.type === 'PAGE_X_WIDGET_LIST' || msg.type === 'PAGE_X_WIDGET_SAVE') return handleXWidget(msg, sender);
@@ -845,6 +868,10 @@ async function handlePage(msg, sender) {
       if (!current?.ok) return {ok:true, playerChanged:true, message:"播放器已切换，请在想保存的视频上再点一次。"};
       if (selected.live && clicked.edges.size) selected.liveEdges = [...clicked.edges.values()];
       return save(tabId, selected.url, media, sender,msg.attemptId);
+    }
+    if(msg.xPost && !media.protected){
+      const result=await savePublicXCard(msg,sender);
+      if(result)return result;
     }
   }
   if (media.protected && !media.items.length) return {ok: true, message: "播放器已启用内容保护，请使用网站的离线入口。"};

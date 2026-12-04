@@ -55,7 +55,7 @@ export function matchesPost(payload, postId) {
   return id === undefined && id_str === postId;
 }
 
-function widgetPoster(address) {
+export function widgetPoster(address) {
   const url = officialUrl(address, 'pbs.twimg.com');
   if (!url) return null;
   const path = url.pathname.replace(/\.(?:jpe?g|png|webp)(?::(?:thumb|small|medium|large|orig))?$/i, '');

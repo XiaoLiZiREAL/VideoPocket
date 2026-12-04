@@ -220,6 +220,22 @@
     return points.filter(([x,y]) => document.elementFromPoint(rect.x + x*rect.width, rect.y + y*rect.height) === video).length >= 3;
   }
 
+  function xPostForVideo(video) {
+    if(window!==window.top || !/^https:\/\/(?:(?:www|mobile)\.)?(?:x|twitter)\.com$/.test(location.origin))return null;
+    if(!/^https:\/\/pbs\.twimg\.com\/(?:amplify_video_thumb|ext_tw_video_thumb|tweet_video_thumb|media)\//.test(video.poster))return null;
+    const article=video.closest('article');
+    if(!article)return null;
+    const ids=new Set();
+    for(const time of article.querySelectorAll('a[href] time')){
+      if(time.closest('article')!==article)continue;
+      const link=time.closest('a');
+      if(!link || link.origin!==location.origin)continue;
+      const id=/^\/(?:\w{1,15}|i\/web)\/status\/(\d{1,22})\/?$/.exec(link.pathname)?.[1];
+      if(id)ids.add(id);
+    }
+    return ids.size===1 ? [...ids][0] : null;
+  }
+
   function playerTitle(video) {
     const label = (video.title || video.getAttribute('aria-label') || '').trim().slice(0,160);
     if (location.protocol === 'https:' && /^(?:(?:www|mobile|platform)\.)?(?:x|twitter)\.com$/.test(location.hostname)) {
@@ -442,9 +458,10 @@
       });
       // An explicit HLS source can be saved even if the browser has no native
       // HLS decoder. The original gesture and exact source still have to match.
+      const feed = same.length===1 && !!message.attemptId && !!message.poster && xPostForVideo(same[0])===message.xPost;
       const explicit = same.length === 1 && message.explicit && message.attemptId &&
         (explicitUrl(same[0]) === message.playerSrc || message.playerSrc.startsWith('blob:'));
-      respond({ok: same.length === 1 && (explicit || (same[0].readyState >= 2 && !!same[0].videoWidth)) && !protectedVideo(same[0]) &&
+      respond({ok: same.length === 1 && (message.xPost ? feed : explicit || (same[0].readyState >= 2 && !!same[0].videoWidth)) && !protectedVideo(same[0]) &&
         (!message.mangoVideoId || /^\/b\/\d+\/(\d+)\.html$/.exec(location.pathname)?.[1] === message.mangoVideoId) &&
         (!message.tikTokPost || message.tikTokPost === tikTokPostLink(same[0],videos.length))});
       return;
@@ -492,7 +509,8 @@
 
   function sameVideo(video, stamp) {
     return !!stamp && video.isConnected && mediaSource(video).url === stamp.url &&
-      video.srcObject === stamp.stream && video.poster === stamp.poster && loadTimes.get(video) === stamp.since;
+      video.srcObject === stamp.stream && video.poster === stamp.poster && loadTimes.get(video) === stamp.since &&
+      (stamp.xPost==null || stamp.xPost===xPostForVideo(video));
   }
 
   function localId() {
@@ -660,6 +678,8 @@
     const source = mediaSource(video).url;
     const stream = video.srcObject;
     const stamp = sourceStamp(video);
+    const clickedPost=xPostForVideo(video);
+    stamp.xPost=clickedPost;
     const fromStart = event.currentTarget === rewindButton;
     if (fromStart && (!sameVideo(video,recordingOffers.get(video)) || !canRecordFromStart(video) || playerCapture)) return;
     pendingClicks.add(video);
@@ -702,8 +722,13 @@
       if (!url && video === activeVideo) showMessage('正在查找这条视频…');
       const attempt = {id:localId(),stamp};
       downloadAttempts.set(video,attempt);
+      if(clickedPost!==xPostForVideo(video)){
+        if(video===activeVideo)showMessage('帖子已切换，请在想保存的画面上再点一次。');
+        return;
+      }
+      const xPost = !url && clickedPost;
       const response = await chrome.runtime.sendMessage(url ? {type: 'PAGE_SAVE', url, attemptId:attempt.id} :
-        {type: 'PAGE_SAVE_CURRENT', playerSrc:source, attemptId:attempt.id});
+        {type: 'PAGE_SAVE_CURRENT', playerSrc:source, attemptId:attempt.id,...(xPost && {xPost,poster:video.poster.split(/[?#]/,1)[0]})});
       if (attempt.failed) return;
       if (response?.playerChanged && video === activeVideo && video.isConnected && !hudHidden && !protectedVideo(video)) {
         show(video);
