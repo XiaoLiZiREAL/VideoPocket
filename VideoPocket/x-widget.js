@@ -125,10 +125,12 @@
     button.setAttribute('aria-live', 'polite');
     label('下载视频');
     button.style.cssText = 'position:fixed;z-index:2147483647;box-sizing:border-box;padding:5px 10px;border:1px solid #ffffff75;border-radius:16px;background:#173f36;color:white;font:600 13px/18px system-ui,sans-serif;cursor:pointer;white-space:nowrap;';
-    button.addEventListener('click', async event => {
-      event.stopPropagation();
-      if (!event.isTrusted || state.attemptId) return;
-      if (!stillOnCard(state, currentCards().get(item.index))) { schedule(); return; }
+    state.save = async () => {
+      if (state.attemptId) return {ok:false, error:'这段视频正在核对中，请稍后再试。'};
+      if (!stillOnCard(state, currentCards().get(item.index))) {
+        schedule();
+        return {ok:false, error:'视频封面已移动，请重新选择要下载的那一段。'};
+      }
       const attemptId = crypto.randomUUID().replaceAll('-', '');
       state.attemptId = attemptId;
       label('正在获取');
@@ -138,13 +140,19 @@
         if (!result?.ok || !Number.isInteger(result.id)) throw Error(result?.error || '下载未开始，请重试');
         label('已开始下载');
         button.title = '按 Ctrl+J 查看下载进度';
+        return result;
       } catch (error) {
         label('重试下载');
         button.title = error.message;
+        return {ok:false, error:error.message};
       } finally {
         state.attemptId = null;
         setTimeout(() => { if (button.isConnected && !state.attemptId && button.textContent === '已开始下载') label('下载视频'); }, 2600);
       }
+    };
+    button.addEventListener('click', event => {
+      event.stopPropagation();
+      if (event.isTrusted) void state.save();
     });
     resize.observe(surface);
     document.body.append(button);
@@ -185,6 +193,24 @@
       ++hudVersion;
       hidden = !!message.hidden;
       render();
+    } else if (message?.type === 'VP_X_WIDGET_CHOICES') {
+      const choices = [];
+      for (const [index, card] of currentCards()) {
+        const state = controls.get(index);
+        if (!state || !stillOnCard(state, card)) continue;
+        const {mediaId, label, detail} = card.item;
+        choices.push({index, mediaId, label, detail});
+      }
+      respond({postId, items:choices.sort((a,b) => a.index - b.index)});
+    } else if (message?.type === 'VP_X_WIDGET_PICK') {
+      const card = currentCards().get(message.index);
+      const state = controls.get(message.index);
+      if (!state || card?.item.mediaId !== message.mediaId || message.postId !== postId) {
+        respond({ok:false, error:'这条 X 视频已切换，请重新打开视频口袋。'});
+      } else {
+        state.save().then(respond, () => respond({ok:false, error:'下载未开始，请重试。'}));
+        return true;
+      }
     } else if (message?.type === 'VP_X_WIDGET_CONFIRM') {
       const card = currentCards().get(message.index);
       const state = controls.get(message.index);

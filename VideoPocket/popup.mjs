@@ -99,8 +99,9 @@ function draw() {
     if (item && !item.ambiguous) extra.push(["重试下载视频",() => perform("SAVE",{url:item.url})]);
     if (media.items.length > 1 || item?.ambiguous) mode = "choose";
   } else if (item?.ambiguous && !selectedUrl) {
-    mode = "choose"; title = media.items.length > 1 ? "这个播放器有多个视频来源" : "选择要下载的视频";
-    desc = media.protected ? "这页还包含受保护的播放器。点下方可用来源即可下载。" : "点下方想保存的来源，即可开始下载。";
+    const xCards = media.items.every(entry => entry.kind === "x-widget");
+    mode = "choose"; title = xCards ? "选择要下载的 X 视频" : media.items.length > 1 ? "这个播放器有多个视频来源" : "选择要下载的视频";
+    desc = xCards ? "点下方想保存的那一段即可下载 MP4。" : media.protected ? "这页还包含受保护的播放器。点下方可用来源即可下载。" : "点下方想保存的来源，即可开始下载。";
     caption = "选择视频下载"; symbol = "↓";
     action = () => { el("sources").open = true; el("choices").querySelector("button")?.focus(); };
     if (!media.protected) extra.push([recordLabel, recordAction]);
@@ -234,6 +235,7 @@ async function perform(type, extra) {
     if (type === "RECORD") localNotice = null;
     else if (result.message && type !== "SAVE") feedback(result.message);
     await updateState();
+    if (type === "SAVE" && result.playbackVersion && state.assembly) feedback(result.message);
     if (type === "SAVE" && !state.notice && !state.assembly && result.message) feedback(result.message);
   } catch (e) {
     const pictureAvailable = type === "RECORD_PLAYER" && e.code === "PLAYER_VIDEO_ONLY_AVAILABLE";

@@ -1,4 +1,6 @@
 import {bindXPlayer} from './x-player.mjs';
+import {bindBlueskyVideo} from './bsky.mjs';
+import {bindWeiboPost} from './weibo.mjs';
 import {bindTikTokPost} from './tiktok.mjs';
 
 // Only completed media responses are kept, in this browser session and scoped to their tab.
@@ -204,12 +206,12 @@ function displayName(url, fallback) {
 function describe(video, item) {
   const bits = [];
   if (video?.playing) bits.push('播放中');
-  if (video?.height) bits.push(video.height + 'p');
+  if (video?.height && item.kind !== 'bsky') bits.push(video.height + 'p');
   if (video?.duration > 0) {
     const seconds = Math.floor(video.duration);
     bits.push(Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0'));
   }
-  bits.push(item.kind === 'dash' ? 'DASH' : item.kind === 'hls' ? 'HLS' : (item.ext.toUpperCase() || '视频'));
+  bits.push(item.kind === 'bsky' ? '原始 MP4' : item.kind === 'dash' ? 'DASH' : item.kind === 'hls' ? 'HLS' : (item.ext.toUpperCase() || '视频'));
   return bits.join(' · ');
 }
 
@@ -355,6 +357,16 @@ export async function getMedia(tabId, checkRecording = false, clicked) {
       if (frame.url.startsWith('https://www.tiktok.com/') &&
           /^https:\/\/[\w.-]+\.tiktokcdn(?:-us)?\.com\/obj\/[^/]+\/tiktok\/webapp\/main\/webapp-desktop\/playback\d+\.mp4(?:[?#]|$)/.test(video.url)) continue;
       if (!item) {
+        if (video.mseLike && video.url?.startsWith('blob:') && video.duration > 0 && video.height > 0 &&
+            frame.documentId && frame.url.startsWith('https://bsky.app/') && (!clicked || video.url === clicked.playerSrc)) {
+          const playlists = [...entries.filter(e => e.kind === 'hls' && e.documentId === frame.documentId).map(e => e.url),
+            ...(current.playlists || []).map(e => typeof e === 'string' ? e : e.url)];
+          const variants = playlists.map(url => bindBlueskyVideo(frame.url, video.poster, url)).filter(Boolean);
+          const original = variants.find(v => new URL(v.playlist).pathname.endsWith('/playlist.m3u8')) || variants[0];
+          if (original) add({kind:'bsky', ext:'mp4', url:'vp-bsky:' + frame.documentId + '/' + original.did + '/' + original.cid,
+            original, frameUrl:frame.url, boundPoster:video.poster, playerSrc:video.url,
+            documentId:frame.documentId,frameId:frame.frameId}, video.title || current.title || 'Bluesky 视频', video, videoRank(video)+250);
+        }
         if (post && video.url?.startsWith('blob:') && video.mseLike) {
           add({kind:'tiktok',url:post,ext:'mp4',tikTokPost:post,playerDuration:video.duration,
             playerSrc:video.url,documentId:frame.documentId,frameId:frame.frameId},
@@ -369,6 +381,9 @@ export async function getMedia(tabId, checkRecording = false, clicked) {
       if (item.kind === 'hls' && cctvPlayer) item.cctvPlayer = true;
       if (item.kind === 'direct' && post) Object.assign(item,{tikTokPost:post,playerDuration:video.duration,
         documentId:frame.documentId,frameId:frame.frameId});
+      const weiboPost = item.kind === 'direct' && frame.documentId &&
+        bindWeiboPost(frame.url, item.url);
+      if (weiboPost) Object.assign(item, {weiboPost, documentId:frame.documentId, frameId:frame.frameId});
       add(item, title, video, videoRank(video) + 200);
     }
     // Inference belongs to this document. A manifest entry alone cannot distinguish

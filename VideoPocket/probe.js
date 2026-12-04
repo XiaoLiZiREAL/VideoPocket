@@ -297,7 +297,9 @@
         visiblePlayback, liveTimeline, playerRecordKey, preferTabRecording:visible.has(video) && needsTabRecording(video),
         playerCanRewind:!!playerRecordKey && canRecordFromStart(video),
         recordKey: canWatchEnd ? recordKeys.get(video) : null,
-        poster: /^https:\/\/pbs\.twimg\.com\/(?:amplify_video|ext_tw_video)_thumb\//.test(video.poster) ? video.poster.split(/[?#]/,1)[0] : '',
+        poster: (/^https:\/\/pbs\.twimg\.com\/(?:amplify_video|ext_tw_video)_thumb\//.test(video.poster) ||
+          (location.origin === 'https://bsky.app' && video.poster.startsWith('https://video.bsky.app/watch/')))
+          ? video.poster.split(/[?#]/,1)[0] : '',
         ...source, blobExt: ext && mediaSource(video).url === source.url ? ext : '', mseLike,
         sourceStarted: loadTimes.get(video) || 0,
         title: playerTitle(video),
@@ -426,9 +428,16 @@
     if (message?.type === 'VP_CONFIRM_PLAYER') {
       const videos = [];
       videosIn(document, videos);
-      const same = videos.filter(v => mediaSource(v).url === message.playerSrc &&
-        (!message.poster || v.poster.split(/[?#]/,1)[0] === message.poster));
-      respond({ok: same.length === 1 && same[0].readyState >= 2 && !!same[0].videoWidth && !protectedVideo(same[0]) &&
+      const same = videos.filter(v => {
+        if (mediaSource(v).url !== message.playerSrc || (message.poster && v.poster.split(/[?#]/,1)[0] !== message.poster)) return false;
+        const attempt = downloadAttempts.get(v);
+        return !message.attemptId || (attempt?.id === message.attemptId && sameVideo(v,attempt.stamp));
+      });
+      // An explicit HLS source can be saved even if the browser has no native
+      // HLS decoder. The original gesture and exact source still have to match.
+      const explicit = same.length === 1 && message.explicit && message.attemptId &&
+        (explicitUrl(same[0]) === message.playerSrc || message.playerSrc.startsWith('blob:'));
+      respond({ok: same.length === 1 && (explicit || (same[0].readyState >= 2 && !!same[0].videoWidth)) && !protectedVideo(same[0]) &&
         (!message.mangoVideoId || /^\/b\/\d+\/(\d+)\.html$/.exec(location.pathname)?.[1] === message.mangoVideoId) &&
         (!message.tikTokPost || message.tikTokPost === tikTokPostLink(same[0],videos.length))});
       return;
@@ -624,7 +633,22 @@
   }
 
   async function clicked(event) {
-    if (hudHidden || !event.isTrusted || !activeVideo?.isConnected || pendingClicks.has(activeVideo)) return;
+    if (hudHidden || !event.isTrusted || !activeVideo) return;
+    if (event.detail > 0 && /^https:\/\/(?:(?:www|mobile)\.)?(?:x|twitter)\.com$/.test(location.origin)) {
+      // A virtualized feed can move a different video underneath the fixed HUD
+      // even when the pointer has never moved. Read the currently painted player.
+      const hit = atPoint(document, event.clientX, event.clientY, true);
+      if (hit !== activeVideo) {
+        const previous = activeVideo;
+        const ordinarySave = v => !jobLabel(v) && playerCapture?.video !== v &&
+          !sameVideo(v,recordingOffers.get(v)) && !needsTabRecording(v);
+        const canRetarget = hit && !protectedVideo(hit) && event.currentTarget === button &&
+          ordinarySave(previous) && ordinarySave(hit);
+        show(hit);
+        if (!canRetarget || activeVideo !== hit) return;
+      }
+    }
+    if (!activeVideo?.isConnected || pendingClicks.has(activeVideo)) return;
     const video = activeVideo;
     const source = mediaSource(video).url;
     const stream = video.srcObject;
@@ -674,6 +698,11 @@
       const response = await chrome.runtime.sendMessage(url ? {type: 'PAGE_SAVE', url, attemptId:attempt.id} :
         {type: 'PAGE_SAVE_CURRENT', playerSrc:source, attemptId:attempt.id});
       if (attempt.failed) return;
+      if (response?.playerChanged && video === activeVideo && video.isConnected && !hudHidden && !protectedVideo(video)) {
+        show(video);
+        showMessage(response.message);
+        return;
+      }
       if (response?.jobId) trackJob(response.jobId, video, source, stream);
       if (response?.offerPlayerRecording && offerRecording(video,stamp)) return;
       if (video === activeVideo && sameVideo(video,stamp)) {
@@ -779,9 +808,10 @@
     overlay.style.setProperty('top', top + 10 + 'px', 'important');
   }
 
-  function atPoint(root, x, y) {
+  function atPoint(root, x, y, ignoreHud = false) {
     for (const hit of root.elementsFromPoint?.(x, y) || []) {
       if (hit === overlay) {
+        if (ignoreHud) continue;
         const rect = activeVideo?.getBoundingClientRect();
         if (rect && x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom) return activeVideo;
         continue;
@@ -790,7 +820,7 @@
       if (hit.shadowRoot) {
         // Some engines include outer hosts in ShadowRoot.elementsFromPoint.
         if (hit.getRootNode() !== root) continue;
-        const nested = atPoint(hit.shadowRoot, x, y);
+        const nested = atPoint(hit.shadowRoot, x, y, ignoreHud);
         if (nested) return nested;
       }
     }
