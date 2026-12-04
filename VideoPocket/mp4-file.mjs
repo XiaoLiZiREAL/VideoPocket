@@ -1,8 +1,12 @@
 import {mp4Tracks} from './hls.mjs';
+import {mp4SampleLayout} from './mp4-samples.mjs';
 
-async function verifyVideo(file) {
+async function verifyVideo(file,signal) {
   let media=false, video=false, offset=0, boxes=0;
+  const payloads=[],fragments=[];
+  let movie;
   while (offset < file.size) {
+    signal.throwIfAborted();
     const head = new Uint8Array(await file.slice(offset,offset+16).arrayBuffer());
     if (head.length < 8 || ++boxes > 32000) break;
     const view = new DataView(head.buffer);
@@ -12,26 +16,45 @@ async function verifyVideo(file) {
     if (head.length < header) break;
     const length = short === 1 ? Number(view.getBigUint64(8)) : short || file.size-offset;
     if (!Number.isSafeInteger(length) || length < header || length > file.size-offset || name === 'pssh') break;
-    if (name === 'mdat' && length > header) media=true;
+    if (name === 'mdat' && length > header) {
+      media=true;
+      payloads.push({start:offset+header,end:offset+length});
+    }
+    if (name === 'moof') {
+      if (length>32*1024*1024) break;
+      fragments.push({offset,start:offset+header,end:offset+length});
+    }
     if (name === 'moov' && length <= 32*1024*1024) {
       const moov = new Uint8Array(await file.slice(offset+header,offset+length).arrayBuffer());
+      if (movie) break;
+      movie=moov;
       video = [...mp4Tracks(moov).values()].includes('vide');
     }
     offset += length;
   }
   if (offset !== file.size || !media || !video) throw Error('文件没有完整的 MP4 视频轨道。');
+  const layout=mp4SampleLayout(movie,payloads);
+  for(const fragment of fragments) {
+    signal.throwIfAborted();
+    layout.fragment(new Uint8Array(await file.slice(fragment.start,fragment.end).arrayBuffer()),fragment.offset);
+  }
+  layout.finish();
+  signal.throwIfAborted();
 }
 
-export async function readCompleteMp4(url,makeSink,request,size) {
+export async function readCompleteMp4(url,makeSink,request,size,onProgress) {
   const sink = await makeSink();
   const controller = new AbortController();
   let timer;
   const heartbeat = () => { clearTimeout(timer); timer=setTimeout(()=>controller.abort(),40000); };
   try {
     heartbeat();
-    const response = await fetch(url,{...request,credentials:'omit',signal:controller.signal});
+    const signal=request.signal ? AbortSignal.any([controller.signal,request.signal]) : controller.signal;
+    signal.throwIfAborted();
+    const response = await fetch(url,{...request,credentials:'omit',signal});
     const declaredSize=response.headers.get('Content-Length');
-    if (size === undefined && declaredSize !== null) {
+    const encoding=response.headers.get('Content-Encoding')?.trim().toLowerCase();
+    if (size === undefined && declaredSize !== null && (!encoding || encoding==='identity')) {
       size=Number(declaredSize);
       if (!Number.isSafeInteger(size) || size<32) throw Error('网站提供的视频大小无效。');
     }
@@ -42,6 +65,7 @@ export async function readCompleteMp4(url,makeSink,request,size) {
     const reader = response.body.getReader();
     const header = new Uint8Array(8);
     let count=0;
+    onProgress?.({done:0,total:size});
     for (;;) {
       heartbeat();
       const {done,value} = await reader.read();
@@ -51,10 +75,12 @@ export async function readCompleteMp4(url,makeSink,request,size) {
       if (count < 8 && count+value.length >= 8 && String.fromCharCode(...header.subarray(4)) !== 'ftyp') throw Error('网站返回的文件不是 MP4。');
       count += value.length;
       await sink.write(new Blob([value]));
+      onProgress?.({done:count,total:size});
     }
     if (size !== undefined && count !== size) throw Error('视频下载不完整，请再试一次。');
+    signal.throwIfAborted();
     const file = await sink.finish();
-    try { await verifyVideo(file.blob); }
+    try { await verifyVideo(file.blob,signal); }
     catch (error) { await file.clean?.(); throw error; }
     return file;
   } catch (error) {

@@ -8,6 +8,7 @@ import {bindBlueskyVideo, resolveBlueskyFile} from "./bsky.mjs";
 import {saveWeiboFile} from "./weibo.mjs";
 import {getTedMedia} from "./ted.mjs";
 import {streamablePage} from "./streamable.mjs";
+import {mp4Link} from "./mp4-link.mjs";
 import {resolveCctvPublicSource} from "./cctv.mjs";
 import {isKnownHlsProbeUrl} from "./ts-compatibility.mjs";
 
@@ -514,6 +515,14 @@ async function handlePopup(msg) {
         throw error;
       } finally { starting.delete(key); }
     }
+    case "MP4_LINK_SAVE": {
+      const file=mp4Link(msg.url);
+      if (!file) throw Error('请输入完整的 MP4 文件链接。');
+      await ensureEngine();
+      const started=await engine('assemble',{...file,tabId,kind:'mp4'});
+      await syncBadge(tabId);
+      return {ok:true,accepted:true,jobId:started.assembly?.id};
+    }
     case "X_LINK_SAVE": {
       const key = 'public-x|' + tabId + '|' + msg.postId + '|' + msg.index;
       if (starting.has(key)) throw new Error('这段视频正在下载。');
@@ -534,7 +543,7 @@ async function handlePopup(msg) {
           }
         }
         const id = await browserDownload(tabId, item.url, 'X ' + item.postId + ' 第 ' + (item.index + 1) + ' 段', 'mp4');
-        return {ok:true, id};
+        return {ok:true,id,width:item.width,height:item.height};
       } finally { starting.delete(key); }
     }
     case "MEDIA": {
@@ -693,7 +702,7 @@ async function handlePage(msg, sender) {
           {documentId:rec.documentId}).catch(() => {});
       }
     }
-    if (state.assembly?.tabId === tabId) await engine("cancelAssembly", {tabId});
+    if (state.assembly?.tabId === tabId && state.assembly.kind !== 'mp4') await engine("cancelAssembly", {tabId,jobId:state.assembly.id});
     return {ok: true};
   }
   const clicked = msg.type === "PAGE_SAVE_CURRENT" ? {playerSrc: msg.playerSrc,

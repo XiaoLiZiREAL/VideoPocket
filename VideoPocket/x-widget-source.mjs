@@ -71,7 +71,9 @@ export async function readXWidgetItems(frameUrl, source, revalidate = false) {
       const duration = post.mediaDetails[item.index].video_info?.duration_millis;
       const seconds = Number.isSafeInteger(duration) && duration > 0 ? Math.round(duration / 1000) : 0;
       const label = (author || 'X 帖子 ' + postId) + ' · 第 ' + (item.index + 1) + ' 段';
-      const detail = seconds ? Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0') + ' · MP4' : 'MP4';
+      const durationLabel = seconds ? Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0') : '';
+      const dimensions = item.width && item.height ? item.width + '×' + item.height : '';
+      const detail = [durationLabel,dimensions,'MP4'].filter(Boolean).join(' · ');
       return {...item, label, detail, onlyVideo:videoCount === 1, videoOrder:videoCount === media.length};
     });
   } catch {

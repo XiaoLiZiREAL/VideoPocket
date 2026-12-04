@@ -164,7 +164,7 @@ async function assemble(job, source) {
   const {tabId, title} = job.progress;
   let message, failed = false, offerRecording = false;
   try {
-    const save = {dash: saveDash, hls: saveHls, bili: saveDeclaredPair}[job.progress.kind];
+    const save = {dash: saveDash, hls: saveHls, bili: saveDeclaredPair, mp4:saveMp4Link}[job.progress.kind];
     const file = await save(source, {
       signal,
       transmuxTs,
@@ -188,7 +188,7 @@ async function assemble(job, source) {
     await handOff({blob: file.blob, clean: file.cleanup}, tabId, title, file.ext, job.progress.id, file.warning);
   } catch (error) {
     failed = !signal.aborted;
-    message = failed ? error.message || '分段视频保存失败。' : '已取消分段视频下载。';
+    message = failed ? error.message || '视频保存失败。' : '已取消视频下载。';
     offerRecording = failed && !job.finish.signal.aborted && job.progress.phase !== 'saving' &&
       !(error instanceof LiveStorageError) && error.name !== 'NotAllowedError' && !/受保护|加密|播放保护/.test(message);
   } finally {
@@ -198,9 +198,14 @@ async function assemble(job, source) {
   }
 }
 
+async function saveMp4Link(url,{signal,onProgress}) {
+  const file=await readCompleteMp4(url,createRecordingSink,{redirect:'follow',referrerPolicy:'no-referrer',signal},undefined,onProgress);
+  return {blob:new Blob([file.blob],{type:'video/mp4'}),cleanup:file.clean,ext:'mp4'};
+}
+
 function startAssembly({tabId, title, url, kind, pair, pageToken, documentId, frameId, cctvPlayer, cctvPlaylist, liveEdges, owner}) {
-  if (assembly) throw new Error('正在合并另一个视频，请等待完成或先取消。');
-  if (!['dash', 'hls', 'bili'].includes(kind)) throw new Error('无法识别视频格式。');
+  if (assembly) throw new Error('正在保存另一个视频，请等待完成或先取消。');
+  if (!['dash', 'hls', 'bili','mp4'].includes(kind)) throw new Error('无法识别视频格式。');
   if (!Number.isInteger(tabId) || (kind === 'bili' ? !pair : !/^https?:\/\//i.test(url))) {
     throw new Error('视频地址无效，请重新播放后重试。');
   }

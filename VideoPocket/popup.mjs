@@ -26,7 +26,12 @@ function feedback(message, failed = false) {
 }
 
 function drawNotice() {
-  const remote = state.notice;
+  const remote = state.assembly?.kind==='mp4' && state.notice?.jobId!==state.assembly.id ? null : state.notice;
+  const linkStatus=el("x-link-result");
+  if (linkStatus.dataset.jobId && linkStatus.dataset.jobId===remote?.jobId && remote.message && state.assembly?.id!==remote.jobId) {
+    linkStatus.textContent='';
+    delete linkStatus.dataset.jobId;
+  }
   const latest = !remote || (localNotice?.time || 0) > remote.time ? localNotice : remote;
   const box = el("notice");
   box.hidden = !latest?.message;
@@ -44,6 +49,11 @@ function isSegmented(item) { return ["dash", "hls", "bili"].includes(item.kind);
 function minutes(start) {
   const seconds = Math.max(0, Math.floor((Date.now() - start) / 1000));
   return Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0");
+}
+
+function fileProgress(job) {
+  const mb=bytes=>(bytes/1024**2).toFixed(1);
+  return (job.title || '视频')+' · '+mb(job.done)+' MiB'+(job.total?' / '+mb(job.total)+' MiB':'');
 }
 
 function draw() {
@@ -68,6 +78,10 @@ function draw() {
     symbol = "■";
     action = recording.phase === "recording" ? () => perform("STOP", {captureId: recording.captureId}) : null;
     if (assembly?.phase === "live") extra.push(["停止并保存直播", finishLive]);
+    if (assembly?.kind==='mp4') {
+      desc+=' '+fileProgress(assembly);
+      if (assembly.phase!=='saving') extra.push(['取消 MP4 下载',()=>perform('CANCEL_ASSEMBLY',{jobId:assembly.id})]);
+    }
   } else if (assembly?.live) {
     const seconds = Math.max(0, Math.floor(assembly.seconds || 0));
     title = assembly.phase === "live" ? "正在保存直播" : "正在生成直播文件…";
@@ -77,8 +91,14 @@ function draw() {
     symbol = "■";
     action = assembly.phase === "live" ? finishLive : null;
   } else if (assembly) {
-    title = assembly.tabId === tab?.id ? "正在合并分段视频" : "另一个标签页正在合并视频";
-    desc = (assembly.title || "视频") + (assembly.total ? " · " + assembly.done + " / " + assembly.total + " 段" : " · 正在读取播放列表");
+    const file=assembly.kind==='mp4';
+    if (file) {
+      title=assembly.tabId===tab?.id?'正在下载 MP4':'另一个标签页正在下载 MP4';
+      desc=fileProgress(assembly);
+    } else {
+      title = assembly.tabId === tab?.id ? "正在合并分段视频" : "另一个标签页正在合并视频";
+      desc = (assembly.title || "视频") + (assembly.total ? " · " + assembly.done + " / " + assembly.total + " 段" : " · 正在读取播放列表");
+    }
     if (assembly.needsPage) desc += "。请保持原视频网页打开。";
     if (assembly.total) {
       bar.hidden = false;
@@ -86,7 +106,7 @@ function draw() {
       bar.firstElementChild.style.width = percent + "%";
       bar.setAttribute("aria-valuenow", String(percent));
     }
-    caption = assembly.phase === "saving" ? "正在交给浏览器保存…" : "取消这段视频的合并";
+    caption = assembly.phase === "saving" ? "正在交给浏览器保存…" : file ? "取消下载" : "取消这段视频的合并";
     action = assembly.phase === "saving" ? null : () => perform("CANCEL_ASSEMBLY", {jobId: assembly.id});
   } else if (loading) {
     title = "正在查找视频…"; desc = ""; caption = "正在查找…";
