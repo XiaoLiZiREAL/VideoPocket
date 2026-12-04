@@ -1,7 +1,8 @@
 (() => {
   if(window!==window.top)return;
   const marker='[data-testid="videoPlayer"],[data-testid="videoComponent"]';
-  let shown,host,button,pending,epoch=0,hideTimer;
+  const requests=new Map();
+  let shown,host,button,epoch=0,hideTimer,pointer,frame=0;
   function poster(img){
     try{
       const u=new URL(img.currentSrc || img.src);
@@ -9,14 +10,14 @@
       return /^\/(?:(?:amplify_video|ext_tw_video)_thumb\/\d{1,22}\/(?:pu\/)?img\/|tweet_video_thumb\/)[\w-]+(?:\.(?:jpe?g|png|webp)(?::(?:thumb|small|medium|large|orig))?)?$/i.test(u.pathname)?u.origin+u.pathname:null;
     }catch{return null;}
   }
-  function identify(img){
+  function identify(img,visible=true){
     const article=img?.closest('article'),area=img?.closest(marker);
     if(!article || !img.isConnected || area?.querySelector('video') || img.closest('a[href*="/photo/"]') ||
        img.closest('[hidden],[inert],[aria-hidden="true"]'))return null;
     const image=poster(img);if(!image)return null;
     const r=img.getBoundingClientRect();
-    if(r.width<100 || r.height<65 || r.bottom<1 || r.right<1 || r.top>=innerHeight || r.left>=innerWidth ||
-       !img.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}))return null;
+    if(visible && (r.width<100 || r.height<65 || r.bottom<1 || r.right<1 || r.top>=innerHeight || r.left>=innerWidth ||
+       !img.checkVisibility({checkOpacity:true,checkVisibilityCSS:true})))return null;
     const ids=new Set();
     for(const time of article.querySelectorAll('a[href] time')){
       const a=time.closest('a');
@@ -26,8 +27,8 @@
     return ids.size===1?{img,article,poster:image,xPost:[...ids][0]}:null;
   }
   function same(a,b){return !!a && !!b && a.img===b.img && a.article===b.article && a.poster===b.poster && a.xPost===b.xPost;}
-  function remove(){clearTimeout(hideTimer);epoch++;pending=null;shown=null;host?.remove();host=null;button=null;}
-  function later(){if(!host)return;clearTimeout(hideTimer);if(!pending)hideTimer=setTimeout(remove,210);}
+  function remove(){clearTimeout(hideTimer);epoch++;shown=null;host?.remove();host=null;button=null;}
+  function later(){if(!host)return;clearTimeout(hideTimer);hideTimer=setTimeout(remove,210);}
   function display(target){
     if(same(target,shown))return;
     remove();shown=target;
@@ -41,36 +42,42 @@
     host.addEventListener('pointerleave',later);
     button.addEventListener('click',async e=>{
       e.preventDefault();e.stopPropagation();
-      if(!e.isTrusted || pending || !same(shown,identify(target.img)))return;
+      if(!e.isTrusted || !same(shown,identify(target.img)) || [...requests.values()].some(p=>p.xPost===target.xPost && p.poster===target.poster))return;
       const now=target.img.getBoundingClientRect();
       if(Math.abs(now.left-r.left)>3 || Math.abs(now.top-r.top)>3){remove();return;}
-      const id=crypto.randomUUID().replaceAll('-',''),v=epoch;pending={id,target};button.disabled=true;button.textContent='正在查找…';
+      const id=crypto.randomUUID().replaceAll('-',''),v=epoch;requests.set(id,target);button.disabled=true;button.textContent='正在查找…';
       try{
         const reply=await chrome.runtime.sendMessage({type:'PAGE_X_FEED_COVER',xPost:target.xPost,poster:target.poster,attemptId:id});
         if(epoch===v)button.textContent=Number.isInteger(reply?.id)?'已开始下载':'请播放后重试';
       }catch{if(epoch===v)button.textContent='请播放后重试';}
-      finally{if(epoch===v){pending=null;hideTimer=setTimeout(remove,1800);}}
+      finally{requests.delete(id);if(epoch===v){clearTimeout(hideTimer);hideTimer=setTimeout(remove,1800);}}
     });
     shadow.append(button);document.documentElement.append(host);
   }
-  document.addEventListener('pointerover',e=>{
-    if(e.target===host){clearTimeout(hideTimer);return;}
-    if(pending)return;
-    const area=e.target?.closest?.(marker);
-    let img=e.target instanceof HTMLImageElement?e.target:null;
+  function hover(node){
+    if(node===host){clearTimeout(hideTimer);return;}
+    const area=node?.closest?.(marker);
+    let img=node instanceof HTMLImageElement?node:null;
     if(!img && area && !area.querySelector('video')){
       const imgs=[...area.querySelectorAll('img')].filter(im=>poster(im) && im.checkVisibility());
       if(imgs.length===1)img=imgs[0];
     }
     const target=img && identify(img);
     if(!target){later();return;}clearTimeout(hideTimer);display(target);
+  }
+  document.addEventListener('pointerover',e=>{
+    pointer=[e.clientX,e.clientY];hover(e.target);
   },{capture:true,passive:true});
-  document.addEventListener('pointerout',()=>{if(host)later();},{capture:true,passive:true});
-  addEventListener('scroll',()=>{if(host)remove();},{capture:true,passive:true});
-  addEventListener('resize',remove);addEventListener('pagehide',remove);
+  document.addEventListener('pointermove',e=>{pointer=[e.clientX,e.clientY];},{capture:true,passive:true});
+  document.addEventListener('pointerout',e=>{if(!e.relatedTarget)pointer=null;if(host)later();},{capture:true,passive:true});
+  addEventListener('scroll',()=>{
+    if(host)remove();
+    if(pointer && !frame)frame=requestAnimationFrame(()=>{frame=0;if(pointer)hover(document.elementFromPoint(...pointer));});
+  },{capture:true,passive:true});
+  addEventListener('resize',remove);addEventListener('pagehide',()=>{pointer=null;requests.clear();remove();});
   chrome.runtime.onMessage.addListener((m,_s,reply)=>{
     if(m?.type!=='VP_CONFIRM_X_COVER')return;
-    const p=pending;
-    reply({ok:!!p && p.id===m.attemptId && p.target.xPost===m.xPost && p.target.poster===m.poster && same(p.target,identify(p.target.img))});
+    const target=requests.get(m.attemptId);
+    reply({ok:!!target && target.xPost===m.xPost && target.poster===m.poster && same(target,identify(target.img,false))});
   });
 })();

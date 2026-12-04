@@ -41,7 +41,8 @@ async function engineExists() {
 }
 
 async function ensureEngine() {
-  if (await engineExists()) return;
+  if (creating) return creating;
+  if (await engineExists()) return creating;
   if (!creating) {
     creating = chrome.offscreen.createDocument({
       url: "offscreen.html",
