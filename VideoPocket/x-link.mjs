@@ -1,3 +1,4 @@
+import {weiboLink} from './weibo-link.mjs';
 import {tikTokShort,tikTokShortHost,resolveTikTokShort} from './tiktok-short.mjs';
 import {tikTokPostLink} from './tiktok.mjs';
 import {isXShortHost,xShortLink,resolveXShortLink} from './x-short.mjs';
@@ -68,12 +69,13 @@ async function findPost(page,pickedUrl) {
   const reddit=redditLink(address);
   const ttShort=!page && tikTokShort(address);
   let tt=!page && tikTokPostLink(address);
+  const wb=weiboLink(address);
   const clip=!page && streamablePage(address);
   const bluesky=blueskyPostLink(address);
   const bili=!page && biliShare(address);
   const file=!page && !isXShortHost(address) && !tikTokShortHost(address) && mediaLink(address);
-  const webpage=!page && !ttShort && !tikTokShortHost(address) && !tt && !short && !post && !reddit && !clip && !file && !bluesky && !bili && otherVideoPage(address);
-  if(!ttShort && !tt && !short && !post && !reddit && !clip && !file && !bluesky && !bili && !webpage){
+  const webpage=!wb && !page && !ttShort && !tikTokShortHost(address) && !tt && !short && !post && !reddit && !clip && !file && !bluesky && !bili && otherVideoPage(address);
+  if(!wb && !ttShort && !tt && !short && !post && !reddit && !clip && !file && !bluesky && !bili && !webpage){
     status.textContent='请粘贴完整的视频网页、文件链接或分享文字。';input.focus();return;
   }
   const version = generation;
@@ -169,14 +171,18 @@ async function findPost(page,pickedUrl) {
       }
       return;
     }
-    if (tt || clip || file || reddit) {
+    if (wb || tt || clip || file || reddit) {
       input.disabled=true;
       try {
         const [tab]=await chrome.tabs.query({active:true,lastFocusedWindow:true});
         if(generation!==version)return;
         if(page && tab?.id!==page.id)throw Error('当前标签页已切换，请重新打开视频口袋。');
-        const message=tt ? {type:'TIKTOK_LINK_SAVE',page:tt.page} : reddit ? {type:'REDDIT_LINK_SAVE',page:address,current:!!page} : file ? {type:'MEDIA_LINK_SAVE',url:file.url} : {type:'STREAMABLE_LINK_SAVE',page:clip};
+        const message=wb ? {type:'WEIBO_LINK_SAVE',page:wb.page} : tt ? {type:'TIKTOK_LINK_SAVE',page:tt.page} : reddit ? {type:'REDDIT_LINK_SAVE',page:address,current:!!page} : file ? {type:'MEDIA_LINK_SAVE',url:file.url} : {type:'STREAMABLE_LINK_SAVE',page:clip};
         const reply=await chrome.runtime.sendMessage({...message,tabId:tab?.id});
+        if(wb && reply?.needsPost && generation===version){
+          const open=document.createElement('a');open.href=wb.page;open.target='_blank';open.rel='noopener noreferrer';open.textContent='打开微博原帖';
+          choices.append(open);status.textContent='没有找到已打开且能确认的正文视频。打开原帖后，在想保存的视频上点「保存视频」。';return;
+        }
         if (!reply?.ok || !reply.accepted) throw Error(reply?.error || '下载未开始，请重试。');
         if (generation===version) {
           status.textContent='已开始下载，可以关闭面板。';

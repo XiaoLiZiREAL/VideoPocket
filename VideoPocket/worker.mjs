@@ -1,3 +1,4 @@
+import {weiboLink,inspectWeiboPost} from './weibo-link.mjs';
 import {redditLink,redditSource,redditPageSource} from './reddit.mjs';
 import {biliTabAvailable,downloadBiliInBackground,installBiliTabTracking,recoverBiliTabs,releaseBiliTab} from './bili-background.mjs';
 import {findMangoPlayback,getMedia, installDiscovery, savePageBlob, setCaptureHud} from "./discovery.mjs";
@@ -8,7 +9,7 @@ import {isXPlayerFrame,widgetPoster} from "./x-player.mjs";
 import {parseXPostLink, readXCardVideo, readXPostLinkItems, readXWidgetItems, saveWidgetPopupChoice, widgetPopupChoices} from "./x-widget-source.mjs";
 import {resolveTikTokFile,tikTokPostLink} from "./tiktok.mjs";
 import {bindBlueskyVideo, resolveBlueskyFile, blueskyPostLink, resolveBlueskyPost} from "./bsky.mjs";
-import {saveWeiboFile} from "./weibo.mjs";
+import {bindWeiboPost,saveWeiboFile} from "./weibo.mjs";
 import {getTedMedia} from "./ted.mjs";
 import {streamablePage} from "./streamable.mjs";
 import {mediaLink} from "./media-link.mjs";
@@ -580,6 +581,23 @@ async function handlePopup(msg) {
         }
         return {ok:true,needsPlayback:true,page:target.page};
       } finally { starting.delete(key); }
+    }
+    case "WEIBO_LINK_SAVE": {
+      const post=weiboLink(msg.page);
+      if(!post)throw Error('请输入完整的微博帖子链接。');
+      const origin=await chrome.tabs.get(tabId);
+      const same=value=>{const p=weiboLink(value);return p?.code===post.code && p.author===post.author;};
+      const tabs=await chrome.tabs.query({url:['https://weibo.com/*','https://www.weibo.com/*']});
+      for(const tab of tabs.filter(t=>t.incognito===origin.incognito && same(t.url) && (!t.pendingUrl || same(t.pendingUrl)))){
+        const frame=await chrome.webNavigation.getFrame({tabId:tab.id,frameId:0}).catch(()=>null);
+        if(!frame?.documentId || !same(frame.url))continue;
+        const [row]=await chrome.scripting.executeScript({world:'ISOLATED',target:{tabId:tab.id,documentIds:[frame.documentId]},func:inspectWeiboPost,args:[post.author,post.code]}).catch(()=>[]);
+        if(!row?.result || row.documentId!==frame.documentId || row.frameId!==0 || !bindWeiboPost(frame.url,row.result.url))continue;
+        const bound=bindWeiboPost(frame.url,row.result.url);
+        const result=await saveWeiboFile(tab.id,{weiboPost:bound,url:row.result.url,documentId:frame.documentId,frameId:0,shareDuration:row.result.duration},filename(row.result.title,'mp4'));
+        return {ok:result?.ok===true,accepted:result?.ok===true};
+      }
+      return {ok:true,needsPost:true,page:post.page};
     }
     case "TIKTOK_LINK_SAVE": {
       const post=tikTokPostLink(msg.page);

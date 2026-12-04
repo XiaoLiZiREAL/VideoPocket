@@ -13,15 +13,16 @@ export function bindWeiboPost(frameUrl, source) {
 
 // Runs in this extension's isolated world in the exact document that selected the file.
 // Pass only the prepared file's lease between the worker and the document.
-async function prepareFile(post, source, lease) {
+async function prepareFile(post, source, lease, declaredDuration) {
   const candidates = () => Array.from(document.querySelectorAll('video')).filter(v => v.currentSrc === source);
   const video = candidates()[0];
-  const sameSource = () => video?.isConnected && video.currentSrc === source && !video.mediaKeys &&
+  const fromLink=Number.isFinite(declaredDuration) && declaredDuration>0;
+  const sameSource = () => (!fromLink || !!video?.closest('article')) && video?.isConnected && video.currentSrc === source && !video.mediaKeys &&
     location.origin + location.pathname.replace(/\/$/, '') === post;
-  const current = () => sameSource() && video.videoWidth > 0 &&
-    Number.isFinite(video.duration) && video.duration > 0 && candidates().length === 1;
+  const current = () => sameSource() && candidates().length === 1 && (fromLink ||
+    (video.videoWidth > 0 && Number.isFinite(video.duration) && video.duration > 0));
   if (!current()) return false;
-  const duration = video.duration, width = video.videoWidth, height = video.videoHeight;
+  const duration = fromLink ? declaredDuration : video.duration, width = video.videoWidth, height = video.videoHeight;
   const controller = new AbortController();
   const abort = () => controller.abort();
   for (const event of ['encrypted','emptied','loadstart']) video.addEventListener(event, abort, {signal:controller.signal});
@@ -56,8 +57,8 @@ async function prepareFile(post, source, lease) {
       const metadata = new Promise(resolve => {
         const deadline = setTimeout(() => resolve(false),8000);
         const finish = ok => {clearTimeout(deadline);resolve(ok);};
-        check.onloadedmetadata = () => finish(check.videoWidth === width && check.videoHeight === height &&
-          Number.isFinite(check.duration) && Math.abs(check.duration - duration) <= 0.15);
+        check.onloadedmetadata = () => finish(check.videoWidth>0 && check.videoHeight>0 && ((!width && fromLink) || (check.videoWidth === width && check.videoHeight === height)) &&
+          Number.isFinite(check.duration) && Math.abs(check.duration - duration) <= (fromLink?1.1:0.15));
         check.onerror = () => finish(false);
       });
       check.preload = 'metadata';
@@ -114,12 +115,15 @@ export async function saveWeiboFile(tabId, item, filename, attemptId) {
     return row?.frameId === frameId && row.documentId === documentId && row.result === true;
   };
   const lease = crypto.randomUUID();
-  const confirm = async () => (await chrome.tabs.sendMessage(tabId,
+  const confirm = async () => Number.isFinite(item.shareDuration) ? await run((post,source)=>{
+    const players=[...document.querySelectorAll('video')].filter(v=>v.currentSrc===source);
+    return location.origin+location.pathname.replace(/\/$/,'')===post && players.length===1 && !!players[0].closest('article') && !players[0].mediaKeys;
+  },[weiboPost,url]) : (await chrome.tabs.sendMessage(tabId,
     {type:'VP_CONFIRM_PLAYER',playerSrc:url,attemptId},{documentId}))?.ok === true;
   let prepared = false;
   try {
     if (!await confirm()) throw error();
-    prepared = await run(prepareFile,[weiboPost,url,lease]);
+    prepared = await run(prepareFile,[weiboPost,url,lease,...(item.shareDuration?[item.shareDuration]:[])]);
     if (!prepared) throw error();
     if (!await confirm() || !await run(publishFile,[lease,filename])) throw error();
     prepared = false;
