@@ -241,6 +241,22 @@
     return label;
   }
 
+  function tikTokPostLink(video, count) {
+    if (location.origin !== 'https://www.tiktok.com') return;
+    const postId = /^\/@[\w.-]+\/video\/(\d{8,22})\/?$/.exec(location.pathname)?.[1];
+    if (postId) {
+      const wrapper = video.closest('[id^="xgwrapper-"]');
+      if (/^xgwrapper-\d+-\d+$/.test(wrapper?.id || '') && wrapper.id.endsWith('-'+postId)) return location.origin+location.pathname;
+      return;
+    }
+    const id = /^\/player\/v1\/(\d{8,22})$/.exec(location.pathname)?.[1];
+    if (!id || count !== 1) return;
+    for (const link of document.querySelectorAll('a[href]')) {
+      const href=link.href?.split?.(/[?#]/,1)[0];
+      if (/^https:\/\/www\.tiktok\.com\/@[\w.-]+\/video\/\d+$/.test(href) && href.endsWith('/video/'+id)) return href;
+    }
+  }
+
   async function snapshot(since, checkRecording) {
     const videos = [];
     videosIn(document, videos);
@@ -277,6 +293,7 @@
         playerRecordKey = target.key;
       }
       return {
+        tikTokPost:decoded ? tikTokPostLink(video,videos.length) : undefined,
         visiblePlayback, liveTimeline, playerRecordKey, preferTabRecording:visible.has(video) && needsTabRecording(video),
         playerCanRewind:!!playerRecordKey && canRecordFromStart(video),
         recordKey: canWatchEnd ? recordKeys.get(video) : null,
@@ -411,7 +428,8 @@
       videosIn(document, videos);
       const same = videos.filter(v => mediaSource(v).url === message.playerSrc &&
         (!message.poster || v.poster.split(/[?#]/,1)[0] === message.poster));
-      respond({ok: same.length === 1 && same[0].readyState >= 2 && !!same[0].videoWidth && !protectedVideo(same[0])});
+      respond({ok: same.length === 1 && same[0].readyState >= 2 && !!same[0].videoWidth && !protectedVideo(same[0]) &&
+        (!message.tikTokPost || message.tikTokPost === tikTokPostLink(same[0],videos.length))});
       return;
     }
     if (message?.type === 'VP_WATCH_END') {

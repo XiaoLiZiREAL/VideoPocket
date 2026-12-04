@@ -1,6 +1,7 @@
 import {saveHls, matchHlsEvidence, matchHlsGroup, checkHlsCompatibility} from './hls.mjs';
 import {saveDash, saveDeclaredPair, canReadDeclaredPair, matchDashEvidence} from './dash.mjs';
-import {TabRecording} from './tab-recording.mjs';
+import {TabRecording,createRecordingSink} from './tab-recording.mjs';
+import {readTikTokFile} from './tiktok.mjs';
 import {PlayerRecordingSink} from './player-recording-sink.mjs';
 import {LiveStorageError} from './live-hls.mjs';
 
@@ -232,6 +233,16 @@ async function matchManifest({kind, url, evidence, duration, compatibilityOnly, 
 
 async function handle(message) {
   switch (message.action) {
+    case 'saveTikTok': {
+      const file = await readTikTokFile(message.url,message.size,createRecordingSink);
+      try {
+        const current = await tellWorker({type:'ENGINE_TIKTOK_CONFIRM',tabId:message.tabId,documentId:message.documentId,
+          playerSrc:message.playerSrc,post:message.post});
+        if (!current?.ok) throw Error('视频已切换，请在想下载的那条视频上再点一次。');
+      } catch (error) { await file.clean?.(); throw error; }
+      await handOff({blob:new Blob([file.blob],{type:'video/mp4'}),clean:file.clean},message.tabId,message.title,'mp4');
+      break;
+    }
     case 'status': break;
     case 'record': await startRecording(message); break;
     case 'playerBegin': await startPlayer(message); break;

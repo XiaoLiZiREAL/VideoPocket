@@ -464,7 +464,7 @@ function checkSampleDescriptions(mdia) {
   }
 }
 
-function mp4Tracks(moov) {
+export function mp4Tracks(moov) {
   const tracks = new Map();
   for (const trak of children(moov, 'trak')) {
     const header = children(trak, 'tkhd').next().value;

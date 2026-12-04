@@ -1,4 +1,5 @@
 import {bindXPlayer} from './x-player.mjs';
+import {bindTikTokPost} from './tiktok.mjs';
 
 // Only completed media responses are kept, in this browser session and scoped to their tab.
 const pending = new Map();
@@ -317,7 +318,15 @@ export async function getMedia(tabId, checkRecording = false, clicked) {
       }
       const hint = observed.get(cleanHttp(video.url)?.href);
       const item = hint ? {url: hint.url, ext: hint.ext, kind: hint.kind} : classify(video.url, video.type, true);
+      const post = frame.documentId && video.duration > 0 ? bindTikTokPost(frame.url,video.tikTokPost) : undefined;
+      if (frame.url.startsWith('https://www.tiktok.com/') &&
+          /^https:\/\/[\w.-]+\.tiktokcdn(?:-us)?\.com\/obj\/[^/]+\/tiktok\/webapp\/main\/webapp-desktop\/playback\d+\.mp4(?:[?#]|$)/.test(video.url)) continue;
       if (!item) {
+        if (post && video.url?.startsWith('blob:') && video.mseLike) {
+          add({kind:'tiktok',url:post,ext:'mp4',tikTokPost:post,playerDuration:video.duration,
+            playerSrc:video.url,documentId:frame.documentId,frameId:frame.frameId},
+          video.title || current.title || 'TikTok 视频',video,videoRank(video)+200);
+        }
         if (video.mseLike === true) unknown.push(video);
         continue;
       }
@@ -325,6 +334,8 @@ export async function getMedia(tabId, checkRecording = false, clicked) {
       const title = video.title || (current.videos.length === 1 ? fallback : displayName(item.url, fallback));
       if (item.kind === 'hls' && video.liveTimeline === true) item.live = true;
       if (item.kind === 'hls' && cctvPlayer) item.cctvPlayer = true;
+      if (item.kind === 'direct' && post) Object.assign(item,{tikTokPost:post,playerDuration:video.duration,
+        documentId:frame.documentId,frameId:frame.frameId});
       add(item, title, video, videoRank(video) + 200);
     }
     // Inference belongs to this document. A manifest entry alone cannot distinguish

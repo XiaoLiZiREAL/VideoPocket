@@ -1,6 +1,7 @@
 import {getMedia, installDiscovery, savePageBlob, setCaptureHud} from "./discovery.mjs";
 import {getBiliMedia, readBiliPageRange} from "./bili.mjs";
 import {isXPlayerFrame} from "./x-player.mjs";
+import {resolveTikTokFile} from "./tiktok.mjs";
 import {isKnownHlsProbeUrl} from "./ts-compatibility.mjs";
 
 installDiscovery();
@@ -320,6 +321,28 @@ async function save(tabId, url, currentMedia, sender, attemptId) {
       return {ok: true, jobId: started.assembly?.id, message: item.live ? "正在保存直播" : "正在处理分段视频"};
     }
     if (!/^https?:\/\//i.test(item.url)) throw new Error("视频地址无效。请播放视频后重试。");
+    if (item.tikTokPost) {
+      if (media.protected || (sender && sender.documentId !== item.documentId)) throw new Error('播放器已切换或启用了播放保护。');
+      const file = await resolveTikTokFile(item.tikTokPost,item.playerDuration).catch(() => null);
+      const playerSrc = item.playerSrc || item.url;
+      const current = await chrome.tabs.sendMessage(tabId,{type:'VP_CONFIRM_PLAYER',playerSrc,tikTokPost:item.tikTokPost},
+        {documentId:item.documentId}).catch(() => null);
+      if (!current?.ok) throw new Error('视频已切换，请在想下载的那条视频上再点一次。');
+      if (!file) {
+        await offerAfterFailure(tabId,owner);
+        throw new Error('这条帖子的公开页面暂未提供可核实的视频文件。');
+      }
+      await ensureEngine();
+      try {
+        await engine('saveTikTok',{tabId,documentId:item.documentId,playerSrc,post:item.tikTokPost,
+          title:file.title,url:file.url,size:file.size});
+      } catch (error) {
+        await offerAfterFailure(tabId,owner);
+        throw error;
+      }
+      return {ok:true,message:'完整 MP4 已交给浏览器保存。'};
+    }
+    if (item.kind === 'tiktok') throw new Error('这条帖子的公开页面暂未提供可用的视频文件。');
     const id = await browserDownload(tabId, item.url, item.title, item.ext, false, undefined, undefined, owner);
     return {ok: true, id, message: "已发起下载"};
   } finally {
@@ -499,7 +522,7 @@ async function handlePage(msg, sender) {
   let media = await checkedMedia(tabId, false, clicked);
   if (msg.type === "PAGE_SAVE_CURRENT") {
     const pick = () => media.items.find(item => (item.soleFrameManifest
-      || (item.kind === "bili" && item.playerSrc && item.playerSrc === msg.playerSrc)) && !item.ambiguous
+      || (["bili","tiktok"].includes(item.kind) && item.playerSrc && item.playerSrc === msg.playerSrc)) && !item.ambiguous
       && item.frameId === sender.frameId && (!item.documentId || item.documentId === sender.documentId));
     let selected = pick();
     // A live page must refresh its playlist and fetch actual fragments before
@@ -551,6 +574,10 @@ async function handlePage(msg, sender) {
 }
 
 async function handleEngine(msg) {
+  if (msg.type === 'ENGINE_TIKTOK_CONFIRM') {
+    return await chrome.tabs.sendMessage(msg.tabId,{type:'VP_CONFIRM_PLAYER',playerSrc:msg.playerSrc,tikTokPost:msg.post},
+      {documentId:msg.documentId}).catch(() => ({ok:false}));
+  }
   if (msg.type === "ENGINE_PLAYER_ALIVE") {
     const reply = await chrome.tabs.sendMessage(msg.tabId, {type:"VP_PLAYER_ALIVE", captureId:msg.captureId},
       {documentId:msg.documentId}).catch(() => null);
