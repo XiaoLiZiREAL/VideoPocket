@@ -54,7 +54,7 @@ function waitForPublicPlayer(postId, signal) {
   });
 }
 
-async function download(item, source, version, page) {
+async function download(item, source, version, page, requestedOrdinal) {
   submit.disabled = true;
   input.disabled = true;
   for (const button of choices.children) button.disabled = true;
@@ -63,7 +63,7 @@ async function download(item, source, version, page) {
     const [tab] = await chrome.tabs.query({active:true, lastFocusedWindow:true});
     if (page && tab?.id !== page.id) throw Error('当前标签页已切换，请重新打开视频口袋。');
     const result = await chrome.runtime.sendMessage({type:'X_LINK_SAVE', tabId:tab?.id,
-      ...(page && {pageOrdinal:page.ordinal}),postId:item.postId, index:item.index, mediaId:item.mediaId, poster:item.poster, source});
+      ...(page && {pageOrdinal:page.ordinal}),...(requestedOrdinal !== undefined && {requestedOrdinal}),postId:item.postId, index:item.index, mediaId:item.mediaId, poster:item.poster, source});
     if (!result?.ok || !Number.isInteger(result.id)) throw Error(result?.error || '下载未开始，请重试。');
     const dimensions=result.width && result.height ? '（'+result.width+'×'+result.height+'）' : '';
     if (generation === version) status.textContent = '第 ' + (item.index + 1) + ' 段'+dimensions+'已开始下载，可按 Ctrl+J 查看。';
@@ -124,8 +124,8 @@ async function findPost(page) {
     if (!items.length) throw Error('这条公开帖子没有可直接保存的 MP4。');
     const selected = post.ordinal === null ? items.find(i => i.onlyVideo)
       : items.find(i => i.videoOrder && i.index + 1 === post.ordinal);
-    if (selected) { await download(selected, source, version, page); return; }
-    if (post.ordinal !== null && items.every(i => i.videoOrder)) throw Error('这条帖子没有提供这个序号的视频。');
+    if (selected) { await download(selected, source, version, page, post.ordinal); return; }
+    if (post.ordinal !== null && items.every(i => i.videoOrder)) throw Error('这个位置没有可直接下载的视频。请检查链接末尾的视频序号。');
     for (const item of items) {
       const button = document.createElement('button');
       button.type = 'button'; button.className = 'choice';

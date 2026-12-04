@@ -42,6 +42,21 @@ function widgetRequest(frameUrl, source) {
   return {postId, url: request.href};
 }
 
+// In mixed posts X numbers every attachment, including photos. The official
+// expanded link on a photo may also end in /video/N.
+function orderedAttachments(media, postId) {
+  const allVideos = media.every(m => m?.type === 'video' || m?.type === 'animated_gif');
+  return media.length > 0 && media.length <= 4 && media.every((m,index) => {
+    if (!m || !['photo','video','animated_gif'].includes(m.type)) return false;
+    if (m.expanded_url === undefined) return allVideos;
+    const url = endpoint(m.expanded_url);
+    if (!url) return false;
+    if (m.type === 'photo') url.pathname = url.pathname.replace(/\/photo\/([1-4])\/?$/, '/video/$1');
+    const link = parseXPostLink(url.href);
+    return link?.postId === postId && link.ordinal === index+1;
+  });
+}
+
 export async function readXWidgetItems(frameUrl, source, revalidate = false) {
   const {postId, url} = widgetRequest(frameUrl, source);
   const controller = new AbortController();
@@ -67,6 +82,7 @@ export async function readXWidgetItems(frameUrl, source, revalidate = false) {
       ? '@' + post.user.screen_name : '';
     const media = Array.isArray(post?.mediaDetails) ? post.mediaDetails : [];
     const videoCount = media.filter(m => ['video','animated_gif'].includes(m?.type)).length;
+    const videoOrder = orderedAttachments(media,postId);
     return xWidgetItems(post, postId).map(item => {
       const duration = post.mediaDetails[item.index].video_info?.duration_millis;
       const seconds = Number.isSafeInteger(duration) && duration > 0 ? Math.round(duration / 1000) : 0;
@@ -74,7 +90,7 @@ export async function readXWidgetItems(frameUrl, source, revalidate = false) {
       const durationLabel = seconds ? Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0') : '';
       const dimensions = item.width && item.height ? item.width + '×' + item.height : '';
       const detail = [durationLabel,dimensions,'MP4'].filter(Boolean).join(' · ');
-      return {...item, label, detail, onlyVideo:videoCount === 1, videoOrder:videoCount === media.length};
+      return {...item, label, detail, onlyVideo:videoCount === 1, videoOrder};
     });
   } catch {
     throw new Error('暂时未能读取 X 提供的视频信息，请稍后重试。');

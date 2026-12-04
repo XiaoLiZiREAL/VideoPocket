@@ -553,14 +553,19 @@ async function handlePopup(msg) {
         const items = await readXWidgetItems(publicWidgetUrl(msg.postId), msg.source, true);
         const item = items.find(i => i.index === msg.index && i.mediaId === msg.mediaId && i.poster === msg.poster);
         if (!item) throw new Error('可下载的视频已变化，请重新提交链接。');
+        if (msg.requestedOrdinal === null && !item.onlyVideo) {
+          throw Error('帖子中的视频数量已变化，请重新打开链接选取视频。');
+        }
+        if (msg.requestedOrdinal != null && (!item.videoOrder || item.index+1 !== msg.requestedOrdinal)) {
+          throw Error('帖子中的媒体顺序已变化，请重新打开链接。');
+        }
         if ('pageOrdinal' in msg) {
           const [tab] = await chrome.tabs.query({active:true,lastFocusedWindow:true});
           const samePost = url => {
             const post = parseXPostLink(url);
             return post?.postId === item.postId && post.ordinal === msg.pageOrdinal;
           };
-          if (tab?.id !== tabId || !samePost(tab.url) || (tab.pendingUrl && !samePost(tab.pendingUrl)) ||
-              (msg.pageOrdinal !== null && item.videoOrder && item.index + 1 !== msg.pageOrdinal)) {
+          if (tab?.id !== tabId || !samePost(tab.url) || (tab.pendingUrl && !samePost(tab.pendingUrl))) {
             throw new Error('当前 X 帖子或视频已切换，请重新打开视频口袋。');
           }
         }
