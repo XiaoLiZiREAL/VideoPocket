@@ -1,4 +1,4 @@
-import {xWidgetItems} from './x-player.mjs';
+import {matchesPost,xWidgetItems} from './x-player.mjs';
 
 const embedOrigins = new Set(['https://platform.twitter.com', 'https://platform.x.com']);
 const maxMetadataBytes = 512 * 1024;
@@ -57,7 +57,7 @@ function orderedAttachments(media, postId) {
   });
 }
 
-export async function readXWidgetItems(frameUrl, source, revalidate = false) {
+async function readWidgetPost(frameUrl, source, revalidate) {
   const {postId, url} = widgetRequest(frameUrl, source);
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 10000);
@@ -78,26 +78,56 @@ export async function readXWidgetItems(frameUrl, source, revalidate = false) {
       text += decoder.decode(value, {stream: true});
     }
     const post = JSON.parse(text + decoder.decode());
-    const author = typeof post?.user?.screen_name === 'string' && /^[a-z0-9_]{1,15}$/i.test(post.user.screen_name)
-      ? '@' + post.user.screen_name : '';
-    const media = Array.isArray(post?.mediaDetails) ? post.mediaDetails : [];
-    const videoCount = media.filter(m => ['video','animated_gif'].includes(m?.type)).length;
-    const videoOrder = orderedAttachments(media,postId);
-    return xWidgetItems(post, postId).map(item => {
-      const duration = post.mediaDetails[item.index].video_info?.duration_millis;
-      const seconds = Number.isSafeInteger(duration) && duration > 0 ? Math.round(duration / 1000) : 0;
-      const label = (author || 'X 帖子 ' + postId) + ' · 第 ' + (item.index + 1) + ' 段';
-      const durationLabel = seconds ? Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0') : '';
-      const dimensions = item.width && item.height ? item.width + '×' + item.height : '';
-      const detail = [durationLabel,dimensions,'MP4'].filter(Boolean).join(' · ');
-      return {...item, label, detail, onlyVideo:videoCount === 1, videoOrder};
-    });
+    return matchesPost(post,postId) ? post : null;
   } catch {
     throw new Error('暂时未能读取 X 提供的视频信息，请稍后重试。');
   } finally {
     clearTimeout(timeout);
     controller.abort();
   }
+}
+
+function countVideos(post) {
+  return Array.isArray(post?.mediaDetails)
+    ? post.mediaDetails.filter(m => m?.type === 'video' || m?.type === 'animated_gif').length : 0;
+}
+
+function describeVideos(post, postId, onlyVideo) {
+  const author = typeof post?.user?.screen_name === 'string' && /^[a-z0-9_]{1,15}$/i.test(post.user.screen_name)
+    ? '@' + post.user.screen_name : '';
+  const media = Array.isArray(post?.mediaDetails) ? post.mediaDetails : [];
+  const videoOrder = orderedAttachments(media,postId);
+  return xWidgetItems(post, postId).map(item => {
+    const duration = post.mediaDetails[item.index].video_info?.duration_millis;
+    const seconds = Number.isSafeInteger(duration) && duration > 0 ? Math.round(duration / 1000) : 0;
+    const label = (author || 'X 帖子 ' + postId) + ' · 第 ' + (item.index + 1) + ' 段';
+    const durationLabel = seconds ? Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0') : '';
+    const dimensions = item.width && item.height ? item.width + '×' + item.height : '';
+    const detail = [durationLabel,dimensions,'MP4'].filter(Boolean).join(' · ');
+    return {...item, label, detail, onlyVideo, videoOrder};
+  });
+}
+
+export async function readXWidgetItems(frameUrl, source, revalidate = false) {
+  const post = await readWidgetPost(frameUrl,source,revalidate);
+  return describeVideos(post,widgetPost(frameUrl),countVideos(post) === 1);
+}
+
+// Numbered links address the outer post. A plain post link can also show
+// the video published inside the directly quoted post, with its own author.
+export async function readXPostLinkItems(postId,source,ordinal,revalidate = false) {
+  const post = await readWidgetPost(publicWidgetUrl(postId),source,revalidate);
+  const quoted = post?.quoted_tweet;
+  const quoteId = quoted?.id_str ?? (typeof quoted?.id === 'string' || Number.isSafeInteger(quoted?.id) ? String(quoted.id) : null);
+  const includeQuote = ordinal == null && quoteId !== postId && matchesPost(quoted,quoteId);
+  const onlyVideo = countVideos(post) + (ordinal == null ? countVideos(quoted) : 0) === 1;
+  const items = describeVideos(post,postId,onlyVideo);
+  if (includeQuote) {
+    for (const clip of describeVideos(quoted,quoteId,onlyVideo)) {
+      items.push({...clip,parentPostId:postId,label:'引用帖 '+clip.label});
+    }
+  }
+  return items;
 }
 
 // Popup selections name a particular embedded document and post, even if another

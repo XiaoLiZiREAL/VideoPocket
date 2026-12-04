@@ -2,7 +2,7 @@ import {findMangoPlayback,getMedia, installDiscovery, savePageBlob, setCaptureHu
 import {matchMangoFragment} from "./hls.mjs";
 import {getBiliMedia, readBiliPageRange} from "./bili.mjs";
 import {isXPlayerFrame} from "./x-player.mjs";
-import {parseXPostLink, publicWidgetUrl, readXWidgetItems, saveWidgetPopupChoice, widgetPopupChoices} from "./x-widget-source.mjs";
+import {parseXPostLink, readXPostLinkItems, readXWidgetItems, saveWidgetPopupChoice, widgetPopupChoices} from "./x-widget-source.mjs";
 import {resolveTikTokFile} from "./tiktok.mjs";
 import {bindBlueskyVideo, resolveBlueskyFile, blueskyPostLink, resolveBlueskyPost} from "./bsky.mjs";
 import {saveWeiboFile} from "./weibo.mjs";
@@ -546,12 +546,12 @@ async function handlePopup(msg) {
       return {ok:true,accepted:true,jobId:started.assembly?.id};
     }
     case "X_LINK_SAVE": {
-      const key = 'public-x|' + tabId + '|' + msg.postId + '|' + msg.index;
+      const key = 'public-x|' + tabId + '|' + msg.postId + '|' + (msg.mediaPostId ?? msg.postId) + '|' + msg.index;
       if (starting.has(key)) throw new Error('这段视频正在下载。');
       starting.add(key);
       try {
-        const items = await readXWidgetItems(publicWidgetUrl(msg.postId), msg.source, true);
-        const item = items.find(i => i.index === msg.index && i.mediaId === msg.mediaId && i.poster === msg.poster);
+        const items = await readXPostLinkItems(msg.postId,msg.source,msg.requestedOrdinal ?? msg.pageOrdinal,true);
+        const item = items.find(i => i.postId === (msg.mediaPostId ?? msg.postId) && i.index === msg.index && i.mediaId === msg.mediaId && i.poster === msg.poster);
         if (!item) throw new Error('可下载的视频已变化，请重新提交链接。');
         if (msg.requestedOrdinal === null && !item.onlyVideo) {
           throw Error('帖子中的视频数量已变化，请重新打开链接选取视频。');
@@ -563,7 +563,7 @@ async function handlePopup(msg) {
           const [tab] = await chrome.tabs.query({active:true,lastFocusedWindow:true});
           const samePost = url => {
             const post = parseXPostLink(url);
-            return post?.postId === item.postId && post.ordinal === msg.pageOrdinal;
+            return post?.postId === msg.postId && post.ordinal === msg.pageOrdinal;
           };
           if (tab?.id !== tabId || !samePost(tab.url) || (tab.pendingUrl && !samePost(tab.pendingUrl))) {
             throw new Error('当前 X 帖子或视频已切换，请重新打开视频口袋。');

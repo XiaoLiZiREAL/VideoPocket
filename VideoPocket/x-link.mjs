@@ -1,4 +1,4 @@
-import {parseXPostLink, publicWidgetUrl, readXWidgetItems} from './x-widget-source.mjs';
+import {parseXPostLink, publicWidgetUrl, readXPostLinkItems} from './x-widget-source.mjs';
 import {streamablePage} from './streamable.mjs';
 import {blueskyPostLink} from './bsky.mjs';
 import {mp4Link} from './mp4-link.mjs';
@@ -63,10 +63,10 @@ async function download(item, source, version, page, requestedOrdinal) {
     const [tab] = await chrome.tabs.query({active:true, lastFocusedWindow:true});
     if (page && tab?.id !== page.id) throw Error('当前标签页已切换，请重新打开视频口袋。');
     const result = await chrome.runtime.sendMessage({type:'X_LINK_SAVE', tabId:tab?.id,
-      ...(page && {pageOrdinal:page.ordinal}),...(requestedOrdinal !== undefined && {requestedOrdinal}),postId:item.postId, index:item.index, mediaId:item.mediaId, poster:item.poster, source});
+      ...(page && {pageOrdinal:page.ordinal}),...(requestedOrdinal !== undefined && {requestedOrdinal}),postId:item.parentPostId || item.postId,mediaPostId:item.postId, index:item.index, mediaId:item.mediaId, poster:item.poster, source});
     if (!result?.ok || !Number.isInteger(result.id)) throw Error(result?.error || '下载未开始，请重试。');
     const dimensions=result.width && result.height ? '（'+result.width+'×'+result.height+'）' : '';
-    if (generation === version) status.textContent = '第 ' + (item.index + 1) + ' 段'+dimensions+'已开始下载，可按 Ctrl+J 查看。';
+    if (generation === version) status.textContent = (item.parentPostId ? '引用帖第 ' : '第 ') + (item.index + 1) + ' 段'+dimensions+'已开始下载，可按 Ctrl+J 查看。';
   } catch (error) {
     if (generation === version) status.textContent = error.message;
   } finally {
@@ -119,7 +119,7 @@ async function findPost(page) {
       return;
     }
     const source = await waitForPublicPlayer(post.postId, active.signal);
-    const items = await readXWidgetItems(publicWidgetUrl(post.postId), source);
+    const items = await readXPostLinkItems(post.postId, source, post.ordinal);
     if (generation !== version) return;
     if (!items.length) throw Error('这条公开帖子没有可直接保存的 MP4。');
     const selected = post.ordinal === null ? items.find(i => i.onlyVideo)

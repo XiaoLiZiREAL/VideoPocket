@@ -45,8 +45,8 @@ function officialUrl(value, host) {
   } catch { return null; }
 }
 
-function matchesPost(payload, postId) {
-  if (typeof postId !== 'string' || !numericId.test(postId)) return false;
+export function matchesPost(payload, postId) {
+  if (!payload || typeof postId !== 'string' || !numericId.test(postId)) return false;
   const {id, id_str} = payload;
   if (id_str !== undefined && id_str !== postId) return false;
   if (typeof id === 'string') return id === postId;
