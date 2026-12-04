@@ -1,6 +1,6 @@
 import {findMangoPlayback,getMedia, installDiscovery, savePageBlob, setCaptureHud} from "./discovery.mjs";
 import {matchMangoFragment} from "./hls.mjs";
-import {getBiliMedia, readBiliPageRange} from "./bili.mjs";
+import {biliPage, getBiliMedia, readBiliPageRange, releaseBiliRead} from "./bili.mjs";
 import {isXPlayerFrame} from "./x-player.mjs";
 import {parseXPostLink, readXPostLinkItems, readXWidgetItems, saveWidgetPopupChoice, widgetPopupChoices} from "./x-widget-source.mjs";
 import {resolveTikTokFile} from "./tiktok.mjs";
@@ -97,7 +97,7 @@ async function allowPageRead(tabId, item) {
   const urls = await Promise.all([item.pair.video.url, item.pair.audio.url].map(addressDigest));
   // Keep only digests of the button-selected addresses across MV3 worker sleeps.
   await chrome.storage.session.set({["pageRead:" + token]: {
-    tabId, documentId: item.documentId, sourceKey: item.url, urls
+    tabId, documentId: item.documentId, sourceKey: item.url, urls, sizes:[item.pair.video.size,item.pair.audio.size]
   }});
   return token;
 }
@@ -106,12 +106,13 @@ async function readPagePart(msg) {
   const key = "pageRead:" + msg.token;
   const grant = (await chrome.storage.session.get(key))[key];
   const range = msg.range;
-  if (!grant || !Number.isSafeInteger(range?.start) || !Number.isSafeInteger(range?.end)
-      || range.start < 0 || range.end < range.start || range.end - range.start >= 2 * 1024 * 1024
-      || typeof msg.url !== "string" || msg.url.length > 16384 || !grant.urls.includes(await addressDigest(msg.url))) {
+  const track=grant && typeof msg.url==='string' && msg.url.length<=16384 ? grant.urls.indexOf(await addressDigest(msg.url)) : -1;
+  if (track<0 || !Number.isSafeInteger(range?.start) || !Number.isSafeInteger(range?.end)
+      || range.start < 0 || range.end < range.start || range.end - range.start >= 2 * 1024 * 1024 ||
+      (Number.isSafeInteger(grant.sizes?.[track]) && range.end>=grant.sizes[track])) {
     throw new Error("这次视频读取已结束，请回到视频页面重试。");
   }
-  const base64 = await readBiliPageRange(grant.tabId, grant.documentId, grant.sourceKey, msg.url, range);
+  const base64 = await readBiliPageRange(grant.tabId, grant.documentId, grant.sourceKey, msg.url, range, grant.sizes?.[track],msg.token);
   return {ok: true, base64};
 }
 
@@ -218,7 +219,7 @@ async function browserDownload(tabId, url, title, ext, blob = false, jobId, warn
 
 async function listedMedia(tabId, checkRecording = false, clicked) {
   const [media, tab] = await Promise.all([getMedia(tabId, checkRecording, clicked), chrome.tabs.get(tabId)]);
-  if (!media.protected && /^https:\/\/(?:www\.bilibili\.com\/video\/|player\.bilibili\.com\/)/i.test(tab.url || "")) {
+  if (!media.protected && biliPage(tab.url || "")) {
     const pair = await getBiliMedia(tabId).catch(() => null);
     if (pair) media.items.unshift(pair);
   }
@@ -362,7 +363,7 @@ function popupMedia(media) {
     playerRecordTarget:media.playerRecordTarget, incompatibleSource: !!media.incompatibleSource, items};
 }
 
-async function save(tabId, url, currentMedia, sender, attemptId) {
+async function save(tabId, url, currentMedia, sender, attemptId, report) {
   const owner = sender?.documentId && /^[0-9a-f]{32}$/.test(attemptId || "")
     ? {documentId:sender.documentId,attemptId} : undefined;
   const lock = tabId + "|" + url;
@@ -423,7 +424,15 @@ async function save(tabId, url, currentMedia, sender, attemptId) {
       const pageToken = item.pageTransport ? await allowPageRead(tabId, item) : undefined;
       let started;
       try {
-        started = await engine("assemble", {...source, pageToken, title: item.title, tabId, kind: item.kind, cctvPlayer: item.cctvPlayer,
+        if (report && item.kind==='bili') {
+          const [frame,tab]=await Promise.all([chrome.webNavigation.getFrame({tabId,frameId:0}).catch(()=>null),chrome.tabs.get(tabId).catch(()=>null)]);
+          const at=biliPage(frame?.url);
+          if (!tab || frame?.documentId!==item.documentId || at?.bvid!==item.bvid || at.part!==item.part || biliPage(tab.url)?.page!==at.page ||
+              (tab.pendingUrl && biliPage(tab.pendingUrl)?.page!==at.page)) {
+            throw Object.assign(Error('分 P 已切换。'),{code:'BILI_SOURCE_CHANGED'});
+          }
+        }
+        started = await engine("assemble", {...source, pageToken, title: item.title, tabId, ...report, kind: item.kind, cctvPlayer: item.cctvPlayer,
           liveEdges: item.liveEdges, owner, documentId: sender?.documentId || item.documentId, frameId: sender?.frameId ?? item.frameId});
       } catch (error) {
         if (pageToken) await chrome.storage.session.remove("pageRead:" + pageToken);
@@ -513,6 +522,45 @@ async function handlePopup(msg) {
   const tabId = msg.tabId;
   if (!Number.isInteger(tabId)) throw new Error("请先打开要保存的视频页面。");
   switch (msg.type) {
+    case "BILI_LINK_SAVE": {
+      const target=biliPage(msg.page);
+      if (!target) throw Error('请输入完整的哔哩哔哩 BV 视频链接。');
+      const origin=await chrome.tabs.get(tabId);
+      const linkScope=origin.incognito?'private':'normal';
+      const key='bili-link|'+linkScope+'|'+target.page;
+      if (starting.has(key)) throw Error('这条视频正在准备下载。');
+      starting.add(key);
+      try {
+        const candidates=await chrome.tabs.query({url:['https://www.bilibili.com/video/*','https://m.bilibili.com/video/*','https://bilibili.com/video/*','https://player.bilibili.com/player.html*']});
+        const matches=tab=>tab && tab.incognito===origin.incognito && biliPage(tab.url)?.page===target.page &&
+          (!tab.pendingUrl || biliPage(tab.pendingUrl)?.page===target.page);
+        const pages=candidates.filter(matches).sort((a,b)=>Number(b.id===tabId)-Number(a.id===tabId) || (b.lastAccessed || 0)-(a.lastAccessed || 0));
+        for (let attempt=0;attempt<2 && pages.length;attempt++) {
+          if (attempt) await new Promise(done=>setTimeout(done,800));
+          for (const page of pages) {
+            if (!matches(await chrome.tabs.get(page.id).catch(()=>null))) continue;
+            let media;
+            try { media=await checkedMedia(page.id); }
+            catch (error) {
+              if (!matches(await chrome.tabs.get(page.id).catch(()=>null))) continue;
+              throw error;
+            }
+            if (media.protected) continue;
+            const item=media.items.find(i=>i.kind==='bili' && i.bvid===target.bvid && i.part===target.part);
+            if (!item) continue;
+            try {
+              const report={resultTabId:tabId,linkScope};
+              const result=await save(page.id,item.url,media,null,null,report);
+              if (!result.jobId) throw Error('这条视频正在准备下载。');
+              return {ok:true,accepted:true,jobId:result.jobId};
+            } catch(error) {
+              if(error.code!=='BILI_SOURCE_CHANGED') throw error;
+            }
+          }
+        }
+        return {ok:true,needsPlayback:true};
+      } finally { starting.delete(key); }
+    }
     case "BSKY_LINK_SAVE": {
       const post = blueskyPostLink(msg.page);
       if (!post) throw Error('请输入完整的 Bluesky 帖子链接。');
@@ -754,7 +802,7 @@ async function handlePage(msg, sender) {
           {documentId:rec.documentId}).catch(() => {});
       }
     }
-    if (state.assembly?.tabId === tabId && state.assembly.kind !== 'mp4' && !state.assembly.linkScope) await engine("cancelAssembly", {tabId,jobId:state.assembly.id});
+    if (state.assembly?.tabId === tabId && state.assembly.kind !== 'mp4' && (!state.assembly.linkScope || state.assembly.kind==='bili')) await engine("cancelAssembly", {tabId,jobId:state.assembly.id});
     return {ok: true};
   }
   const clicked = msg.type === "PAGE_SAVE_CURRENT" ? {playerSrc: msg.playerSrc,
@@ -831,7 +879,10 @@ async function handleEngine(msg) {
   }
   if (msg.type === "ENGINE_RANGE") return readPagePart(msg);
   if (msg.type === "ENGINE_RANGE_END") {
-    await chrome.storage.session.remove("pageRead:" + msg.token);
+    const key='pageRead:'+msg.token;
+    const grant=(await chrome.storage.session.get(key))[key];
+    await chrome.storage.session.remove(key);
+    if (grant) await releaseBiliRead(grant.tabId,grant.documentId,msg.token);
     return {ok: true};
   }
   if (msg.type === "ENGINE_FILE") {

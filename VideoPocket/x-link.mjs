@@ -1,6 +1,7 @@
 import {parseXPostLink, publicWidgetUrl, readXPostLinkItems} from './x-widget-source.mjs';
 import {streamablePage} from './streamable.mjs';
 import {blueskyPostLink} from './bsky.mjs';
+import {biliPage} from './bili.mjs';
 import {mediaLink} from './media-link.mjs';
 
 const form = document.getElementById('x-link-form');
@@ -85,13 +86,32 @@ async function findPost(page) {
   document.getElementById(page ? 'x-current-result' : 'x-links').append(choices,status);
   const clip=!page && streamablePage(input.value);
   const bluesky=blueskyPostLink(page ? page.url : input.value);
+  const bili=!page && biliPage(input.value);
   const file=!page && mediaLink(input.value);
-  if (!post && !clip && !file && !bluesky) { status.textContent = '请粘贴 X、Bluesky、Streamable 的帖子链接，或 MP4、M3U8、MPD 视频链接。'; input.focus(); return; }
+  if (!post && !clip && !file && !bluesky && !bili) { status.textContent = '请粘贴哔哩哔哩 BV 视频、X、Bluesky、Streamable 的帖子链接，或 MP4、M3U8、MPD 视频链接。'; input.focus(); return; }
   const version = generation;
   active = new AbortController();
   submit.disabled = true;
-  status.textContent = clip || file ? '正在读取链接…' : '正在读取公开帖子，请保持面板打开…';
+  status.textContent = bili ? '正在查找第 '+bili.part+' P 的播放器…' : clip || file ? '正在读取链接…' : '正在读取公开帖子，请保持面板打开…';
   try {
+    if (bili) {
+      input.disabled=true;
+      const [tab]=await chrome.tabs.query({active:true,lastFocusedWindow:true});
+      const reply=await chrome.runtime.sendMessage({type:'BILI_LINK_SAVE',tabId:tab?.id,page:bili.page});
+      if (generation!==version) return;
+      if (!reply?.ok) throw Error(reply?.error || '哔哩哔哩视频下载失败。');
+      if (reply.needsPlayback) {
+        const open=document.createElement('a');
+        open.href=bili.page;open.target='_blank';open.rel='noopener noreferrer';
+        open.textContent='打开第 '+bili.part+' P';
+        choices.append(open);
+        status.textContent='请播放这一段，再点画面上的「保存视频」。';
+      } else {
+        status.dataset.jobId=reply.jobId;
+        status.textContent='正在下载第 '+bili.part+' P。可以关闭面板，请保持视频网页打开。';
+      }
+      return;
+    }
     if (bluesky) {
       input.disabled=true;
       const [tab] = await chrome.tabs.query({active:true,lastFocusedWindow:true});

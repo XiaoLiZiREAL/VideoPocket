@@ -162,7 +162,8 @@ async function readFromTab(token, {url, range}, limit, signal) {
 
 async function assemble(job, source) {
   const {signal} = job.control;
-  const {tabId, title} = job.progress;
+  const {title} = job.progress;
+  const tabId=job.resultTabId ?? job.progress.tabId;
   let message, failed = false, offerRecording = false;
   try {
     const save = {dash: saveDash, hls: saveHls, bili: saveDeclaredPair, mp4:saveMp4Link}[job.progress.kind];
@@ -200,6 +201,7 @@ async function assemble(job, source) {
   } finally {
     if (assembly === job) assembly = null;
     if (job.pageToken) void tellWorker({type: 'ENGINE_RANGE_END', token: job.pageToken}).catch(() => {});
+    if (job.progress.tabId!==tabId) notice(job.progress.tabId,'');
     notice(tabId, message || '', failed, job.progress.id, offerRecording ? job.owner : undefined, job.progress.linkScope);
   }
 }
@@ -218,13 +220,13 @@ async function saveMp4Link({url,original},{signal,onProgress}) {
   return {blob:new Blob([file.blob],{type:'video/mp4'}),cleanup:file.clean,ext:'mp4'};
 }
 
-function startAssembly({tabId, title, url, kind, pair, original, linkScope = false, pageToken, documentId, frameId, cctvPlayer, cctvPlaylist, liveEdges, owner}) {
+function startAssembly({tabId, resultTabId, title, url, kind, pair, original, linkScope = false, pageToken, documentId, frameId, cctvPlayer, cctvPlaylist, liveEdges, owner}) {
   if (assembly) throw new Error('正在保存另一个视频，请等待完成或先取消。');
   if (!['dash', 'hls', 'bili','mp4'].includes(kind)) throw new Error('无法识别视频格式。');
   if (!Number.isInteger(tabId) || (kind === 'bili' ? !pair : !/^https?:\/\//i.test(url))) {
     throw new Error('视频地址无效，请重新播放后重试。');
   }
-  const job = {control: new AbortController(), finish: new AbortController(), pageToken, cctvPlayer, cctvPlaylist, liveEdges, owner, progress: {
+  const job = {control: new AbortController(), finish: new AbortController(), resultTabId, pageToken, cctvPlayer, cctvPlaylist, liveEdges, owner, progress: {
     id: crypto.randomUUID(), tabId, title, kind, linkScope, startedAt:Date.now(), documentId, frameId, needsPage: !!pageToken, done: 0, total: 0, phase: 'fetching'
   }};
   assembly = job;
@@ -304,6 +306,7 @@ async function handle(message) {
       }
       if (assembly?.progress.phase === 'saving') throw new Error('文件已交给浏览器，请在下载记录中取消。');
       assembly?.control.abort();
+      if (assembly?.pageToken) void tellWorker({type:'ENGINE_RANGE_END',token:assembly.pageToken}).catch(()=>{});
       break;
     case 'release': await release(message.url); break;
     default: throw new Error('未知的保存操作。');

@@ -1,11 +1,14 @@
-function pageIdentity(url) {
+export function biliPage(url) {
+  if(typeof url!=="string" || url.length>16384) return null;
   try {
     const u = new URL(url);
     if (u.protocol !== 'https:' || u.username || u.password || u.port) return null;
-    const bvid = u.hostname === 'www.bilibili.com' ? /^\/video\/(BV[0-9A-Za-z]{10})\/?$/.exec(u.pathname)?.[1] :
-      u.hostname === 'player.bilibili.com' && u.pathname === '/player.html' ? u.searchParams.get('bvid') : null;
-    const part = Number(u.searchParams.get('p') || u.searchParams.get('page') || 1);
-    return /^BV[0-9A-Za-z]{10}$/.test(bvid || '') && Number.isSafeInteger(part) && part > 0 ? {bvid, part} : null;
+    const bvid = ['www.bilibili.com','m.bilibili.com','bilibili.com'].includes(u.hostname) ? /^\/video\/(BV[0-9A-Za-z]{10})\/?$/.exec(u.pathname)?.[1] :
+      u.hostname === 'player.bilibili.com' && u.pathname === '/player.html' && u.searchParams.getAll('bvid').length===1 ? u.searchParams.get('bvid') : null;
+    const parts=[...u.searchParams.getAll('p'),...u.searchParams.getAll('page')];
+    if(parts.some(p=>!/^\d{1,6}$/.test(p) || Number(p)<1) || new Set(parts.map(Number)).size>1)return null;
+    const part=Number(parts[0] || 1);
+    return /^BV[0-9A-Za-z]{10}$/.test(bvid || '') && Number.isSafeInteger(part) && part > 0 ? {bvid, part,page:'https://www.bilibili.com/video/'+bvid+'/'+(part===1?'':'?p='+part)} : null;
   } catch { return null; }
 }
 
@@ -28,7 +31,15 @@ function currentTracks({bvid, part}, identityOnly = false) {
   if (!initial) return null;
   const nav = new URL(initial);
   const navId = /^\/video\/(BV[0-9A-Za-z]{10})(?:\/|$)/.exec(nav.pathname)?.[1] || nav.searchParams.get('bvid');
-  if (navId !== bvid || Number(nav.searchParams.get('p') || nav.searchParams.get('page') || 1) !== part) return null;
+  if (navId !== bvid) return null;
+  const changedPart=Number(nav.searchParams.get('p') || nav.searchParams.get('page') || 1)!==part;
+  if (changedPart) {
+    // After in-document episode navigation the initial playback declaration may still
+    // describe the old episode. Require the selected row, state and observed CID tracks.
+    const selected=document.querySelectorAll('.video-pod__item.active[data-key]');
+    if (selected.length!==1 || selected[0].getAttribute('data-key')!==String(cid) ||
+        Number(state.p)!==part || Number(state.cid)!==cid || !(Number(entry?.duration)>0)) return null;
+  }
   const container = document.querySelector('.bpx-player-video-wrap, #bilibili-player');
   const media = [...(container || document).querySelectorAll('video')].filter(v => {
     const r = v.getBoundingClientRect();
@@ -43,9 +54,9 @@ function currentTracks({bvid, part}, identityOnly = false) {
   const summary = {bvid,cid,width:v.videoWidth,height:v.videoHeight,duration:v.duration,playerSrc:v.currentSrc};
   if (identityOnly) return summary;
   const title = typeof item.title === 'string' ? item.title.slice(0,140) : '哔哩哔哩视频';
-  const partName = part !== 1 && typeof entry?.part === 'string' ? ' · ' + entry.part.slice(0,65) : '';
+  const partName = item.pages?.length>1 ? ' · P'+part+(typeof entry?.part==='string' ? ' '+entry.part.slice(0,65) : '') : '';
   summary.title = title + partName;
-  if (!dash) return summary;
+  if (!dash || changedPart) return summary;
   const seen = new Set();
   for (const e of performance.getEntriesByType('resource').slice(-800)) {
     try {
@@ -107,8 +118,9 @@ function sanitize(raw) {
 
 // Serialized by chrome.scripting into the isolated world. This is a normal
 // page-origin CORS request with the browser's own referrer and no credentials.
-async function pageResources(identity, target, range, prefix) {
+async function pageResources(identity, target, range, prefix, expectedSize, token) {
   const {cid,bvid,part} = identity;
+  if (token && globalThis.__videoPocketLastReleasedRead===token) return null;
   function eligible(raw) {
     try {
       if (typeof raw !== 'string' || raw.length > 16384) return false;
@@ -116,7 +128,7 @@ async function pageResources(identity, target, range, prefix) {
       const path = u.pathname.split('/');
       const marker = path.indexOf('upgcxcode');
       return u.protocol === 'https:' && u.hostname.endsWith('.bilivideo.com') && !u.port && !u.username && !u.password &&
-        marker >= 0 && path.slice(marker+1,-1).includes(String(cid)) && /\.m4s$/i.test(u.pathname) && !u.hash &&
+        marker >= 0 && /^\d+$/.test(path[marker+1]) && /^\d+$/.test(path[marker+2]) && path[marker+3]===String(cid) && marker+4<path.length && /\.m4s$/i.test(u.pathname) && !u.hash &&
         ![...u.searchParams.keys()].some(k=>/^(?:range|bytes?|byterange|bytestart|byteend)$/i.test(k));
     } catch { return false; }
   }
@@ -138,38 +150,88 @@ async function pageResources(identity, target, range, prefix) {
     (cached?.key === key && cached.expires > Date.now() && cached.urls?.includes(target));
   if (!eligible(target) || !observed || !range || !Number.isSafeInteger(range.start) || !Number.isSafeInteger(range.end) ||
       range.start < 0 || range.end < range.start || range.end-range.start+1 > 2*1024*1024) return null;
+  async function readExact(response,size) {
+    if(!response.body) throw Error();
+    const bytes=new Uint8Array(size), reader=response.body.getReader();
+    let offset=0;
+    for (;;) {
+      const {value,done}=await reader.read();
+      if(done)break;
+      if(value.length>size-offset){await reader.cancel();throw Error();}
+      bytes.set(value,offset);offset+=value.length;
+    }
+    if(offset!==size)throw Error();
+    return bytes;
+  }
+  async function wholeTrack(first) {
+    // Some CDNs allow a complete anonymous CORS download but do not expose
+    // Content-Range. Slice only a verified complete response in that case.
+    if(!Number.isSafeInteger(expectedSize) || expectedSize<first.length || expectedSize>48*1024*1024 || range.end>=expectedSize)throw Error();
+    let map=globalThis.__videoPocketCompleteTracks;
+    if(!map) globalThis.__videoPocketCompleteTracks=map=new Map();
+    for (const [url,old] of map) {
+      if (old.token===token) continue;
+      clearTimeout(old.timer);old.control.abort();map.delete(url);
+    }
+    let entry=map.get(target);
+    if(!entry || entry.key!==key || entry.size!==expectedSize) {
+      if(map.size>=2 && !entry)throw Error();
+      entry={key,size:expectedSize,token,control:new AbortController()};
+      map.set(target,entry);
+      entry.data=(async()=>{
+        const res=await fetch(target,{credentials:'omit',redirect:'error',signal:AbortSignal.any([entry.control.signal,AbortSignal.timeout(30000)])});
+        if(res.status!==200 || res.url!==target || Number(res.headers.get('Content-Length'))!==expectedSize){
+          await res.body?.cancel();throw Error();
+        }
+        const bytes=await readExact(res,expectedSize);
+        return bytes;
+      })();
+    }
+    clearTimeout(entry.timer);
+    const forget=()=>{if(map.get(target)===entry)map.delete(target);};
+    entry.timer=setTimeout(forget,45000);
+    try {
+      const bytes=await entry.data;
+      if(!first.every((byte,i)=>bytes[i]===byte))throw Error();
+      if(range.end===expectedSize-1){clearTimeout(entry.timer);forget();}
+      return bytes.subarray(range.start,range.end+1);
+    } catch(error){clearTimeout(entry.timer);forget();throw error;}
+  }
   try {
-    const response = await fetch(target, {
-      headers:{Range:'bytes=' + range.start + '-' + range.end}, credentials:'omit', redirect:'error',
-      signal:AbortSignal.timeout(prefix ? 5000 : 30000)
-    });
-    const details = /^bytes (\d+)-(\d+)\/(\d+)$/i.exec(response.headers.get('Content-Range') || '');
-    const start = Number(details?.[1]), end = Number(details?.[2]), total = Number(details?.[3]);
-    const shortPrefix = prefix && range.start === 0 && end === total-1 && end < range.end;
-    if (response.status !== 206 || response.url !== target || !details || start !== range.start ||
-        end >= total || end < start || (!shortPrefix && end !== range.end) || !response.body) {
-      await response.body?.cancel(); return null;
+    let dest, needsWhole=false;
+    const first=cached?.key===key && cached.prefixes?.get(target);
+    if(!prefix && first) {
+      dest=await wholeTrack(first);
+    } else {
+      const response=await fetch(target,{headers:{Range:'bytes='+range.start+'-'+range.end},
+        credentials:'omit',redirect:'error',signal:AbortSignal.timeout(prefix?5000:30000)});
+      const header=response.headers.get('Content-Range');
+      const details=/^bytes (\d+)-(\d+)\/(\d+)$/i.exec(header || '');
+      const length=Number(response.headers.get('Content-Length'));
+      const opaquePrefix=prefix && range.start===0 && header===null && Number.isSafeInteger(length) && length>=8 && length<=range.end+1;
+      const start=Number(details?.[1]),end=Number(details?.[2]),total=Number(details?.[3]);
+      const shortPrefix=prefix && range.start===0 && end===total-1 && end<range.end;
+      const valid=details && start===range.start && end>=start && end<total && (shortPrefix || end===range.end);
+      if(response.status!==206 || response.url!==target || (!opaquePrefix && !valid)){
+        await response.body?.cancel();return null;
+      }
+      needsWhole=opaquePrefix;
+      dest=await readExact(response,opaquePrefix?length:end-start+1);
+      if(prefix) {
+        const previous=globalThis.__videoPocketObservedTrackUrls;
+        const saved=previous?.key===key?previous.urls:[];
+        const urls=[...new Set([...saved,target])].slice(-4);
+        const prefixes=new Map((previous?.key===key?[...(previous.prefixes || [])]:[]).filter(([url])=>urls.includes(url)));
+        if(opaquePrefix)prefixes.set(target,dest);
+        else prefixes.delete(target);
+        globalThis.__videoPocketObservedTrackUrls={key,urls,prefixes,expires:Date.now()+2*3600000};
+      }
     }
-    const dest = new Uint8Array(end-start+1);
-    const reader = response.body.getReader();
-    let pos = 0;
-    while (true) {
-      const {value,done} = await reader.read();
-      if (done) break;
-      if (value.length > dest.length-pos) { await reader.cancel(); return null; }
-      dest.set(value,pos);
-      pos += value.length;
-    }
-    if (pos !== dest.length || location.href !== here.href) return null;
-    if (prefix) {
-      const saved = cached?.key === key ? cached.urls : [];
-      globalThis.__videoPocketObservedTrackUrls = {
-        key, urls:[...new Set([...saved,target])].slice(-4), expires:Date.now()+2*3600000
-      };
-    }
+    if(location.href!==here.href)return null;
     const parts = [];
     for (let i=0;i<dest.length;i+=16384) parts.push(String.fromCharCode(...dest.subarray(i,i+16384)));
-    return btoa(parts.join(''));
+    const data=btoa(parts.join(''));
+    return prefix ? {data,needsWhole} : data;
   } catch { return null; }
 }
 
@@ -244,24 +306,36 @@ async function verifiedTracks(tabId,frame,identity,raw) {
     const url=declaredUrl(candidate);
     const bytes=await probe(url,{start:0,end:65535},true);
     if(!bytes) return null;
-    const parsed=trackPrefix(bytes,raw);
-    if(!parsed) continue;
+    const parsed=trackPrefix(bytes.data,raw);
+    if(!parsed || (bytes.needsWhole && parsed.total>48*1024*1024)) continue;
     if(tracks[parsed.kind]) return null;
     tracks[parsed.kind]={url,init:parsed.init,index:parsed.index,size:parsed.total};
   }
   return tracks.video && tracks.audio ? tracks : null;
 }
 
-export async function readBiliPageRange(tabId,documentId,sourceKey,url,range) {
+export async function releaseBiliRead(tabId,documentId,token) {
+  await inject(tabId,documentId,function release(captureToken) {
+    globalThis.__videoPocketLastReleasedRead=captureToken;
+    const map=globalThis.__videoPocketCompleteTracks;
+    if (!map)return;
+    for(const [url,entry] of map) {
+      if(entry.token!==captureToken)continue;
+      clearTimeout(entry.timer);entry.control.abort();map.delete(url);
+    }
+  },[token],'ISOLATED').catch(()=>{});
+}
+
+export async function readBiliPageRange(tabId,documentId,sourceKey,url,range,expectedSize,token) {
   const failure = () => new Error('当前视频或读取权限已变化，请在原视频页面重新播放后保存。');
   try {
     if (!Number.isInteger(tabId) || !documentId || declaredUrl(url)!==url) throw failure();
     const frame=await chrome.webNavigation.getFrame({tabId,frameId:0});
-    const identity=pageIdentity(frame?.url);
+    const identity=biliPage(frame?.url);
     if(!identity || frame.documentId!==documentId) throw failure();
     const current=await inject(tabId,documentId,currentTracks,[identity,true],'MAIN');
     if(!current || current.bvid!==identity.bvid || 'bili:'+identity.bvid+':'+current.cid!==sourceKey) throw failure();
-    const value=await inject(tabId,documentId,pageResources,[{...identity,cid:current.cid},url,range,false],'ISOLATED');
+    const value=await inject(tabId,documentId,pageResources,[{...identity,cid:current.cid},url,range,false,expectedSize,token],'ISOLATED');
     if(typeof value!=='string' || value.length!==4*Math.ceil((range.end-range.start+1)/3)) throw failure();
     return value;
   } catch {throw failure();}
@@ -271,7 +345,7 @@ export async function getBiliMedia(tabId) {
   if (!Number.isInteger(tabId)) return null;
   try {
     const frame = await chrome.webNavigation.getFrame({tabId, frameId:0});
-    const identity = pageIdentity(frame?.url);
+    const identity = biliPage(frame?.url);
     if (!identity || !frame.documentId) return null;
     const [read] = await chrome.scripting.executeScript({
       target:{tabId,documentIds:[frame.documentId]}, world:'MAIN', func:currentTracks, args:[identity]
@@ -285,13 +359,13 @@ export async function getBiliMedia(tabId) {
     // A history-state navigation does not change documentId. Re-read its URL
     // before exposing a candidate for this particular BV and part.
     const after = await chrome.webNavigation.getFrame({tabId,frameId:0});
-    const active = pageIdentity(after?.url);
+    const active = biliPage(after?.url);
     if (!active || after.documentId !== frame.documentId || active.bvid !== identity.bvid || active.part !== identity.part) return null;
     const width = Math.min(16384, Math.max(0, Number(raw.width) || 0));
     const height = Math.min(16384, Math.max(0, Number(raw.height) || 0));
     return {
       url:'bili:' + identity.bvid + ':' + raw.cid, kind:'bili', title:String(raw.title || '哔哩哔哩视频').slice(0,210),
-      ext:'mp4', detail:width + ' × ' + height + ' · 画面和声音', score:10000, frameId:0, documentId:frame.documentId,
+      ext:'mp4', bvid:identity.bvid,part:identity.part,detail:'P'+identity.part+' · '+width + ' × ' + height + ' · 画面和声音', score:10000, frameId:0, documentId:frame.documentId,
       playerSrc:typeof raw.playerSrc==='string' && raw.playerSrc.length<=4096 ? raw.playerSrc : '',
       pageTransport:!!checked, pair:{video,audio}
     };
