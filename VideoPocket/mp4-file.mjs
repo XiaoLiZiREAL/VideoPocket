@@ -47,16 +47,18 @@ export async function readCompleteMp4(url,makeSink,request,size,onProgress) {
   return readVideoFile(url,makeSink,request,size,onProgress,'mp4');
 }
 
-export async function readVideoFile(url,makeSink,request,size,onProgress,kind) {
-  const sink = await makeSink();
+export async function readVideoFile(url,makeSink,request,size,onProgress,kind,pending) {
+  let sink;
   const controller = new AbortController();
   let timer;
   const heartbeat = () => { clearTimeout(timer); timer=setTimeout(()=>controller.abort(),40000); };
   try {
+    sink=await makeSink();
     heartbeat();
     const signal=request.signal ? AbortSignal.any([controller.signal,request.signal]) : controller.signal;
     signal.throwIfAborted();
-    const response = await fetch(url,{...request,credentials:'omit',signal});
+    if(pending)signal.addEventListener('abort',()=>pending.controller.abort(),{once:true});
+    const response = pending?.response ?? await fetch(url,{...request,credentials:'omit',signal});
     const declaredSize=response.headers.get('Content-Length');
     const encoding=response.headers.get('Content-Encoding')?.trim().toLowerCase();
     if (size === undefined && declaredSize !== null && (!encoding || encoding==='identity')) {
@@ -92,7 +94,7 @@ export async function readVideoFile(url,makeSink,request,size,onProgress,kind) {
     catch (error) { await file.clean?.(); throw error; }
     return file;
   } catch (error) {
-    await sink.abort();
+    await sink?.abort();
     throw error;
-  } finally { clearTimeout(timer); controller.abort(); }
+  } finally { clearTimeout(timer); controller.abort(); pending?.controller.abort(); }
 }

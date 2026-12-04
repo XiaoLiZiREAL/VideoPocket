@@ -16,6 +16,43 @@ export function otherVideoPage(value) {
   return specialized.test(host)?null:url;
 }
 
+const videoFilenameTypes=new Map([['mp4','video/mp4'],['m4v','video/mp4'],['webm','video/webm'],['m3u8','application/vnd.apple.mpegurl'],['mpd','application/dash+xml']]);
+function filenameType(name) {
+  return videoFilenameTypes.get(/\.([a-z0-9]+)$/i.exec(name)?.[1]?.toLowerCase());
+}
+function fileTitle(name){return filenameType(name)?name.slice(0,name.lastIndexOf('.')):name;}
+function basename(name) {
+  return typeof name==='string' ? name.split(/[/\\]/).pop().trim().replace(/[\u0000-\u001f\u007f]/g,'').slice(0,240) : '';
+}
+function attachmentName(header) {
+  if(!header || header.length>4096)return '';
+  const params=new Map();
+  const parts=/;\s*([\w*-]+)\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^;]*))\s*(?=;|$)/gy;
+  const first=header.indexOf(';');
+  if(first<0)return '';
+  parts.lastIndex=first;
+  while(parts.lastIndex<header.length){
+    const part=parts.exec(header);
+    if(!part)return '';
+    const key=part[1].toLowerCase();
+    if(params.has(key))return '';
+    params.set(key,part[2]!==undefined?part[2].replace(/\\(["\\])/g,'$1'):part[3].trim());
+  }
+  const extended=/^utf-8'[^']*'(.*)$/i.exec(params.get('filename*') || '');
+  if(extended)try{return basename(decodeURIComponent(extended[1]));}catch{ /* Try the plain filename. */ }
+  return basename(params.get('filename'));
+}
+export function responseVideo(page,headers) {
+  const name=attachmentName(headers.get('content-disposition'));
+  const mime=(headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+  const type=!mime || mime==='application/octet-stream' ? filenameType(name) : mime;
+  if(!type)return null;
+  const file=mediaLink(page.href,type);
+  if(!file)return null;
+  if(name && filenameType(name) && mediaLink(page.href,filenameType(name))?.kind!==file.kind)return null;
+  return {...file,mime:type,title:fileTitle(name) || file.title};
+}
+
 // Detached template contents are inert. Relative URLs are resolved explicitly
 // against the fetched document, never against the extension's popup.
 export function declaredVideos(html,page,doc=document) {
@@ -50,6 +87,19 @@ export function declaredVideos(html,page,doc=document) {
       if(!supported)ambiguous=true;
     }
     if(!found)ambiguous=true;
+  }
+  for(const link of root.querySelectorAll('a[download][href]')){
+    if(link.closest('noscript,[hidden],[aria-hidden="true"],[inert]'))continue;
+    const name=basename(link.getAttribute('download'));
+    const mime=link.getAttribute('type') || filenameType(name);
+    const raw=link.getAttribute('href');
+    const url=pageAddress(raw,base.href);
+    if(!url)continue;
+    const file=mediaLink(url.href,mime);
+    if(!file)continue;
+    if(name && filenameType(name) && mediaLink(url.href,filenameType(name))?.kind!==file.kind)continue;
+    const primary=!link.closest('aside,footer,nav,header,details:not([open]),[role="complementary"],[role="navigation"],[style],[class]');
+    add(raw,fileTitle(name) || link.getAttribute('aria-label') || link.getAttribute('title'),primary,mime);
   }
   const ogTitle=root.querySelector('meta[property="og:title"]')?.getAttribute('content');
   let group={urls:[],mime:''};
@@ -95,13 +145,38 @@ export function declaredVideos(html,page,doc=document) {
   return {items,auto};
 }
 
-export async function readPageVideos(page,cancel) {
+export async function readPageVideos(page,cancel,keepResponse) {
   const controller=new AbortController();
-  const signal=AbortSignal.any([cancel,controller.signal,AbortSignal.timeout(15000)]);
+  let handed=false,timer;
+  const parent=AbortSignal.any([cancel,controller.signal]);
+  parent.throwIfAborted();
   try{
+    // Metadata-only probe lets a one-use file endpoint receive just one GET,
+    // from the background download engine. HTML URLs retain normal GET behavior.
+    {
+      try{
+        const probe=await fetch(page.href,{method:'HEAD',signal:AbortSignal.any([parent,AbortSignal.timeout(4500)]),
+          credentials:'omit',redirect:'error',referrerPolicy:'no-referrer'});
+        parent.throwIfAborted();
+        const file=probe.status===200 && responseVideo(page,probe.headers);
+        if(file)return {items:[file],auto:true,direct:true};
+      } catch {parent.throwIfAborted();}
+    }
+    const signal=parent;
+    timer=setTimeout(()=>controller.abort(),15000);
     let response;
     try{response=await fetch(page.href,{signal,credentials:'omit',redirect:'error',referrerPolicy:'no-referrer'});}
     catch(error){if(signal.aborted)throw error;throw Error('未能读取网页，请粘贴浏览器地址栏中的最终链接。');}
+    signal.throwIfAborted();
+    const file=response.status===200 && responseVideo(page,response.headers);
+    if(file){
+      if(keepResponse && ['webm','mp4'].includes(file.kind) && response.body){
+        const token=keepResponse(file,response,controller);
+        handed=true;
+        return {items:[file],auto:true,direct:true,token};
+      }
+      return {items:[file],auto:true,direct:true};
+    }
     if(response.status!==200 || !response.body || !/^text\/html(?:\s*;|$)/i.test(response.headers.get('content-type') || ''))
       throw Error('网站没有返回可读取的网页。可以打开视频后点画面上的「保存视频」。');
     const limit=3*1024*1024,parts=[];
@@ -119,5 +194,5 @@ export async function readPageVideos(page,cancel) {
     const charset=/charset\s*=\s*["']?([\w-]+)/i.exec(response.headers.get('content-type'))?.[1];
     let decoder;try{decoder=new TextDecoder(charset || 'utf-8');}catch{decoder=new TextDecoder();}
     return declaredVideos(decoder.decode(bytes),page);
-  } finally{controller.abort();}
+  } finally{clearTimeout(timer);if(!handed)controller.abort();}
 }

@@ -1,4 +1,5 @@
-import {otherVideoPage,readPageVideos} from './page-link.mjs';
+import {otherVideoPage} from './page-link.mjs';
+import {lookupPage} from './page-lookup.mjs';
 import {redditLink} from './reddit.mjs';
 import {waitForPublicPlayer} from './x-public-player.mjs';
 import {parseXPostLink, readXPostLinkItems} from './x-widget-source.mjs';
@@ -74,7 +75,7 @@ async function findPost(page) {
   try {
     if(webpage){
       status.textContent='正在查找网页里列出的视频，请保持面板打开…';
-      const {items,auto}=await readPageVideos(webpage,active.signal);
+      const {items,auto,direct,token}=await lookupPage(webpage,active.signal);
       if(generation!==version)return;
       async function saveItem(item,automatic=false){
         if(generation!==version)return;
@@ -84,7 +85,7 @@ async function findPost(page) {
           const [tab]=await chrome.tabs.query({active:true,lastFocusedWindow:true});
           if(generation!==version)return;
           const reply=await chrome.runtime.sendMessage({type:'MEDIA_LINK_SAVE',url:item.url,title:item.title,declaredType:item.mime,
-            ...(automatic && {declaredPage:webpage.href}),tabId:tab?.id});
+            ...(token && {responseToken:token}),...(automatic && {declaredPage:webpage.href}),tabId:tab?.id});
           if(!reply?.ok || !reply.accepted)throw Error(reply?.error || '下载未开始，请重试。');
           if(generation===version){status.textContent='已开始下载，可以关闭面板。';status.dataset.jobId=reply.jobId;}
         }catch(error){if(generation===version)status.textContent=error.message;}
@@ -92,7 +93,7 @@ async function findPost(page) {
           if(generation===version){input.disabled=false;submit.disabled=false;for(const b of choices.children)b.disabled=false;}
         }
       }
-      if(auto){await saveItem(items[0],true);return;}
+      if(auto){await saveItem(items[0],!direct || ['mp4','webm'].includes(items[0].kind));return;}
       const labels=items.map(item=>{
         const url=new URL(item.url);
         const variant=['video','id','part','quality','height','width'].map(k=>{

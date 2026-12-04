@@ -638,6 +638,7 @@ async function handlePopup(msg) {
         throw error;
       } finally { starting.delete(key); }
     }
+    case "PUBLIC_PAGE_ENGINE": await ensureEngine();return {ok:true};
     case "MEDIA_LINK_SAVE": {
       const file=mediaLink(msg.url,msg.declaredType);
       if (!file) throw Error('请输入完整的视频文件或播放列表链接。');
@@ -646,7 +647,7 @@ async function handlePopup(msg) {
       if(typeof msg.title==='string' && msg.title.trim())file.title=msg.title.trim().slice(0,140);
       await ensureEngine();
       const tab=await chrome.tabs.get(tabId);
-      const started=await engine('assemble',{...file,tabId,exactFile,linkScope:tab.incognito ? 'private' : 'normal'});
+      const started=await engine('assemble',{...file,tabId,exactFile,responseToken:msg.responseToken,linkScope:tab.incognito ? 'private' : 'normal'});
       await syncBadge(tabId);
       return {ok:true,accepted:true,jobId:started.assembly?.id};
     }
