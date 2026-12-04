@@ -1,3 +1,4 @@
+import {otherVideoPage,readPageVideos} from './page-link.mjs';
 import {redditLink} from './reddit.mjs';
 import {waitForPublicPlayer} from './x-public-player.mjs';
 import {parseXPostLink, readXPostLinkItems} from './x-widget-source.mjs';
@@ -62,12 +63,55 @@ async function findPost(page) {
   const bluesky=blueskyPostLink(address);
   const bili=!page && biliShare(address);
   const file=!page && mediaLink(address);
-  if (!post && !clip && !file && !bluesky && !bili && !reddit) { status.textContent = '请粘贴哔哩哔哩 BV 视频、X、Reddit、Bluesky、Streamable 的帖子链接，或 MP4、WebM、M3U8、MPD 视频链接。'; input.focus(); return; }
+  const webpage=!page && !post && !reddit && !clip && !file && !bluesky && !bili && otherVideoPage(address);
+  if(!post && !reddit && !clip && !file && !bluesky && !bili && !webpage){
+    status.textContent='请粘贴完整的视频网页、文件链接或分享文字。';input.focus();return;
+  }
   const version = generation;
   active = new AbortController();
   submit.disabled = true;
   status.textContent = bili ? '正在准备 B 站视频，必要时会打开静音后台标签页…' : clip || file ? '正在读取链接…' : '正在读取公开帖子，请保持面板打开…';
   try {
+    if(webpage){
+      status.textContent='正在查找网页里列出的视频，请保持面板打开…';
+      const {items,auto}=await readPageVideos(webpage,active.signal);
+      if(generation!==version)return;
+      async function saveItem(item,automatic=false){
+        if(generation!==version)return;
+        input.disabled=true;submit.disabled=true;
+        for(const b of choices.children)b.disabled=true;
+        try{
+          const [tab]=await chrome.tabs.query({active:true,lastFocusedWindow:true});
+          if(generation!==version)return;
+          const reply=await chrome.runtime.sendMessage({type:'MEDIA_LINK_SAVE',url:item.url,title:item.title,declaredType:item.mime,
+            ...(automatic && {declaredPage:webpage.href}),tabId:tab?.id});
+          if(!reply?.ok || !reply.accepted)throw Error(reply?.error || '下载未开始，请重试。');
+          if(generation===version){status.textContent='已开始下载，可以关闭面板。';status.dataset.jobId=reply.jobId;}
+        }catch(error){if(generation===version)status.textContent=error.message;}
+        finally{
+          if(generation===version){input.disabled=false;submit.disabled=false;for(const b of choices.children)b.disabled=false;}
+        }
+      }
+      if(auto){await saveItem(items[0],true);return;}
+      const labels=items.map(item=>{
+        const url=new URL(item.url);
+        const variant=['video','id','part','quality','height','width'].map(k=>{
+          const value=url.searchParams.get(k);
+          return /^\d{1,12}p?$/.test(value || '')?k+'='+value:null;
+        }).filter(Boolean);
+        return [item.kind.toUpperCase(),url.host+url.pathname,...variant].join(' · ');
+      });
+      for(const [index,item] of items.entries()){
+        const button=document.createElement('button');button.type='button';button.className='choice';
+        const label=document.createElement('span'),detail=document.createElement('small');
+        const duplicate=items.some((other,i)=>i!==index && item.title===other.title && labels[index]===labels[i]);
+        label.textContent=(duplicate?'第 '+(index+1)+' 项 · ':'')+item.title;
+        detail.textContent=labels[index];
+        button.append(label,detail);button.addEventListener('click',()=>void saveItem(item));choices.append(button);
+      }
+      status.textContent=items.length?'点想保存的视频即可下载。':'网页没有列出可直接下载的视频。请打开网页播放，再点画面上的「保存视频」。';
+      return;
+    }
     if (bili) {
       input.disabled=true;
       const [tab]=await chrome.tabs.query({active:true,lastFocusedWindow:true});

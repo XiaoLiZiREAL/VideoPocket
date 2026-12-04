@@ -1,0 +1,123 @@
+import {mediaLink} from './media-link.mjs';
+
+export function pageAddress(value,base) {
+  if(typeof value!=='string' || !value.trim() || value.length>16384)return null;
+  try{
+    const url=new URL(value,base);
+    return ['http:','https:'].includes(url.protocol) && !url.username && !url.password ? url : null;
+  }catch{return null;}
+}
+
+export function otherVideoPage(value) {
+  const url=pageAddress(value);
+  if(!url)return null;
+  const host=url.hostname;
+  const specialized=/^(?:(?:www|mobile)\.)?(?:x|twitter)\.com$|^(?:[\w-]+\.)*bilibili\.com$|^b23\.tv$|^(?:www\.)?(?:streamable\.com|bsky\.app)$|^(?:(?:www|old|new|m)\.)?reddit\.com$|^(?:v\.)?redd\.it$/i;
+  return specialized.test(host)?null:url;
+}
+
+// Detached template contents are inert. Relative URLs are resolved explicitly
+// against the fetched document, never against the extension's popup.
+export function declaredVideos(html,page,doc=document) {
+  const template=doc.createElement('template');template.innerHTML=html;
+  const root=template.content,baseElement=root.querySelector('base[href]');
+  const base=baseElement ? pageAddress(baseElement.getAttribute('href'),page.href) : page;
+  if(!base)return {items:[],auto:false};
+  const entries=new Map();
+  let ambiguous=!!page.hash;
+  function add(raw,title,primary=false,mime='') {
+    const url=pageAddress(raw,base.href);
+    if(!url || (page.protocol==='https:' && url.protocol!=='https:'))return false;
+    const file=mediaLink(url.href,mime);
+    if(!file)return false;
+    const key=file.kind+'|'+file.url;
+    const found=entries.get(key);
+    if(found){found.primary ||=primary;return true;}
+    if(entries.size>=32)throw Error('网页列出了很多视频，请在想保存的视频画面上点「保存视频」。');
+    const name=typeof title==='string' && title.trim() ? title.trim().slice(0,140) : file.title;
+    entries.set(key,{...file,title:name,primary,mime:typeof mime==='string'?mime:''});return true;
+  }
+  for(const video of root.querySelectorAll('video')){
+    if(video.closest('noscript,[hidden],[aria-hidden="true"]'))continue;
+    const secondary=!!video.closest('aside,footer,nav,header,details:not([open]),[inert],[role="complementary"],[role="navigation"]');
+    const styled=!!video.closest('[style],[class]');
+    const name=video.getAttribute('aria-label') || video.getAttribute('title');
+    const sources=video.hasAttribute('src')?[video]:[...video.querySelectorAll(':scope > source[src]')];
+    let found=false;
+    for(const source of sources){
+      const supported=add(source.getAttribute('src'),name,video.hasAttribute('controls') && !secondary && !styled,source.getAttribute('type'));
+      found ||=supported;
+      if(!supported)ambiguous=true;
+    }
+    if(!found)ambiguous=true;
+  }
+  const ogTitle=root.querySelector('meta[property="og:title"]')?.getAttribute('content');
+  let group={urls:[],mime:''};
+  function addGroup(){
+    for(const raw of group.urls)if(!add(raw,ogTitle,false,group.mime))ambiguous=true;
+  }
+  for(const meta of root.querySelectorAll('meta[property^="og:video"]')){
+    if(meta.closest('noscript'))continue;
+    const prop=meta.getAttribute('property'),value=meta.getAttribute('content');
+    if(prop==='og:video' || prop==='og:video:url'){
+      addGroup();group={urls:[value],mime:''};
+    }else if(prop==='og:video:secure_url')group.urls.push(value);
+    else if(prop==='og:video:type')group.mime=value;
+  }
+  addGroup();
+  for(const script of root.querySelectorAll('script[type="application/ld+json" i]')){
+    if(script.closest('noscript'))continue;
+    let json;
+    try{json=JSON.parse(script.textContent);}catch{continue;}
+    const pending=Array.isArray(json)?[...json]:[json];
+    for(let i=0;i<pending.length;i++){
+      if(i>=2048 || pending.length>2048){ambiguous=true;break;}
+      const item=pending[i];
+      if(!item || typeof item!=='object')continue;
+      const types=[].concat(item['@type'] || []);
+      if(types.some(t=>t==='VideoObject' || t==='https://schema.org/VideoObject' || t==='http://schema.org/VideoObject')){
+        if(!add(item.contentUrl,item.name,false,item.encodingFormat))ambiguous=true;
+      }
+      for(const key of ['@graph','mainEntity','video','associatedMedia']){
+        const child=item[key];
+        if(Array.isArray(child)){
+          if(child.length+pending.length>2048){ambiguous=true;continue;}
+          for(const node of child)pending.push(node);
+        } else if(child && typeof child==='object')pending.push(child);
+      }
+    }
+  }
+  const items=[...entries.values()];
+  const first=items[0];
+  const dynamic=[...root.querySelectorAll('script')].some(tag=>!['application/ld+json','application/json'].includes((tag.getAttribute('type') || '').toLowerCase()));
+  const auto=items.length===1 && !dynamic && !root.querySelector('style,link[rel~="stylesheet" i]') && !ambiguous && first.primary && !root.querySelector('iframe,embed,object') &&
+    new URL(first.url).origin===page.origin && ['mp4','webm'].includes(first.kind);
+  return {items,auto};
+}
+
+export async function readPageVideos(page,cancel) {
+  const controller=new AbortController();
+  const signal=AbortSignal.any([cancel,controller.signal,AbortSignal.timeout(15000)]);
+  try{
+    let response;
+    try{response=await fetch(page.href,{signal,credentials:'omit',redirect:'error',referrerPolicy:'no-referrer'});}
+    catch(error){if(signal.aborted)throw error;throw Error('未能读取网页，请粘贴浏览器地址栏中的最终链接。');}
+    if(response.status!==200 || !response.body || !/^text\/html(?:\s*;|$)/i.test(response.headers.get('content-type') || ''))
+      throw Error('网站没有返回可读取的网页。可以打开视频后点画面上的「保存视频」。');
+    const limit=3*1024*1024,parts=[];
+    let size=0;
+    if(Number(response.headers.get('content-length'))>limit)throw Error('网页太大，请打开视频后从画面保存。');
+    const reader=response.body.getReader();
+    for(;;){
+      const {done,value}=await reader.read();if(done)break;
+      size+=value.length;
+      if(size>limit)throw Error('网页太大，请打开视频后从画面保存。');
+      parts.push(value);
+    }
+    const bytes=new Uint8Array(size);let offset=0;
+    for(const part of parts){bytes.set(part,offset);offset+=part.length;}
+    const charset=/charset\s*=\s*["']?([\w-]+)/i.exec(response.headers.get('content-type'))?.[1];
+    let decoder;try{decoder=new TextDecoder(charset || 'utf-8');}catch{decoder=new TextDecoder();}
+    return declaredVideos(decoder.decode(bytes),page);
+  } finally{controller.abort();}
+}

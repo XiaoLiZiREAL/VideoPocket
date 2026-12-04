@@ -639,11 +639,14 @@ async function handlePopup(msg) {
       } finally { starting.delete(key); }
     }
     case "MEDIA_LINK_SAVE": {
-      const file=mediaLink(msg.url);
+      const file=mediaLink(msg.url,msg.declaredType);
       if (!file) throw Error('请输入完整的视频文件或播放列表链接。');
+      const exactFile=!!msg.declaredPage;
+      if(exactFile && (!['mp4','webm'].includes(file.kind) || new URL(msg.declaredPage).origin!==new URL(file.url).origin))throw Error('网页视频的来源已变化。');
+      if(typeof msg.title==='string' && msg.title.trim())file.title=msg.title.trim().slice(0,140);
       await ensureEngine();
       const tab=await chrome.tabs.get(tabId);
-      const started=await engine('assemble',{...file,tabId,linkScope:tab.incognito ? 'private' : 'normal'});
+      const started=await engine('assemble',{...file,tabId,exactFile,linkScope:tab.incognito ? 'private' : 'normal'});
       await syncBadge(tabId);
       return {ok:true,accepted:true,jobId:started.assembly?.id};
     }
