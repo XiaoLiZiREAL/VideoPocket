@@ -99,28 +99,16 @@ function draw() {
     if (item && !item.ambiguous) extra.push(["重试下载视频",() => perform("SAVE",{url:item.url})]);
     if (media.items.length > 1 || item?.ambiguous) mode = "choose";
   } else if (item?.ambiguous && !selectedUrl) {
-    mode = "choose"; title = media.items.length > 1 ? "这个播放器有多个视频来源" : "选一下保存方式";
-    if (media.protected) {
-      desc = "这页还包含受保护的播放器。展开下方列表，可以选择其他已识别的视频。";
-      caption = "选择视频"; symbol = "↓";
-      action = () => { el("sources").open = true; el("choices").querySelector("button")?.focus(); };
-    } else {
-      desc = media.recordTarget ? "从现在开始录制这个标签页的画面和声音，播完自动保存。也可以在下方选择文件下载。"
-        : "录制会保存从现在起正在播放的画面和声音。要直接下载文件，也可以在下方选一个来源。";
-      caption = recordLabel; symbol = "●"; action = recordAction;
-    }
+    mode = "choose"; title = media.items.length > 1 ? "这个播放器有多个视频来源" : "选择要下载的视频";
+    desc = media.protected ? "这页还包含受保护的播放器。点下方可用来源即可下载。" : "点下方想保存的来源，即可开始下载。";
+    caption = "选择视频下载"; symbol = "↓";
+    action = () => { el("sources").open = true; el("choices").querySelector("button")?.focus(); };
+    if (!media.protected) extra.push([recordLabel, recordAction]);
   } else if (item) {
     mode = "ready"; title = item.title || tab.title || "当前视频"; desc = label(item);
     caption = item.live ? "开始保存直播" : isSegmented(item) ? "下载完整视频" : "下载视频";
     symbol = "↓";
-    action = async () => {
-      if (busy) return;
-      await perform("SAVE", {url: item.url});
-      if (item.kind === "direct" && localNotice?.failed) {
-        localNotice.retryUrl = item.url;
-        draw();
-      }
-    };
+    action = () => saveItem(item);
     if (media.hasVideo && !media.protected && localNotice?.retryUrl === item.url &&
         (!state.notice || localNotice.time > state.notice.time)) {
       desc += "。把鼠标移到想保存的视频上，再点视频右上角的按钮。";
@@ -133,21 +121,27 @@ function draw() {
     if (media.incompatibleSource) desc = "这条视频需要在网页播放器里播放。" + desc;
     caption = media.recordTarget ? recordLabel : "开始录制当前标签页"; symbol = "●"; action = recordAction;
   }
-  if (!recording && !assembly && !loading && !media.protected && pageOK && media.playerRecordTarget &&
+  if (!recording && !assembly && !loading && !media.protected && !media.preferTabRecording && pageOK && media.playerRecordTarget &&
       (!item || (item.ambiguous && !selectedUrl))) {
     const target = media.playerRecordTarget;
     if (target.key !== failedPlayerTarget?.key || target.documentId !== failedPlayerTarget?.documentId) {
       const videoOnly = target.key === pictureOnlyTarget?.key && target.documentId === pictureOnlyTarget?.documentId;
-      title = videoOnly ? "这个播放器只提供画面" : "可以单独录制这条视频";
-      desc = videoOnly ? "只想保存画面，点下方按钮。还要录网页上的声音，可选「录制整个标签页」。" : "只保存播放器的画面和声音，从当前进度开始。";
-      caption = videoOnly ? "只录画面" : "录制这条视频"; symbol = "●";
-      action = () => perform("RECORD_PLAYER",{target,videoOnly});
+      const playerLabel = videoOnly ? "只录画面" : "录制这条视频";
+      const playerAction = () => perform("RECORD_PLAYER",{target,videoOnly});
+      if (item) {
+        extra.unshift([playerLabel,playerAction]);
+      } else {
+        title = videoOnly ? "这个播放器只提供画面" : "可以单独录制这条视频";
+        desc = videoOnly ? "只想保存画面，点下方按钮。还要录网页上的声音，可选「录制整个标签页」。" : "只保存播放器的画面和声音，从当前进度开始。";
+        caption = playerLabel; symbol = "●"; action = playerAction;
+      }
       if (target.canRewind && (target.key !== failedRewindTarget?.key || target.documentId !== failedRewindTarget?.documentId)) {
         extra.push([videoOnly ? "从头只录画面" : "从头录制",() => perform("RECORD_PLAYER",{target,videoOnly,fromStart:true})]);
       }
-      extra.push(["录制整个标签页",recordAction]);
+      if (!item) extra.push(["录制整个标签页",recordAction]);
     }
   }
+  if (mode === "choose" && document.body.dataset.mode !== mode) el("sources").open = true;
   document.body.dataset.mode = mode;
   el("headline").textContent = title;
   el("headline").title = title;
@@ -185,15 +179,27 @@ function drawChoices() {
     const title = document.createElement("span");
     title.textContent = item.title || "视频";
     const format = document.createElement("small");
-    format.textContent = label(item);
+    format.textContent = item.live ? "保存直播 · " + label(item) : label(item);
     btn.append(title, format);
     btn.onclick = () => {
+      if (busy) return;
+      const downloadNow = document.body.dataset.mode === "choose";
       selectedUrl = item.url;
       el("sources").open = false;
       drawChoices(); draw();
       primary.focus();
+      if (downloadNow) return saveItem(item);
     };
     choices.append(btn);
+  }
+}
+
+async function saveItem(item) {
+  if (busy) return;
+  await perform("SAVE", {url:item.url});
+  if (item.kind === "direct" && localNotice?.failed) {
+    localNotice.retryUrl = item.url;
+    draw();
   }
 }
 

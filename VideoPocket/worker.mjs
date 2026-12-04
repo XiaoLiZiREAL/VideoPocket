@@ -1,4 +1,5 @@
-import {getMedia, installDiscovery, savePageBlob, setCaptureHud} from "./discovery.mjs";
+import {findMangoPlayback,getMedia, installDiscovery, savePageBlob, setCaptureHud} from "./discovery.mjs";
+import {matchMangoFragment} from "./hls.mjs";
 import {getBiliMedia, readBiliPageRange} from "./bili.mjs";
 import {isXPlayerFrame} from "./x-player.mjs";
 import {resolveTikTokFile} from "./tiktok.mjs";
@@ -206,6 +207,26 @@ async function listedMedia(tabId, checkRecording = false, clicked) {
 
 async function checkedMedia(tabId, checkRecording = false, clicked) {
   const media = await listedMedia(tabId, checkRecording, clicked);
+  const mangoGroups = new Map();
+  for (const item of media.items) {
+    if (!item.mangoVideoId || media.protected) continue;
+    if (!mangoGroups.has(item.documentId)) mangoGroups.set(item.documentId,[]);
+    mangoGroups.get(item.documentId).push(item);
+  }
+  for (const group of mangoGroups.values()) {
+    let current;
+    try {
+      current = await findMangoPlayback(tabId,group);
+      if (current && await matchMangoFragment(current.item.url,current.playing,current.item.mediaDuration,AbortSignal.timeout(5000))) {
+        current.item.soleFrameManifest = true;
+        current.item.ambiguous = false;
+        current.item.title = current.item.playerTitle;
+        media.items = [current.item,...media.items.filter(item => item !== current.item)];
+      }
+    } catch (error) {
+      if (current && error.name === 'NotAllowedError') { current.item.protected=true; media.protected=true; }
+    }
+  }
   const match = async fields => {
     const verdict = await engine("matchManifest", {...fields, collectEdges: !!clicked?.edges});
     for (const edge of verdict.edges || []) {
@@ -241,8 +262,9 @@ async function checkedMedia(tabId, checkRecording = false, clicked) {
       item.unavailable = !await check.result;
       continue;
     }
-    if (!item.inferred || item.unavailable) continue;
+    if (!item.inferred || item.unavailable || item.soleFrameManifest || item.protected) continue;
     item.ambiguous = true;
+    if (item.mangoVideoId) continue; // Wait for the fragment actually on screen, even when only one quality has loaded.
     if (!item.soleFrameCandidate || !item.manifestEvidence?.length || (!item.mediaDuration && !item.liveTimeline)) continue;
     try {
       await ensureEngine();
@@ -261,7 +283,7 @@ async function checkedMedia(tabId, checkRecording = false, clicked) {
   for (const leader of media.items.filter(item => item.hlsGroup && (item.mediaDuration || item.liveTimeline))) {
     const group = media.items.filter(item => item.inferred && item.kind === "hls" &&
       item.frameId === leader.frameId && item.documentId === leader.documentId && leader.hlsGroup.includes(item.url));
-    if (group.length !== leader.hlsGroup.length || group.some(item => item.unavailable || item.protected)) continue;
+    if (group.length !== leader.hlsGroup.length || group.some(item => item.unavailable || item.protected || item.mangoVideoId)) continue;
     try {
       await ensureEngine();
       const verdict = await match({
@@ -521,15 +543,19 @@ async function handlePage(msg, sender) {
   const checkedAt = Date.now();
   let media = await checkedMedia(tabId, false, clicked);
   if (msg.type === "PAGE_SAVE_CURRENT") {
+    const mangoVideoId = /^https:\/\/(?:w|www)\.mgtv\.com\/b\/\d+\/(\d+)\.html(?:[?#]|$)/.exec(sender.url || "")?.[1];
     const pick = () => media.items.find(item => (item.soleFrameManifest
       || (["bili","tiktok"].includes(item.kind) && item.playerSrc && item.playerSrc === msg.playerSrc)) && !item.ambiguous
+      && (!mangoVideoId || mangoVideoId === item.mangoVideoId)
       && item.frameId === sender.frameId && (!item.documentId || item.documentId === sender.documentId));
     let selected = pick();
     // A live page must refresh its playlist and fetch actual fragments before
     // the clicked player can be identified. Keep that click pending briefly.
     const pendingLive = () => !media.protected && !media.incompatibleSource && media.items.some(item =>
       item.liveTimeline && item.playerSrc === msg.playerSrc && (item.hlsGroup || item.soleFrameCandidate));
-    while (!selected && pendingLive() && Date.now() - checkedAt < 4500) {
+    const pendingMango = () => mangoVideoId && msg.playerSrc?.startsWith('blob:') && !media.protected && !media.incompatibleSource &&
+      (!media.items.length || media.items.some(item => item.mangoVideoId === mangoVideoId && item.playerSrc === msg.playerSrc));
+    while (!selected && (pendingLive() || pendingMango()) && Date.now() - checkedAt < 4500) {
       await new Promise(resolve => setTimeout(resolve, 400));
       media = await checkedMedia(tabId, false, clicked);
       selected = pick();
@@ -547,29 +573,29 @@ async function handlePage(msg, sender) {
         return {ok: true, message: "播放器已切换，请在想保存的视频上再点一次。"};
       }
       const current = await chrome.tabs.sendMessage(tabId, {type: "VP_CONFIRM_PLAYER", playerSrc: msg.playerSrc,
-        poster: selected.boundPoster}, {documentId: sender.documentId}).catch(() => null);
+        poster: selected.boundPoster,mangoVideoId}, {documentId: sender.documentId}).catch(() => null);
       if (!current?.ok) return {ok: true, message: "播放器已切换，请在想保存的视频上再点一次。"};
       if (selected.live && clicked.edges.size) selected.liveEdges = [...clicked.edges.values()];
       return save(tabId, selected.url, media, sender,msg.attemptId);
     }
   }
   if (media.protected && !media.items.length) return {ok: true, message: "播放器已启用内容保护，请使用网站的离线入口。"};
-  if (clicked && !media.protected && (!media.items.length || media.items[0].ambiguous)) {
+  if (clicked && !media.protected && !media.items.length) {
     return {ok:true, offerPlayerRecording:true, message:"点工具栏里的「视频口袋」，可以录制当前标签页。"};
   }
   if (media.incompatibleSource && !media.items.length) {
     return {ok: true, message: "这条视频需要录制。点浏览器工具栏里的「视频口袋」，再点录制。"};
   }
-  if (!media.items.length || media.items[0].ambiguous) {
+  if (!media.items.length) {
     // Programmatically opening the popup doesn't grant tabCapture. A real
     // browser-action invocation gives the user working recording controls.
     return {ok: true, message: "按 Alt+Shift+V，或点浏览器工具栏里的「视频口袋」，即可选择保存方式。"};
   }
   try {
     await chrome.action.openPopup({windowId: sender.tab.windowId});
-    return {ok: true, message: "已打开视频口袋"};
+    return {ok: true, message: media.items[0].ambiguous ? "点想下载的视频来源即可保存。" : "已打开视频口袋"};
   } catch {
-    return {ok: true, message: "请点浏览器工具栏里的「视频口袋」"};
+    return {ok: true, message: media.items[0].ambiguous ? "点工具栏里的「视频口袋」，再选想下载的视频来源。" : "请点浏览器工具栏里的「视频口袋」"};
   }
 }
 

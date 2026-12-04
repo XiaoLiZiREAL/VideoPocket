@@ -265,6 +265,39 @@ export async function savePageBlob(tabId, item, filename = '网页视频.' + ite
   return result;
 }
 
+// Runs in the official player's document. fragPlaying is the displayed fragment;
+// fragCurrent can already refer to another rendition that is only being buffered.
+export function readMangoPlayback(videoId, playerSrc) {
+  if (!['https://w.mgtv.com','https://www.mgtv.com'].includes(location.origin) ||
+      /^\/b\/\d+\/(\d+)\.html$/.exec(location.pathname)?.[1] !== videoId) return null;
+  const player = window.vplayer;
+  if (String(player?.config?.video_id) !== videoId || String(window.VIDEOINFO?.vid) !== videoId) return null;
+  const hls = player.__dispatcher?.kernel?.videoKernel?.hlsKernel;
+  const video = hls?.media;
+  if (!(video instanceof HTMLVideoElement) || !video.isConnected || video.currentSrc !== playerSrc ||
+      video.mediaKeys || video.error || video.seeking || video.readyState < 2 || !video.videoWidth) return null;
+  const frag = hls.streamController?.fragPlaying;
+  if (!frag || frag.type !== 'main' || !Number.isFinite(frag.start) || !(frag.duration > 0) ||
+      !Number.isFinite(frag.duration) || video.currentTime < frag.start-.15 ||
+      video.currentTime > frag.start+frag.duration+.15) return null;
+  const manifest = frag.baseurl, segment = frag.url;
+  if (typeof manifest !== 'string' || typeof segment !== 'string' || manifest.length > 16384 || segment.length > 16384) return null;
+  return {manifest,segment,start:frag.start,seconds:frag.duration};
+}
+
+export async function findMangoPlayback(tabId, group) {
+  const owner = group[0];
+  if (!owner?.mangoVideoId || !owner.documentId || !owner.playerSrc) return null;
+  const [reply] = await chrome.scripting.executeScript({target:{tabId,documentIds:[owner.documentId]},
+    world:'MAIN',func:readMangoPlayback,args:[owner.mangoVideoId,owner.playerSrc]});
+  const playing = reply?.result;
+  const item = group.find(i => i.url === playing?.manifest && i.documentId === owner.documentId &&
+    i.playerSrc === owner.playerSrc && i.mangoVideoId === owner.mangoVideoId);
+  if (!item || reply.documentId !== owner.documentId || !item.manifestEvidence.some(e =>
+      !e.playlist && e.url === playing.segment)) return null;
+  return {item,playing};
+}
+
 export async function getMedia(tabId, checkRecording = false, clicked) {
   const frames = (await chrome.webNavigation.getAllFrames({tabId}).catch(() => [])) || [];
   await pending.get(tabId);
@@ -376,6 +409,12 @@ export async function getMedia(tabId, checkRecording = false, clicked) {
         : (sole?.title || current.title || '网页视频');
       const scope = {inferred:true, frameId:frame.frameId, documentId:frame.documentId, manifestEvidence};
       if (kind === 'hls' && cctvPlayer) scope.cctvPlayer = true;
+      if (kind === 'hls' && current.videos.length === 1 && sole?.url?.startsWith('blob:') &&
+          sole.duration > 0 && !sole.liveTimeline && frame.documentId &&
+          /^https:\/\/pcvideo[\w-]*\.titan\.mgtv\.com\/[^?#]+\.m3u8(?:\?|$)/.test(url)) {
+        const id = /^https:\/\/(?:w|www)\.mgtv\.com\/b\/\d+\/(\d+)\.html(?:[?#]|$)/.exec(frame.url)?.[1];
+        if (id) { scope.mangoVideoId=id; scope.playerTitle=sole.title || current.title || '网页视频'; }
+      }
       if (kind === 'hls' && current.videos.length === 1 && sole?.playing && sole.liveTimeline === true) {
         scope.liveTimeline = true;
       }

@@ -2,6 +2,7 @@ import {saveHls, matchHlsEvidence, matchHlsGroup, checkHlsCompatibility} from '.
 import {saveDash, saveDeclaredPair, canReadDeclaredPair, matchDashEvidence} from './dash.mjs';
 import {TabRecording,createRecordingSink} from './tab-recording.mjs';
 import {readTikTokFile} from './tiktok.mjs';
+import {transmuxTs} from './ts-mp4.mjs';
 import {PlayerRecordingSink} from './player-recording-sink.mjs';
 import {LiveStorageError} from './live-hls.mjs';
 
@@ -162,6 +163,7 @@ async function assemble(job, source) {
     const save = {dash: saveDash, hls: saveHls, bili: saveDeclaredPair}[job.progress.kind];
     const file = await save(source, {
       signal,
+      transmuxTs,
       cctvPlayer: job.cctvPlayer,
       liveEdges: job.liveEdges,
       finishSignal: job.finish.signal,

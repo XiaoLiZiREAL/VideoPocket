@@ -429,6 +429,7 @@
       const same = videos.filter(v => mediaSource(v).url === message.playerSrc &&
         (!message.poster || v.poster.split(/[?#]/,1)[0] === message.poster));
       respond({ok: same.length === 1 && same[0].readyState >= 2 && !!same[0].videoWidth && !protectedVideo(same[0]) &&
+        (!message.mangoVideoId || /^\/b\/\d+\/(\d+)\.html$/.exec(location.pathname)?.[1] === message.mangoVideoId) &&
         (!message.tikTokPost || message.tikTokPost === tikTokPostLink(same[0],videos.length))});
       return;
     }

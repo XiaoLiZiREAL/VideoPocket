@@ -403,7 +403,7 @@ async function downloadPlaylist(url, options, seen = new Set(), depth = 0, allow
 }
 
 const protectedBoxes = new Set(['pssh', 'senc', 'encv', 'enca', 'sinf', 'tenc']);
-function* mp4Boxes(bytes) {
+export function* mp4Boxes(bytes) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   let offset = 0;
   while (offset + 8 <= bytes.length) {
@@ -693,6 +693,20 @@ export async function matchHlsEvidence(url, evidence, duration, signal, ranges, 
   return matchesPlaylist(await readPlaylist(selected, options), evidence, duration, ranges, options, readPlaylist);
 }
 
+export async function matchMangoFragment(url, playing, duration, signal) {
+  if (!Number.isFinite(duration) || duration <= 0 || url !== playing?.manifest) return false;
+  const {lines,finalUrl} = await readPlaylist(url,{signal});
+  if (!lines.includes('#EXT-X-ENDLIST') || !lines.includes('#EXT-MGTV-X-FORMAT:HLS-TS')) return false;
+  const plan = mediaPlan(lines,finalUrl);
+  if (Math.abs(plan.duration-duration) > Math.min(3,Math.max(.6,duration*.01))) return false;
+  const index = plan.segments.findIndex(s => s.url === playing.segment && !s.range);
+  if (index < 0 || plan.init) return false;
+  const times = lines.filter(line => line.startsWith('#EXTINF:')).map(line => Number(line.slice(8).split(',')[0]));
+  const start = times.slice(0,index).reduce((total,t) => total+t,0);
+  // hls.js refines EXTINF timings using decoded PTS, e.g. 5.08 s becomes 5.04 s.
+  return Math.abs(start-playing.start) <= .35 && Math.abs(times[index]-playing.seconds) <= .35;
+}
+
 // A player can load a master and several ABR/audio renditions for one video.
 // Accept only a master that explicitly accounts for every other candidate.
 export async function matchHlsGroup(urls, evidence, duration, signal, ranges, liveObservations, cctvPlayer = false, onLiveEdge) {
@@ -720,7 +734,7 @@ export async function matchHlsGroup(urls, evidence, duration, signal, ranges, li
   return await matchesPlaylist(playlist, evidence, duration, ranges, optionsFor(url), read) ? url : null;
 }
 
-async function downloadMedia({init, segments}, {signal, onProgress, credentialOrigin, cctvPlayer}, allowSilent) {
+async function downloadMedia({init, segments}, {signal, onProgress, credentialOrigin, cctvPlayer, transmuxTs}, allowSilent) {
   const ext = init ? 'mp4' : 'ts';
   const blobs = [];
   const state = {seen: new Set(), tracks: new Map(), privatePids: new Set(), allowSilent};
@@ -746,5 +760,9 @@ async function downloadMedia({init, segments}, {signal, onProgress, credentialOr
   }
   signal?.throwIfAborted();
   requireTracks(state.seen, allowSilent);
+  if (!init && transmuxTs) {
+    const mp4 = await transmuxTs(blobs,signal);
+    if (mp4) return {blob:mp4,ext:'mp4'};
+  }
   return { blob: new Blob(blobs, { type: init ? 'video/mp4' : 'video/mp2t' }), ext };
 }
