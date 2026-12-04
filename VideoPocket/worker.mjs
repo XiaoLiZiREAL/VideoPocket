@@ -833,7 +833,7 @@ async function savePublicXCard(msg,sender) {
   const poster=widgetPoster(msg.poster);
   if(!poster)return;
   const tabId=sender.tab.id;
-  const confirm=()=>chrome.tabs.sendMessage(tabId,{type:'VP_CONFIRM_PLAYER',xPost:msg.xPost,
+  const confirm=()=>chrome.tabs.sendMessage(tabId,{type:msg.type==='PAGE_X_FEED_COVER'?'VP_CONFIRM_X_COVER':'VP_CONFIRM_PLAYER',xPost:msg.xPost,
     attemptId:msg.attemptId,playerSrc:msg.playerSrc,poster:msg.poster},{documentId:sender.documentId}).catch(()=>null);
   const changed={ok:true,playerChanged:true,message:'帖子或视频已切换，请在想保存的画面上再点一次。'};
   if(!(await confirm())?.ok)return changed;
@@ -852,6 +852,7 @@ async function savePublicXCard(msg,sender) {
 
 async function handlePage(msg, sender) {
   const tabId = sender.tab.id;
+  if (msg.type === 'PAGE_X_FEED_COVER')return (await savePublicXCard(msg,sender)) || {ok:false,error:'没有匹配到这张封面的视频。'};
   if (msg.type === 'PAGE_X_WIDGET_LIST' || msg.type === 'PAGE_X_WIDGET_SAVE') return handleXWidget(msg, sender);
   if (msg.type.startsWith("PAGE_PLAYER_")) return handlePlayerRecording(msg,sender);
   if (msg.type === "PAGE_JOB" || msg.type === "PAGE_FINISH_LIVE") {
@@ -1004,7 +1005,7 @@ chrome.runtime.onMessage.addListener((msg, sender, respond) => {
   if (sender.url === engineUrl && msg.to === "worker") pending = handleEngine(msg);
   else if (sender.url === popupUrl) pending = handlePopup(msg);
   else if (sender.tab && ["PAGE_SAVE","PAGE_SAVE_CURRENT","PAGE_OPTIONS","PAGE_PROTECTED","PAGE_RECORD_END","PAGE_JOB","PAGE_FINISH_LIVE",
-    "PAGE_PLAYER_BEGIN","PAGE_PLAYER_STARTED","PAGE_PLAYER_CHUNK","PAGE_PLAYER_END","PAGE_X_WIDGET_LIST","PAGE_X_WIDGET_SAVE"].includes(msg.type)) pending = handlePage(msg, sender);
+    "PAGE_PLAYER_BEGIN","PAGE_PLAYER_STARTED","PAGE_PLAYER_CHUNK","PAGE_PLAYER_END","PAGE_X_WIDGET_LIST","PAGE_X_WIDGET_SAVE","PAGE_X_FEED_COVER"].includes(msg.type)) pending = handlePage(msg, sender);
   else return false;
   pending.then(respond, error => respond(fail(error)));
   return true;

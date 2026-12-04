@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "视频口袋 · 一键保存",
-  "version": "1.33.0",
+  "version": "1.34.0",
   "minimum_chrome_version": "127",
   "description": "保存网页视频，自动合并支持的分段视频，也可手动录制当前标签页。",
   "icons": {
@@ -19,24 +19,69 @@
       "48": "icons/pocket48.png"
     }
   },
-  "background": {"service_worker": "worker.mjs", "type": "module"},
+  "background": {
+    "service_worker": "worker.mjs",
+    "type": "module"
+  },
   "commands": {
     "_execute_action": {
-      "suggested_key": {"default": "Alt+Shift+V"}
+      "suggested_key": {
+        "default": "Alt+Shift+V"
+      }
     }
   },
-  "permissions": ["activeTab", "downloads", "offscreen", "scripting", "storage", "tabCapture", "webNavigation", "webRequest"],
-  "host_permissions": ["http://*/*", "https://*/*"],
-  "content_scripts": [{
-    "matches": ["http://*/*", "https://*/*"],
-    "js": ["player-recording.js", "probe.js"],
-    "all_frames": true,
-    "match_about_blank": true,
-    "run_at": "document_start"
-  }, {
-    "matches": ["https://platform.twitter.com/embed/Tweet.html*", "https://platform.x.com/embed/Tweet.html*"],
-    "js": ["x-widget.js"],
-    "all_frames": true,
-    "run_at": "document_idle"
-  }]
+  "permissions": [
+    "activeTab",
+    "downloads",
+    "offscreen",
+    "scripting",
+    "storage",
+    "tabCapture",
+    "webNavigation",
+    "webRequest"
+  ],
+  "host_permissions": [
+    "http://*/*",
+    "https://*/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ],
+      "js": [
+        "player-recording.js",
+        "probe.js"
+      ],
+      "all_frames": true,
+      "match_about_blank": true,
+      "run_at": "document_start"
+    },
+    {
+      "matches": [
+        "https://platform.twitter.com/embed/Tweet.html*",
+        "https://platform.x.com/embed/Tweet.html*"
+      ],
+      "js": [
+        "x-widget.js"
+      ],
+      "all_frames": true,
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://x.com/*",
+        "https://www.x.com/*",
+        "https://mobile.x.com/*",
+        "https://twitter.com/*",
+        "https://www.twitter.com/*",
+        "https://mobile.twitter.com/*"
+      ],
+      "js": [
+        "x-feed-cover.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
 }
