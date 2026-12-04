@@ -457,27 +457,56 @@ async function checkProviderManifest(selected,signal) {
 
 // Mere presence of a playlist on the page can also mean a preloaded advert.
 // Only auto-select it when its timeline and requested media segments agree.
-export async function matchHlsEvidence(url, evidence, duration, signal, ranges) {
-  if (!(duration > 0) || !Number.isFinite(duration)) return false;
-  const selected = httpUrl(url);
-  const options = {signal, credentialOrigin: new URL(selected).origin};
+async function matchesPlaylist(master, evidence, duration, ranges, options, read) {
   async function matches({lines, finalUrl}) {
     const plan = mediaPlan(lines, finalUrl);
     if (Math.abs(plan.duration - duration) > Math.min(3, Math.max(0.6, duration * 0.01))) return false;
     await checkKnownTs(plan, options);
     return matchesFragments(plan.segments, plan.init?.url, evidence, ranges);
   }
-  const master = await readPlaylist(selected, options);
   if (!master.lines.some(line => line.startsWith('#EXT-X-STREAM-INF:'))) return matches(master);
   const declared = variants(master.lines, master.finalUrl);
   const children = declared.filter(v => evidence.has(v.url)).slice(0, 4);
-  const results = await Promise.allSettled(children.map(async child => matches(await readPlaylist(child.url, options))));
+  const results = await Promise.allSettled(children.map(async child => matches(await read(child.url, options))));
   if (results.some(r => r.status === 'fulfilled' && r.value)) return true;
   if (children.length === declared.length && results.length &&
       results.every(r => r.status === 'rejected' && r.reason?.name === 'IncompatibleMediaError')) throw incompatible();
   if (children.length === declared.length && results.length &&
       results.every(r => r.status==='rejected' && r.reason?.name==='NotAllowedError')) throw protectedMedia();
   return false;
+}
+
+export async function matchHlsEvidence(url, evidence, duration, signal, ranges) {
+  if (!(duration > 0) || !Number.isFinite(duration)) return false;
+  const selected = httpUrl(url);
+  const options = {signal, credentialOrigin: new URL(selected).origin};
+  return matchesPlaylist(await readPlaylist(selected, options), evidence, duration, ranges, options, readPlaylist);
+}
+
+// A player can load a master and several ABR/audio renditions for one video.
+// Accept only a master that explicitly accounts for every other candidate.
+export async function matchHlsGroup(urls, evidence, duration, signal, ranges) {
+  if (!Array.isArray(urls) || urls.length < 2 || urls.length > 8 ||
+      !Number.isFinite(duration) || duration <= 0) return null;
+  const cached = new Map();
+  function read(url, options) {
+    const key = options.credentialOrigin + '\n' + url;
+    if (!cached.has(key)) cached.set(key, readPlaylist(url, options));
+    return cached.get(key);
+  }
+  const optionsFor = url => ({signal, credentialOrigin: new URL(url).origin});
+  const candidates = urls.map(url => httpUrl(url));
+  const results = await Promise.allSettled(candidates.map(async url => {
+    const playlist = await read(url, optionsFor(url));
+    if (!playlist.lines.some(line => line.startsWith('#EXT-X-STREAM-INF:'))) return null;
+    const declared = new Set(variants(playlist.lines, playlist.finalUrl).flatMap(v => [v.url, v.audioUrl]));
+    if (!candidates.every(candidate => candidate === url || declared.has(candidate))) return null;
+    return {url, playlist};
+  }));
+  const roots = results.flatMap(result => result.status === 'fulfilled' && result.value ? [result.value] : []);
+  if (roots.length !== 1) return null;
+  const {url, playlist} = roots[0];
+  return await matchesPlaylist(playlist, evidence, duration, ranges, optionsFor(url), read) ? url : null;
 }
 
 async function downloadMedia({init, segments}, {signal, onProgress, credentialOrigin}, allowSilent) {

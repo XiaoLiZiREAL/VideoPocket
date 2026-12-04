@@ -1,3 +1,5 @@
+import {bindXPlayer} from './x-player.mjs';
+
 // Only completed media responses are kept, in this browser session and scoped to their tab.
 const pending = new Map();
 const memoryFallback = new Map();
@@ -256,7 +258,7 @@ export async function savePageBlob(tabId, item, filename = '网页视频.' + ite
   return result;
 }
 
-export async function getMedia(tabId, checkRecording = false) {
+export async function getMedia(tabId, checkRecording = false, clicked) {
   const frames = (await chrome.webNavigation.getAllFrames({tabId}).catch(() => [])) || [];
   await pending.get(tabId);
   const state = await readState(tabId);
@@ -278,12 +280,19 @@ export async function getMedia(tabId, checkRecording = false) {
     const {video, frame} = playing[0];
     result.recordTarget = {key: video.recordKey, documentId: frame.documentId, frameId: frame.frameId};
   }
-  for (const [i, current] of snapshots.entries()) {
-    if (!current?.videos?.length) continue;
+  for (const [i, snapshot] of snapshots.entries()) {
+    if (!snapshot?.videos?.length) continue;
     const frame = frames[i];
+    if (clicked && (frame.documentId !== clicked.documentId || frame.frameId !== clicked.frameId)) continue;
+    const bound = bindXPlayer(frame, snapshot, clicked);
+    const current = bound ? {...snapshot, videos:[bound.video],
+      playlists:(snapshot.playlists || []).filter(item => bound.accepts(typeof item === 'string' ? item : item.url)),
+      mediaRequests:(snapshot.mediaRequests || []).filter(item => bound.accepts(item.url))
+    } : snapshot;
     result.hasVideo = true;
     const entries = state.entries.filter(e => e.frameId === frame.frameId
-      && (!e.documentId || !frame.documentId || e.documentId === frame.documentId));
+      && (!e.documentId || !frame.documentId || e.documentId === frame.documentId)
+      && (!bound || (e.documentId === frame.documentId && bound.accepts(e.url))));
     const observed = new Map(entries.map(e => [e.url, e]));
     const unknown = [];
     for (const video of current.videos) {
@@ -320,7 +329,7 @@ export async function getMedia(tabId, checkRecording = false) {
     const segmentRequests = (current.mediaRequests || []).filter(e => cleanHttp(e.url) &&
       Number.isFinite(e.timeStamp) && e.timeStamp >= cutoff).slice(-48);
     const ranges = (state.ranges || []).filter(e => e.frameId === frame.frameId &&
-      e.documentId && e.documentId === frame.documentId && e.timeStamp >= cutoff)
+      e.documentId && e.documentId === frame.documentId && e.timeStamp >= cutoff && (!bound || bound.accepts(e.url)))
       .map(({url,timeStamp,range}) => ({url,timeStamp,range}));
     const manifestEvidence = [
       ...manifests.map(({url,timeStamp}) => ({url,timeStamp})),
@@ -330,12 +339,20 @@ export async function getMedia(tabId, checkRecording = false) {
       ...hlsOptions(manifests.filter(item => item.kind === 'hls')),
       ...manifests.filter(item => item.kind === 'dash' && playlistRole(item.url) !== 'track')
     ].sort((a, b) => b.timeStamp - a.timeStamp);
+    const checkHlsGroup = current.videos.length === 1 && sole && (segmentRequests.length || ranges.length) &&
+      choices.length > 1 && choices.length <= 8 && choices.every(item => item.kind === 'hls');
     for (const [index, {url, ext, kind}] of choices.entries()) {
       const ambiguous = choices.length > 1 || unknown.length > 1;
       const title = ambiguous
         ? '来源 ' + (index + 1) + ' · ' + sourceLabel(url)
         : (sole?.title || current.title || '网页视频');
       const scope = {inferred:true, frameId:frame.frameId, documentId:frame.documentId, manifestEvidence};
+      if (sole?.url) scope.playerSrc = sole.url;
+      if (bound) scope.boundPoster = bound.video.poster;
+      if (index === 0 && checkHlsGroup) {
+        scope.hlsGroup = choices.map(item => item.url);
+        scope.playerTitle = sole.title || current.title || '网页视频';
+      }
       if (sole && Number.isFinite(sole.duration) && sole.duration > 0) scope.mediaDuration = sole.duration;
       if (!ambiguous && current.videos.length === 1 && (segmentRequests.length || ranges.length)) scope.soleFrameCandidate = true;
       add({url, ext, kind, ...(ambiguous ? {ambiguous} : {}), ...scope}, title, null, sole ? videoRank(sole) : 0);

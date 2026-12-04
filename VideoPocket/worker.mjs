@@ -1,5 +1,6 @@
 import {getMedia, installDiscovery, savePageBlob, setCaptureHud} from "./discovery.mjs";
 import {getBiliMedia, readBiliPageRange} from "./bili.mjs";
+import {isXPlayerFrame} from "./x-player.mjs";
 
 installDiscovery();
 
@@ -170,8 +171,8 @@ async function browserDownload(tabId, url, title, ext, blob = false) {
   return id;
 }
 
-async function listedMedia(tabId, checkRecording = false) {
-  const [media, tab] = await Promise.all([getMedia(tabId, checkRecording), chrome.tabs.get(tabId)]);
+async function listedMedia(tabId, checkRecording = false, clicked) {
+  const [media, tab] = await Promise.all([getMedia(tabId, checkRecording, clicked), chrome.tabs.get(tabId)]);
   if (!media.protected && /^https:\/\/(?:www\.bilibili\.com\/video\/|player\.bilibili\.com\/)/i.test(tab.url || "")) {
     const pair = await getBiliMedia(tabId).catch(() => null);
     if (pair) media.items.unshift(pair);
@@ -179,8 +180,8 @@ async function listedMedia(tabId, checkRecording = false) {
   return media;
 }
 
-async function checkedMedia(tabId, checkRecording = false) {
-  const media = await listedMedia(tabId, checkRecording);
+async function checkedMedia(tabId, checkRecording = false, clicked) {
+  const media = await listedMedia(tabId, checkRecording, clicked);
   // Some renditions cannot be played as standalone files even though their site
   // player works. Check ambiguous CCTV variants together before offering them.
   const compatibilityChecks = media.items.filter(item => item.inferred && item.kind === "hls" &&
@@ -222,6 +223,23 @@ async function checkedMedia(tabId, checkRecording = false) {
       if (verdict.incompatible) { item.unavailable = true; media.incompatibleSource = true; }
       if (verdict.matched) { item.soleFrameManifest = true; item.ambiguous = false; }
     } catch { /* An uncertain network association remains available for explicit selection. */ }
+  }
+  for (const leader of media.items.filter(item => item.hlsGroup && item.mediaDuration)) {
+    const group = media.items.filter(item => item.inferred && item.kind === "hls" &&
+      item.frameId === leader.frameId && item.documentId === leader.documentId && leader.hlsGroup.includes(item.url));
+    if (group.length !== leader.hlsGroup.length || group.some(item => item.unavailable || item.protected)) continue;
+    try {
+      await ensureEngine();
+      const verdict = await engine("matchManifest", {
+        kind: "hls", hlsGroup: leader.hlsGroup, duration: leader.mediaDuration, evidence: leader.manifestEvidence
+      });
+      const root = group.find(item => item.url === verdict.root);
+      if (!root) continue;
+      root.soleFrameManifest = true;
+      root.ambiguous = false;
+      root.title = leader.playerTitle;
+      media.items = media.items.filter(item => item === root || !group.includes(item));
+    } catch { /* Keep unrelated or unverified sources available for explicit selection. */ }
   }
   media.items = media.items.filter(item => !item.protected && !item.unavailable);
   return media;
@@ -355,12 +373,32 @@ async function handlePage(msg, sender) {
     if (state.assembly?.tabId === tabId) await engine("cancelAssembly", {tabId});
     return {ok: true};
   }
-  const media = await checkedMedia(tabId);
+  const clicked = msg.type === "PAGE_SAVE_CURRENT" ? {playerSrc: msg.playerSrc,
+    documentId: sender.documentId, frameId: sender.frameId} : undefined;
+  const checkedAt = Date.now();
+  let media = await checkedMedia(tabId, false, clicked);
   if (msg.type === "PAGE_SAVE_CURRENT") {
-    const selected = media.items.find(item => (item.soleFrameManifest
+    const pick = () => media.items.find(item => (item.soleFrameManifest
       || (item.kind === "bili" && item.playerSrc && item.playerSrc === msg.playerSrc)) && !item.ambiguous
       && item.frameId === sender.frameId && (!item.documentId || item.documentId === sender.documentId));
-    if (selected) return save(tabId, selected.url, media);
+    let selected = pick();
+    if (!selected && !media.protected && clicked.playerSrc?.startsWith('blob:') &&
+        isXPlayerFrame(sender.url) && Date.now() - checkedAt < 1800) {
+      // On a fresh X post the first click can precede the second media fragment.
+      // Keep the same gesture and player binding while its normal playback starts.
+      await new Promise(resolve => setTimeout(resolve, 1800));
+      media = await checkedMedia(tabId, false, clicked);
+      selected = pick();
+    }
+    if (selected) {
+      if (selected.playerSrc != null && selected.playerSrc !== msg.playerSrc) {
+        return {ok: true, message: "播放器已切换，请在想保存的视频上再点一次。"};
+      }
+      const current = await chrome.tabs.sendMessage(tabId, {type: "VP_CONFIRM_PLAYER", playerSrc: msg.playerSrc,
+        poster: selected.boundPoster}, {documentId: sender.documentId}).catch(() => null);
+      if (!current?.ok) return {ok: true, message: "播放器已切换，请在想保存的视频上再点一次。"};
+      return save(tabId, selected.url, media);
+    }
   }
   if (media.protected && !media.items.length) return {ok: true, message: "播放器已启用内容保护，请使用网站的离线入口。"};
   if (!media.items.length || media.items[0].ambiguous) {

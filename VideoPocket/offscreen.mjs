@@ -1,4 +1,4 @@
-import {saveHls, matchHlsEvidence, checkHlsCompatibility} from './hls.mjs';
+import {saveHls, matchHlsEvidence, matchHlsGroup, checkHlsCompatibility} from './hls.mjs';
 import {saveDash, saveDeclaredPair, canReadDeclaredPair, matchDashEvidence} from './dash.mjs';
 import {TabRecording} from './tab-recording.mjs';
 
@@ -152,7 +152,7 @@ function startAssembly({tabId, title, url, kind, pair, pageToken}) {
   void assemble(job, kind === 'bili' ? pair : url);
 }
 
-async function matchManifest({kind, url, evidence, duration, compatibilityOnly}) {
+async function matchManifest({kind, url, evidence, duration, compatibilityOnly, hlsGroup}) {
   const match = kind === 'dash' ? matchDashEvidence : matchHlsEvidence;
   try {
     if (compatibilityOnly) {
@@ -166,6 +166,9 @@ async function matchManifest({kind, url, evidence, duration, compatibilityOnly})
       if (!item.range) continue;
       if (!ranges.has(item.url)) ranges.set(item.url, []);
       ranges.get(item.url).push(item.range);
+    }
+    if (kind === 'hls' && hlsGroup) {
+      return {root: await matchHlsGroup(hlsGroup, urls, duration, AbortSignal.timeout(6500), ranges)};
     }
     return {matched: await match(url, urls, duration, AbortSignal.timeout(4500), ranges)};
   } catch (error) {

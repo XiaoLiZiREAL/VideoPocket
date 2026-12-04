@@ -203,6 +203,19 @@
     return points.filter(([x,y]) => document.elementFromPoint(rect.x + x*rect.width, rect.y + y*rect.height) === video).length >= 3;
   }
 
+  function playerTitle(video) {
+    if (location.protocol === 'https:' && /^(?:(?:www|mobile|platform)\.)?(?:x|twitter)\.com$/.test(location.hostname)) {
+      const post = video.closest('article');
+      const caption = post?.querySelector('[data-testid="tweetText"]')?.textContent?.trim();
+      if (caption) {
+        const clips = [...post.querySelectorAll('video')];
+        const part = clips.length > 1 ? ' - 视频 ' + (clips.indexOf(video) + 1) : '';
+        return caption.replace(/\s+/g,' ').slice(0,64) + part;
+      }
+    }
+    return (video.title || video.getAttribute('aria-label') || '').trim().slice(0,160);
+  }
+
   async function snapshot(since, checkRecording) {
     const videos = [];
     videosIn(document, videos);
@@ -228,9 +241,10 @@
       if (canWatchEnd && !recordKeys.has(video)) recordKeys.set(video, nextRecordKey++);
       return {
         visiblePlayback, recordKey: canWatchEnd ? recordKeys.get(video) : null,
+        poster: /^https:\/\/pbs\.twimg\.com\/(?:amplify_video|ext_tw_video)_thumb\//.test(video.poster) ? video.poster.split(/[?#]/,1)[0] : '',
         ...source, blobExt: ext && mediaSource(video).url === source.url ? ext : '', mseLike,
         sourceStarted: loadTimes.get(video) || 0,
-        title: (video.title || video.getAttribute('aria-label') || '').trim().slice(0, 160),
+        title: playerTitle(video),
         height: video.videoHeight || 0, duration: Number.isFinite(video.duration) ? video.duration : 0,
         area: width * height, playing: !video.paused && !video.ended,
         muted: video.muted || !video.volume, protected: protectedVideo(video)
@@ -308,6 +322,14 @@
 
   chrome.runtime.onMessage.addListener((message, sender, respond) => {
     if (sender.id !== chrome.runtime.id) return;
+    if (message?.type === 'VP_CONFIRM_PLAYER') {
+      const videos = [];
+      videosIn(document, videos);
+      const same = videos.filter(v => mediaSource(v).url === message.playerSrc &&
+        (!message.poster || v.poster.split(/[?#]/,1)[0] === message.poster));
+      respond({ok: same.length === 1 && same[0].readyState >= 2 && !!same[0].videoWidth && !protectedVideo(same[0])});
+      return;
+    }
     if (message?.type === 'VP_WATCH_END') {
       watchForEnd(message).then(respond, () => respond({ok:false}));
       return true;
@@ -359,6 +381,7 @@
         const current = mediaSource(video).url;
         if (await blobFormat(video, current)) url = current;
       }
+      if (!url) showMessage('正在查找这条视频…');
       const response = await chrome.runtime.sendMessage(url ? {type: 'PAGE_SAVE', url} :
         {type: 'PAGE_SAVE_CURRENT', playerSrc: mediaSource(video).url});
       if (video === activeVideo) {
