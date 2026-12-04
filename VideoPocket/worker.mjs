@@ -2,10 +2,12 @@ import {findMangoPlayback,getMedia, installDiscovery, savePageBlob, setCaptureHu
 import {matchMangoFragment} from "./hls.mjs";
 import {getBiliMedia, readBiliPageRange} from "./bili.mjs";
 import {isXPlayerFrame} from "./x-player.mjs";
-import {readXWidgetItems, saveWidgetPopupChoice, widgetPopupChoices} from "./x-widget-source.mjs";
+import {publicWidgetUrl, readXWidgetItems, saveWidgetPopupChoice, widgetPopupChoices} from "./x-widget-source.mjs";
 import {resolveTikTokFile} from "./tiktok.mjs";
 import {bindBlueskyVideo, resolveBlueskyFile} from "./bsky.mjs";
 import {saveWeiboFile} from "./weibo.mjs";
+import {getTedMedia} from "./ted.mjs";
+import {resolveCctvPublicSource} from "./cctv.mjs";
 import {isKnownHlsProbeUrl} from "./ts-compatibility.mjs";
 
 installDiscovery();
@@ -205,6 +207,14 @@ async function listedMedia(tabId, checkRecording = false, clicked) {
     const pair = await getBiliMedia(tabId).catch(() => null);
     if (pair) media.items.unshift(pair);
   }
+  if (!clicked && !media.protected && /^https:\/\/www\.ted\.com\/talks\//.test(tab.url || '')) {
+    const talk = await getTedMedia(tabId, tab.url).catch(() => null);
+    if (talk) {
+      media.preferTabRecording = false;
+      media.hasVideo = true;
+      media.items.unshift({...talk, fileUrl:talk.url, url:'vp-ted:' + talk.documentId + ':' + talk.tedTalk});
+    }
+  }
   return media;
 }
 
@@ -302,8 +312,31 @@ async function checkedMedia(tabId, checkRecording = false, clicked) {
       media.items = media.items.filter(item => item === root || !group.includes(item));
     } catch { /* Keep unrelated or unverified sources available for explicit selection. */ }
   }
+  const playback = media.cctvPlayback;
+  const privateUnavailable = playback && media.items.some(item => item.cctvPlayer && item.unavailable && item.documentId === playback.documentId);
   media.items = media.items.filter(item => !item.protected && !item.unavailable);
+  if (privateUnavailable && !media.items.length && !media.protected && await sameCctvArticle(tabId,playback)) {
+    const file = await resolveCctvPublicSource(playback.frameUrl,playback.infoUrl,playback.playlist,playback.duration);
+    if (file?.pid === playback.pid) {
+      const detail = '标准播放版 · ' + file.height + 'p';
+      media.items.push({kind:'hls',ext:'mp4',url:'vp-cctv:' + playback.documentId + '/' + file.pid,fileUrl:file.url,cctvPlaylist:file.lines,
+        title:file.title + ' · ' + detail,detail,soleFrameManifest:true,cctvPlayback:playback,
+        playerSrc:playback.playerSrc,documentId:playback.documentId,frameId:0});
+      media.incompatibleSource=false;
+    }
+  }
   return media;
+}
+
+async function sameCctvArticle(tabId, playback) {
+  try {
+    const [frame] = await chrome.scripting.executeScript({
+      target:{tabId,documentIds:[playback.documentId]},world:'MAIN',
+      func:(url,pid) => location.href === url && window.guid === pid,
+      args:[playback.frameUrl,playback.pid]
+    });
+    return frame?.documentId === playback.documentId && frame.result === true;
+  } catch { return false; }
 }
 
 function popupMedia(media) {
@@ -321,10 +354,22 @@ async function save(tabId, url, currentMedia, sender, attemptId) {
   if (starting.has(lock)) return {ok: true, message: "下载正在启动"};
   starting.add(lock);
   try {
-    const media = currentMedia || await listedMedia(tabId);
+    const media = currentMedia || (url.startsWith('vp-cctv:') ? await checkedMedia(tabId) : await listedMedia(tabId));
     const item = media.items.find(value => value.url === url);
     if (!item && media.protected) throw new Error("播放器已启用内容保护，请使用网站提供的离线入口。");
     if (!item) throw new Error("视频地址已变化。请播放视频后重试。");
+    if (item.cctvPlayback) {
+      const player = await chrome.tabs.sendMessage(tabId,{type:'VP_CONFIRM_PLAYER',playerSrc:item.playerSrc,
+        attemptId:owner?.attemptId},{documentId:item.documentId}).catch(() => null);
+      if (!player?.ok || !await sameCctvArticle(tabId,item.cctvPlayback)) throw new Error('节目已切换，请重新选择要下载的视频。');
+    }
+    if (item.kind === 'ted') {
+      const current = await getTedMedia(tabId, (await chrome.tabs.get(tabId)).url);
+      if (media.protected || current?.documentId !== item.documentId || current?.tedTalk !== item.tedTalk ||
+          current?.url !== item.fileUrl) throw new Error('当前演讲已切换，请重新打开视频口袋。');
+      const id = await browserDownload(tabId, current.url, current.title, 'mp4');
+      return {ok:true, id, message:'已开始下载该演讲的原声 MP4。'};
+    }
     if (item.weiboPost) {
       if (media.protected || (sender && sender.documentId !== item.documentId)) throw new Error('请在当前微博视频上重新点击下载。');
       const result = await saveWeiboFile(tabId, item, filename(item.title, 'mp4'), owner?.attemptId);
@@ -359,7 +404,7 @@ async function save(tabId, url, currentMedia, sender, attemptId) {
     }
     if (item.kind === "bili" || item.kind === "hls" || item.kind === "dash") {
       await ensureEngine();
-      const source = item.kind === "bili" ? {pair: item.pair} : {url};
+      const source = item.kind === "bili" ? {pair: item.pair} : item.cctvPlayback ? {url:item.fileUrl,cctvPlaylist:item.cctvPlaylist} : {url};
       const pageToken = item.pageTransport ? await allowPageRead(tabId, item) : undefined;
       let started;
       try {
@@ -453,6 +498,18 @@ async function handlePopup(msg) {
   const tabId = msg.tabId;
   if (!Number.isInteger(tabId)) throw new Error("请先打开要保存的视频页面。");
   switch (msg.type) {
+    case "X_LINK_SAVE": {
+      const key = 'public-x|' + tabId + '|' + msg.postId + '|' + msg.index;
+      if (starting.has(key)) throw new Error('这段视频正在下载。');
+      starting.add(key);
+      try {
+        const items = await readXWidgetItems(publicWidgetUrl(msg.postId), msg.source, true);
+        const item = items.find(i => i.index === msg.index && i.mediaId === msg.mediaId && i.poster === msg.poster);
+        if (!item) throw new Error('可下载的视频已变化，请重新提交链接。');
+        const id = await browserDownload(tabId, item.url, 'X ' + item.postId + ' 第 ' + (item.index + 1) + ' 段', 'mp4');
+        return {ok:true, id};
+      } finally { starting.delete(key); }
+    }
     case "MEDIA": {
       const [media, cards] = await Promise.all([checkedMedia(tabId, true), widgetPopupChoices(tabId)]);
       if (cards.length) {

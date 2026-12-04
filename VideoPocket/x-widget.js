@@ -25,6 +25,20 @@
     } catch { return false; }
   }
 
+  const extensionOrigin = chrome.runtime.getURL('').slice(0,-1);
+  if (window.parent !== window && location.ancestorOrigins[0] === extensionOrigin) {
+    // Our link form embeds the ordinary public player. Only the extension
+    // parent receives the metadata request that this player actually made.
+    const linkResources = new PerformanceObserver(list => {
+      const entry = list.getEntries().find(metadataResource);
+      if (!entry) return;
+      linkResources.disconnect();
+      window.parent.postMessage({type:'VP_PUBLIC_X_SOURCE', postId, source:entry.name}, extensionOrigin);
+    });
+    linkResources.observe({type:'resource', buffered:true});
+    return;
+  }
+
   async function load(address) {
     if (loading || source || failures >= 2) return;
     loading = true;

@@ -48,7 +48,7 @@ function descriptors(table, pos, size) {
   return end;
 }
 
-function programs(ts) {
+function programs(ts, single) {
   let program, pmt, av;
   for (let i=0;i<ts.length;i+=188) {
     const pid=pidAt(ts,i+1), start=payloadOffset(ts,i);
@@ -72,8 +72,8 @@ function programs(ts) {
           pair[kind]=id;
           pos=descriptors(t,pos+5,((t[pos+3]&15)<<8)|t[pos+4]);
         }
-        check(pair.audio && pair.video && pair.audio!==pair.video &&
-          (!av || (av.audio===pair.audio && av.video===pair.video)));
+        check(single ? pair[single] && Object.keys(pair).length === 1 : pair.audio && pair.video && pair.audio!==pair.video);
+        check(!av || (av.audio===pair.audio && av.video===pair.video));
         av=pair;
       }
     } else if (pid<32) {
@@ -84,6 +84,11 @@ function programs(ts) {
   }
   check(av);
   return av;
+}
+
+export function isAvcAacTransportPrefix(bytes) {
+  const packets = bytes.subarray(0, bytes.byteLength - bytes.byteLength % 188);
+  try { return !!programs(packets); } catch { return false; }
 }
 
 function pesClock(ts, p, prefix) {
@@ -189,7 +194,7 @@ function trackScales(init, ids) {
     check(scale && !scales.has(id) && (id===ids.audio ? type==='soun' : id===ids.video && type==='vide' && scale===90000));
     scales.set(id,scale);
   }
-  check(scales.size===2);
+  check(scales.size===Object.keys(ids).length);
   return scales;
 }
 
@@ -203,15 +208,30 @@ function sameBytes(expected, actual) {
   for (let i=0;i<actual.length;i++) check(expected[i]===actual[i]);
 }
 
-function compareRun(trun, media, offset, source, video, scale, base) {
+function compareRun(trun, media, offset, source, video, scale, base, splitVideo=false) {
   const full=u32(trun,0), flags=full&0xffffff, count=u32(trun,4);
   check((full>>>24)<=1 && !(flags & ~0xf05) && (flags&0x301)===0x301 && count && u32(trun,8)===offset);
   check(Number.isSafeInteger(base) && base<=0x1ffffffff); // Ambiguous 33-bit TS wrap stays in TS.
   const expected=video ? videoNals(source.bytes) : audioFrames(source.bytes,scale);
   let p=12+(flags&4 ? 4 : 0), pos=0, dts=base, anchorIndex=0;
   function compareAnchor(byteOffset,pts) {
-    const next=source.anchors[anchorIndex];
-    if (!next || next.offset!==byteOffset) {
+    let next=source.anchors[anchorIndex];
+    // A split video track can repeat the next picture's clock in multiple PES
+    // headers before its access-unit delimiter. All of those anchors must
+    // describe the very same PTS and DTS before comparing them to the MP4.
+    if (splitVideo) {
+      let following=source.anchors[anchorIndex+1];
+      while (following && following.offset<=byteOffset && next.dts===following.dts && next.pts===following.pts) {
+        next=following;
+        anchorIndex++;
+        following=source.anchors[anchorIndex+1];
+      }
+    }
+    const withinPES = splitVideo && next && next.offset<=byteOffset &&
+      (!source.anchors[anchorIndex+1] || source.anchors[anchorIndex+1].offset>byteOffset);
+    // A PES timestamp identifies the first access unit commencing within it.
+    // Some HLS encoders begin that PES with the tail of the previous picture.
+    if (!next || (next.offset!==byteOffset && !withinPES)) {
       check(!video && anchorIndex>0 && (!next || next.offset>byteOffset));
       return; // AAC frames between PES anchors have exactly 1024 sample periods.
     }
@@ -264,12 +284,35 @@ function compareRun(trun, media, offset, source, video, scale, base) {
   check(p===trun.length && pos===media.length && expected.next().done && anchorIndex===source.anchors.length);
 }
 
-export function verifyTransmuxedSegment(input, output, init) {
+// RFC 8216 packed AAC carries its first sample's 33-bit MPEG timestamp in
+// an ID3 PRIV frame. A naked ADTS file or an unrelated ID3 tag cannot align it.
+function packedAudio(input) {
+  const tagSize = p => {
+    check(p+4<=input.length && !(0x80 & (input[p]|input[p+1]|input[p+2]|input[p+3])));
+    return ((input[p]*128 + input[p+1])*128 + input[p+2])*128 + input[p+3];
+  };
+  const text=(p,n)=>String.fromCharCode(...input.subarray(p,p+n));
+  check(text(0,3)==='ID3' && [3,4].includes(input[3]) && !input[4] && !input[5]);
+  const end=10+tagSize(6);
+  check(end < input.length && text(10,4)==='PRIV' && input[18]===0 && input[19]===0);
+  const length=input[3]===4?tagSize(14):u32(input,14);
+  const owner='com.apple.streaming.transportStreamTimestamp';
+  check(length===owner.length+9 && 20+length===end && text(20,owner.length)===owner && input[end-9]===0);
+  const high=u32(input,end-8);
+  check(high<=1);
+  const dts=high*0x100000000+u32(input,end-4);
+  return {bytes:input.subarray(end),anchors:[{offset:0,dts,pts:dts}]};
+}
+
+export function verifyTransmuxedSegment(input, output, init, single) {
   try {
-    check(input instanceof Uint8Array && output instanceof Uint8Array && input.length && input.length%188===0);
-    const ids=programs(input), storage=new Uint8Array(input.length);
-    const video=copyElementary(input,ids.video,true,storage,0);
-    const audio=copyElementary(input,ids.audio,false,storage,video.bytes.length);
+    check(input instanceof Uint8Array && output instanceof Uint8Array && input.length &&
+      (!single || single==='video' || single==='audio'));
+    const packed=single==='audio' && input[0]===0x49;
+    check(packed || input.length%188===0);
+    const ids=packed?{audio:0}:programs(input,single), storage=packed?null:new Uint8Array(input.length);
+    const video=ids.video!==undefined ? copyElementary(input,ids.video,true,storage,0) : null;
+    const audio=packed ? packedAudio(input) : ids.audio!==undefined ? copyElementary(input,ids.audio,false,storage,video?.bytes.length||0) : null;
     const scales=trackScales(init,ids);
     const packets=boxes(output), seen=new Set();
     for (const moof of packets) {
@@ -281,8 +324,37 @@ export function verifyTransmuxedSegment(input, output, init) {
         !seen.has(id) && (id===ids.audio || id===ids.video));
       seen.add(id);
       const isVideo=id===ids.video;
-      compareRun(uniqueBox(traf,'trun'),mdat.data,moof.size+8,isVideo?video:audio,isVideo,scales.get(id),baseTime(uniqueBox(traf,'tfdt')));
+      compareRun(uniqueBox(traf,'trun'),mdat.data,moof.size+8,isVideo?video:audio,isVideo,scales.get(id),baseTime(uniqueBox(traf,'tfdt')),single==='video');
     }
-    return seen.size===2;
+    return seen.size===Object.keys(ids).length;
   } catch { return false; }
+}
+
+// mux.js represents packed AAC with the internal track ID zero. Replace that
+// placeholder in all three MP4 references after the fragment was verified.
+export function normalizePackedAudioId(init, fragment) {
+  const movie=uniqueBox(init,'moov');
+  const header=uniqueBox(uniqueBox(movie,'trak'),'tkhd');
+  const defaults=uniqueBox(uniqueBox(movie,'mvex'),'trex');
+  const track=uniqueBox(uniqueBox(uniqueBox(fragment,'moof'),'traf'),'tfhd');
+  const idAt=header[0]?20:12;
+  for (const [field,pos] of [[header,idAt],[defaults,4],[track,4]]) {
+    check(u32(field,pos)===0);
+    new DataView(field.buffer,field.byteOffset,field.byteLength).setUint32(pos,2);
+  }
+}
+
+export function alignAdjacentAac(fragment, previousEnd) {
+  const traf=uniqueBox(uniqueBox(fragment,'moof'),'traf');
+  const tfdt=uniqueBox(traf,'tfdt');
+  let start=baseTime(tfdt);
+  // TSAAC is timed at 90 kHz; its MP4 track is timed at the sample rate.
+  // One sample tick can round downward when a new PES starts a segment.
+  if (start+1===previousEnd) {
+    start=previousEnd;
+    const view=new DataView(tfdt.buffer,tfdt.byteOffset,tfdt.byteLength);
+    if (tfdt[0]) view.setBigUint64(4,BigInt(start));
+    else { check(start<=0xffffffff); view.setUint32(4,start); }
+  }
+  return start+u32(uniqueBox(traf,'trun'),4)*1024;
 }

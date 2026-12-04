@@ -21,9 +21,19 @@
     <details id="sources" hidden>
       <summary>本页其他视频</summary><div id="choices"></div>
     </details>
+    <details id="x-links">
+      <summary>用 X 帖子链接下载</summary>
+      <form id="x-link-form">
+        <input id="x-link-input" type="text" inputmode="url" aria-label="X 公开帖子链接" placeholder="粘贴 X 公开帖子链接" autocomplete="off" spellcheck="false" required>
+        <button type="submit">下载</button>
+      </form>
+      <div id="x-link-items"></div>
+      <output id="x-link-result" role="status" aria-live="polite"></output>
+    </details>
     <div id="notice" role="status" aria-live="polite" hidden><span></span><button id="showfile" hidden>定位文件</button></div>
   </main>
   <footer><span class="folder" aria-hidden="true"></span>保存位置跟随浏览器下载设置</footer>
   <script type="module" src="popup.mjs"></script>
+  <script type="module" src="x-link.mjs"></script>
 </body>
 </html>

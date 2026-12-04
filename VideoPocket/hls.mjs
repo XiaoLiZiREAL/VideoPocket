@@ -3,6 +3,7 @@ import {muxFmp4} from './mp4-mux.mjs';
 import {isKnownHlsProbeUrl, rejectsStandaloneAvc} from './ts-compatibility.mjs';
 import {captureLiveHls, LiveStorageError} from './live-hls.mjs';
 import {captureSplitLive} from './split-live.mjs';
+import {splitVodTrack} from './split-ts-vod.mjs';
 
 const MiB = 1024 * 1024;
 const MAX_PLAYLIST = 4 * MiB;
@@ -258,10 +259,12 @@ async function downloadPair(videoUrl, audioUrl, options) {
   const lists = [];
   for (const url of urls) {
     const list = await readPlaylist(url,options);
-    if (!list.lines.some(line => line.startsWith('#EXT-X-MAP:'))) throw unsupported('这种独立音轨采用了其他分段格式');
     lists.push(list);
   }
   if (edges.some(Boolean) || lists.some(list => !list.lines.includes('#EXT-X-ENDLIST'))) {
+    if (lists.some(list => !list.lines.some(line => line.startsWith('#EXT-X-MAP:')))) {
+      throw unsupported('这种独立音轨的直播采用了其他分段格式');
+    }
     if (!options.finishSignal) throw unsupported('直播需要从直播保存入口开始');
     const windows = lists.map((list,i) => initialLiveWindow(list,edges[i]));
     return captureSplitLive(windows,{
@@ -280,10 +283,11 @@ async function downloadPair(videoUrl, audioUrl, options) {
   const plans = [];
   for (const {lines, finalUrl} of lists) {
     const plan = mediaPlan(lines, finalUrl);
-    if (!plan.init) throw unsupported('这种独立音轨采用了其他分段格式');
     plans.push(plan);
   }
   const [video, audio] = plans;
+  if (!!video.init !== !!audio.init) throw unsupported('这种独立音轨采用了不同的分段格式');
+  const splitTs = !video.init;
   if (Math.abs(video.duration - audio.duration) > 2) throw unsupported('画面和独立音轨的时长不一致');
   const total = video.segments.length + audio.segments.length;
   const control = new AbortController();
@@ -293,7 +297,9 @@ async function downloadPair(videoUrl, audioUrl, options) {
   const read = async resource => {
     // Reserve a maximum size for each outstanding response. Near the output
     // limit wait for earlier reads to release their unused reservations.
-    const maximum = resource.range ? resource.range.end - resource.range.start + 1 : MAX_SEGMENT;
+    const cap = splitTs ? 32*MiB : MAX_SEGMENT;
+    const maximum = resource.range ? resource.range.end - resource.range.start + 1 : cap;
+    if (maximum > cap) throw unsupported('独立音画分段过大');
     while (active.size && (active.size >= 3 || MAX_OUTPUT - size - reserved < maximum)) {
       await Promise.race(active);
     }
@@ -335,13 +341,19 @@ async function downloadPair(videoUrl, audioUrl, options) {
   }
   try {
     options.onProgress?.({done, total});
-    const tracks = await Promise.all(plans.map(async (plan,index) => ({
-      kind:index === 0 ? 'video' : 'audio', init:await read(plan.init), fragments:fragments(plan)
-    })));
+    const tracks = await Promise.all(plans.map(async (plan,index) => {
+      const kind=index===0?'video':'audio';
+      return splitTs ? splitVodTrack(kind,fragments(plan)) : {kind,init:await read(plan.init),fragments:fragments(plan)};
+    }));
+    if (splitTs && Math.abs(tracks[0].span.start-tracks[1].span.start)>2) throw unsupported('两条独立音画轨的起点不一致');
     const blob = await muxFmp4(tracks,{
       normalizeCommonOrigin:true, onError:error=>control.abort(error)
     });
     signal.throwIfAborted();
+    if (splitTs && (Math.abs(tracks[0].span.end-tracks[1].span.end)>2 ||
+        tracks.some((t,i)=>Math.abs(t.span.end-t.span.start-plans[i].duration)>2))) {
+      throw unsupported('独立音画分段与节目时长不一致');
+    }
     return {blob, ext:'mp4'};
   } finally {
     control.abort();
@@ -568,6 +580,10 @@ function verifyTs(bytes, state) {
 // The caller owns its object URL and must revoke it once the download finishes.
 export async function saveHls(url, options = {}) {
   const selected = httpUrl(url);
+  if (options.cctvPlaylist) {
+    const plan = mediaPlan(options.cctvPlaylist,selected);
+    return downloadMedia(plan,{...options,exactPublicUrl:true},false);
+  }
   return downloadPlaylist(selected, {...options, credentialOrigin: new URL(selected).origin});
 }
 
@@ -734,14 +750,14 @@ export async function matchHlsGroup(urls, evidence, duration, signal, ranges, li
   return await matchesPlaylist(playlist, evidence, duration, ranges, optionsFor(url), read) ? url : null;
 }
 
-async function downloadMedia({init, segments}, {signal, onProgress, credentialOrigin, cctvPlayer, transmuxTs}, allowSilent) {
+async function downloadMedia({init, segments}, {signal, onProgress, credentialOrigin, cctvPlayer, transmuxTs, exactPublicUrl}, allowSilent) {
   const ext = init ? 'mp4' : 'ts';
   const blobs = [];
   const state = {seen: new Set(), tracks: new Map(), privatePids: new Set(), allowSilent};
   let totalBytes = 0;
   const append = async (resource, kind) => {
     const { bytes } = await readBytes(resource.url, {
-      signal, credentialOrigin, range: resource.range, limit: Math.min(MAX_SEGMENT, MAX_OUTPUT - totalBytes)
+      signal, credentialOrigin, exactPublicUrl, range: resource.range, limit: Math.min(MAX_SEGMENT, MAX_OUTPUT - totalBytes)
     });
     if (kind === 'ts') {
       verifyTs(bytes, state);

@@ -1,0 +1,110 @@
+import {parseXPostLink, publicWidgetUrl, readXWidgetItems} from './x-widget-source.mjs';
+
+const form = document.getElementById('x-link-form');
+const input = document.getElementById('x-link-input');
+const submit = form.querySelector('button');
+const choices = document.getElementById('x-link-items');
+const status = document.getElementById('x-link-result');
+let active, generation = 0;
+
+function reset() {
+  ++generation;
+  active?.abort();
+  active = null;
+  choices.replaceChildren();
+  status.textContent = '';
+  submit.disabled = false;
+}
+
+function waitForPublicPlayer(postId, signal) {
+  const url = publicWidgetUrl(postId);
+  const iframe = document.createElement('iframe');
+  iframe.hidden = true;
+  iframe.credentialless = true;
+  iframe.referrerPolicy = 'no-referrer';
+  iframe.setAttribute('sandbox','allow-scripts allow-same-origin');
+  return new Promise((resolve,reject) => {
+    function cleanup() {
+      clearTimeout(timer);
+      window.removeEventListener('message', received);
+      signal.removeEventListener('abort', aborted);
+      iframe.remove();
+    }
+    function aborted() { cleanup(); reject(new DOMException('已取消', 'AbortError')); }
+    function received(event) {
+      if (event.source !== iframe.contentWindow || event.origin !== 'https://platform.twitter.com' ||
+          event.data?.type !== 'VP_PUBLIC_X_SOURCE' || event.data.postId !== postId || typeof event.data.source !== 'string') return;
+      const source = event.data.source;
+      cleanup();
+      resolve(source);
+    }
+    const timer = setTimeout(() => {
+      cleanup();
+      reject(Error('X 暂未返回这个公开帖子，请检查链接或稍后重试。'));
+    }, 20000);
+    signal.addEventListener('abort', aborted, {once:true});
+    window.addEventListener('message', received);
+    iframe.src = url;
+    document.body.append(iframe);
+  });
+}
+
+async function download(item, source, version) {
+  submit.disabled = true;
+  input.disabled = true;
+  for (const button of choices.children) button.disabled = true;
+  status.textContent = '正在获取 MP4…';
+  try {
+    const [tab] = await chrome.tabs.query({active:true, lastFocusedWindow:true});
+    const result = await chrome.runtime.sendMessage({type:'X_LINK_SAVE', tabId:tab?.id,
+      postId:item.postId, index:item.index, mediaId:item.mediaId, poster:item.poster, source});
+    if (!result?.ok || !Number.isInteger(result.id)) throw Error(result?.error || '下载未开始，请重试。');
+    if (generation === version) status.textContent = '第 ' + (item.index + 1) + ' 段已开始下载，可按 Ctrl+J 查看。';
+  } catch (error) {
+    if (generation === version) status.textContent = error.message;
+  } finally {
+    input.disabled = false;
+    if (generation === version) {
+      submit.disabled = false;
+      for (const button of choices.children) button.disabled = false;
+    }
+  }
+}
+
+form.addEventListener('submit', async event => {
+  event.preventDefault();
+  if (submit.disabled) return;
+  reset();
+  const post = parseXPostLink(input.value);
+  if (!post) { status.textContent = '请粘贴包含 /status/ 的 X 帖子链接。'; input.focus(); return; }
+  const version = generation;
+  active = new AbortController();
+  submit.disabled = true;
+  status.textContent = '正在读取公开帖子，请保持面板打开…';
+  try {
+    const source = await waitForPublicPlayer(post.postId, active.signal);
+    const items = await readXWidgetItems(publicWidgetUrl(post.postId), source);
+    if (generation !== version) return;
+    if (!items.length) throw Error('这条公开帖子没有可直接保存的 MP4。');
+    const selected = post.ordinal === null ? items.find(i => i.onlyVideo)
+      : items.find(i => i.videoOrder && i.index + 1 === post.ordinal);
+    if (selected) { await download(selected, source, version); return; }
+    if (post.ordinal !== null && items.every(i => i.videoOrder)) throw Error('这条帖子没有提供这个序号的视频。');
+    for (const item of items) {
+      const button = document.createElement('button');
+      button.type = 'button'; button.className = 'choice';
+      const label = document.createElement('span'), detail = document.createElement('small');
+      label.textContent = item.label; detail.textContent = item.detail;
+      button.append(label, detail);
+      button.addEventListener('click', () => { if (version === generation && !submit.disabled) void download(item,source,version); });
+      choices.append(button);
+    }
+    status.textContent = '点想保存的那一段即可下载。';
+  } catch (error) {
+    if (generation === version) status.textContent = error.message;
+  } finally {
+    if (generation === version) { active = null; submit.disabled = false; }
+  }
+});
+input.addEventListener('input', reset);
+window.addEventListener('pagehide', reset);

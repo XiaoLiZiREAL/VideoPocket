@@ -310,6 +310,8 @@
     }));
     const playlists = new Map();
     const evidence = new Map();
+    const cctvInfo = new Set();
+    const cctvArticle = location.origin === 'https://tv.cctv.com' && /^\/\d{4}\/\d{2}\/\d{2}\/VIDE[\w]+\.shtml$/.test(location.pathname);
     const players = details.filter(v => v.mseLike);
     if (players.length) {
       const lowerBound = Math.max(since, Math.min(...players.map(v => v.sourceStarted)));
@@ -318,6 +320,10 @@
         if (entry.responseStatus >= 400 || stamp < since || entry.responseEnd <= 0) continue;
         const url = httpAddress(entry.name);
         if (!url) continue;
+        if (cctvArticle && url.startsWith('https://vdn.apps.cntv.cn/api/getHttpVideoInfo.do?')) {
+          cctvInfo.add(url);
+          continue;
+        }
         const path = new URL(url).pathname;
         const type = entry.contentType || '';
         if (/\.(?:m3u8|mpd)$/i.test(path) || /dash\+xml|mpegurl/i.test(type)) {
@@ -336,6 +342,7 @@
       title: document.title.trim().slice(0, 160),
       playlists: [...playlists.values()].slice(-32),
       mediaRequests: [...evidence.values()].slice(-48),
+      ...(cctvInfo.size ? {cctvInfo:[...cctvInfo].slice(-4)} : {}),
       videos: details
     };
   }

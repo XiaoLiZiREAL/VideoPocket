@@ -1,5 +1,6 @@
 import {bindXPlayer} from './x-player.mjs';
 import {bindBlueskyVideo} from './bsky.mjs';
+import {bindCctvPlayback} from './cctv.mjs';
 import {bindWeiboPost} from './weibo.mjs';
 import {bindTikTokPost} from './tiktok.mjs';
 
@@ -403,6 +404,21 @@ export async function getMedia(tabId, checkRecording = false, clicked) {
     const cutoff = Math.max(sole?.sourceStarted || 0,state.cutoffs[0] || 0,state.cutoffs[frame.frameId] || 0);
     const segmentRequests = (current.mediaRequests || []).filter(e => cleanHttp(e.url) &&
       Number.isFinite(e.timeStamp) && e.timeStamp >= cutoff).slice(-48);
+    if (cctvPlayer && frame.frameId === 0 && frame.documentId && current.videos.length === 1 &&
+        sole?.mseLike && sole.height > 0 && sole.duration > 0 && !sole.liveTimeline &&
+        (!clicked || clicked.playerSrc === sole.url)) {
+      for (const infoUrl of current.cctvInfo || []) {
+        for (const list of manifests) {
+          const part = segmentRequests.find(s => bindCctvPlayback(frame.url,infoUrl,list.url,s.url));
+          if (!part) continue;
+          const pid = bindCctvPlayback(frame.url,infoUrl,list.url,part.url);
+          result.cctvPlayback = {pid,infoUrl,playlist:list.url,frameUrl:frame.url,documentId:frame.documentId,
+            duration:sole.duration,playerSrc:sole.url};
+          break;
+        }
+        if (result.cctvPlayback) break;
+      }
+    }
     const ranges = (state.ranges || []).filter(e => e.frameId === frame.frameId &&
       e.documentId && e.documentId === frame.documentId && e.timeStamp >= cutoff && (!bound || bound.accepts(e.url)))
       .map(({url,timeStamp,range}) => ({url,timeStamp,range}));

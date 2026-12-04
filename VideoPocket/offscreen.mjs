@@ -165,6 +165,7 @@ async function assemble(job, source) {
       signal,
       transmuxTs,
       cctvPlayer: job.cctvPlayer,
+      cctvPlaylist: job.cctvPlaylist,
       liveEdges: job.liveEdges,
       finishSignal: job.finish.signal,
       onLive() {
@@ -193,13 +194,13 @@ async function assemble(job, source) {
   }
 }
 
-function startAssembly({tabId, title, url, kind, pair, pageToken, documentId, frameId, cctvPlayer, liveEdges, owner}) {
+function startAssembly({tabId, title, url, kind, pair, pageToken, documentId, frameId, cctvPlayer, cctvPlaylist, liveEdges, owner}) {
   if (assembly) throw new Error('正在合并另一个视频，请等待完成或先取消。');
   if (!['dash', 'hls', 'bili'].includes(kind)) throw new Error('无法识别视频格式。');
   if (!Number.isInteger(tabId) || (kind === 'bili' ? !pair : !/^https?:\/\//i.test(url))) {
     throw new Error('视频地址无效，请重新播放后重试。');
   }
-  const job = {control: new AbortController(), finish: new AbortController(), pageToken, cctvPlayer, liveEdges, owner, progress: {
+  const job = {control: new AbortController(), finish: new AbortController(), pageToken, cctvPlayer, cctvPlaylist, liveEdges, owner, progress: {
     id: crypto.randomUUID(), tabId, title, kind, documentId, frameId, needsPage: !!pageToken, done: 0, total: 0, phase: 'fetching'
   }};
   assembly = job;

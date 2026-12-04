@@ -19,6 +19,20 @@ function widgetPost(frameUrl) {
     frame.searchParams.getAll('id').length === 1 && /^\d{1,22}$/.test(postId || '') ? postId : null;
 }
 
+export function parseXPostLink(value) {
+  if (typeof value !== 'string') return null;
+  const input = value.trim();
+  const url = endpoint(/^(?:www\.|mobile\.)?(?:x|twitter)\.com\//i.test(input) ? 'https://' + input : input);
+  if (!url || !/^https:\/\/(?:(?:www|mobile)\.)?(?:x|twitter)\.com$/.test(url.origin)) return null;
+  const link = /^\/(?:[\w]{1,15}|i\/web)\/status\/(\d{1,22})(?:\/video\/([1-4]))?\/?$/.exec(url.pathname);
+  return link ? {postId:link[1], ordinal:link[2] ? Number(link[2]) : null} : null;
+}
+
+export function publicWidgetUrl(postId) {
+  if (typeof postId !== 'string' || !/^\d{1,22}$/.test(postId)) throw Error('请输入 X 帖子的完整链接。');
+  return 'https://platform.twitter.com/embed/Tweet.html?id=' + postId + '&dnt=true&lang=zh-cn';
+}
+
 function widgetRequest(frameUrl, source) {
   const postId = widgetPost(frameUrl), request = endpoint(source);
   if (!postId || request?.origin !== 'https://cdn.syndication.twimg.com' || request.pathname !== '/tweet-result' || request.hash ||
@@ -51,12 +65,14 @@ export async function readXWidgetItems(frameUrl, source, revalidate = false) {
     const post = JSON.parse(text + decoder.decode());
     const author = typeof post?.user?.screen_name === 'string' && /^[a-z0-9_]{1,15}$/i.test(post.user.screen_name)
       ? '@' + post.user.screen_name : '';
+    const media = Array.isArray(post?.mediaDetails) ? post.mediaDetails : [];
+    const videoCount = media.filter(m => ['video','animated_gif'].includes(m?.type)).length;
     return xWidgetItems(post, postId).map(item => {
       const duration = post.mediaDetails[item.index].video_info?.duration_millis;
       const seconds = Number.isSafeInteger(duration) && duration > 0 ? Math.round(duration / 1000) : 0;
       const label = (author || 'X 帖子 ' + postId) + ' · 第 ' + (item.index + 1) + ' 段';
       const detail = seconds ? Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0') + ' · MP4' : 'MP4';
-      return {...item, label, detail};
+      return {...item, label, detail, onlyVideo:videoCount === 1, videoOrder:videoCount === media.length};
     });
   } catch {
     throw new Error('暂时未能读取 X 提供的视频信息，请稍后重试。');
