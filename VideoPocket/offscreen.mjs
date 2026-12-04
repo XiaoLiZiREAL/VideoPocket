@@ -1,4 +1,4 @@
-import {saveHls, matchHlsEvidence} from './hls.mjs';
+import {saveHls, matchHlsEvidence, checkHlsCompatibility} from './hls.mjs';
 import {saveDash, saveDeclaredPair, canReadDeclaredPair, matchDashEvidence} from './dash.mjs';
 import {TabRecording} from './tab-recording.mjs';
 
@@ -8,7 +8,8 @@ const files = new Map();
 
 function status() {
   return {
-    recording: recordingJob?.capture.status() ?? null,
+    recording: recordingJob ? {...recordingJob.capture.status(), captureId: recordingJob.captureId,
+      target: recordingJob.target} : null,
     assembly: assembly ? {...assembly.progress} : null
   };
 }
@@ -63,20 +64,22 @@ async function finishRecording(job, result) {
   return {error};
 }
 
-async function startRecording({tabId, title, streamId, width, height, protected: protectedMedia}) {
+async function startRecording({tabId, title, streamId, width, height, captureId, target, protected: protectedMedia}) {
   if (protectedMedia) throw new Error('浏览器已标记此内容为受保护视频。');
   if (recordingJob) throw new Error('已有录制正在进行，请先结束当前录制。');
   if (!Number.isInteger(tabId) || !streamId) throw new Error('请在视频所在的标签页重新开始录制。');
   const capture = new TabRecording({tabId, title});
-  const job = {tabId, title, capture};
+  const job = {tabId, title, capture, captureId, target};
   recordingJob = job;
   job.finished = capture.done.then(result => finishRecording(job, result));
   await capture.start(streamId, {width, height});
 }
 
-async function stopRecording({tabId}, discard) {
+async function stopRecording({tabId, captureId, documentId}, discard) {
   const job = recordingJob;
   if (!job) return;
+  if (captureId && captureId !== job.captureId) return;
+  if (documentId && documentId !== job.target?.documentId) return;
   if (Number.isInteger(tabId) && tabId !== job.tabId) throw new Error('当前录制来自另一个标签页。');
   job.capture.stop(discard);
   const {error} = await job.finished;
@@ -149,9 +152,13 @@ function startAssembly({tabId, title, url, kind, pair, pageToken}) {
   void assemble(job, kind === 'bili' ? pair : url);
 }
 
-async function matchManifest({kind, url, evidence, duration}) {
+async function matchManifest({kind, url, evidence, duration, compatibilityOnly}) {
   const match = kind === 'dash' ? matchDashEvidence : matchHlsEvidence;
   try {
+    if (compatibilityOnly) {
+      if (kind === 'hls') await checkHlsCompatibility(url, AbortSignal.timeout(6500));
+      return {matched:false};
+    }
     const urls = new Set();
     const ranges = new Map();
     for (const item of evidence) {
@@ -162,7 +169,7 @@ async function matchManifest({kind, url, evidence, duration}) {
     }
     return {matched: await match(url, urls, duration, AbortSignal.timeout(4500), ranges)};
   } catch (error) {
-    return {matched: false, protected: error.name === 'NotAllowedError'};
+    return {matched: false, protected: !compatibilityOnly && error.name === 'NotAllowedError', incompatible: error.name === 'IncompatibleMediaError'};
   }
 }
 

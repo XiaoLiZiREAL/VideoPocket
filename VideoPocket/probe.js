@@ -4,6 +4,10 @@
   const encrypted = new WeakSet();
   const watched = new WeakSet();
   const loadTimes = new WeakMap();
+  const recordKeys = new WeakMap();
+  const timelines = new WeakMap();
+  let nextRecordKey = 1;
+  let clearEndWatch;
   const blobChecks = new Map();
   let activeVideo;
   let overlay;
@@ -41,9 +45,20 @@
   document.addEventListener('encrypted', notifyProtected, true);
   document.addEventListener('emptied', event => encrypted.delete(event.target), true);
   function loadStarted(event) {
-    if (event.target instanceof HTMLVideoElement) loadTimes.set(event.target, performance.timeOrigin + event.timeStamp);
+    if (event.isTrusted && event.target instanceof HTMLVideoElement) {
+      loadTimes.set(event.target, performance.timeOrigin + event.timeStamp);
+      recordKeys.delete(event.target);
+      timelines.delete(event.target);
+    }
   }
   document.addEventListener('loadstart', loadStarted, true);
+  function movingTimeline(video) {
+    if (!Number.isFinite(video.duration) || video.duration <= 0) return true;
+    if (video.seekable.length && video.seekable.start(0) > 1) return true;
+    const first = timelines.get(video);
+    if (first == null) timelines.set(video, video.duration);
+    return first != null && video.duration > first + 2;
+  }
 
   function watch(video) {
     // Media events inside an open shadow tree may not cross its boundary.
@@ -154,10 +169,45 @@
     }
   }
 
-  async function snapshot(since) {
+  async function visiblePlayers(videos) {
+    const visible = new Set();
+    const candidates = videos.filter(v => !v.paused && !v.ended && v.videoWidth > 0 && !v.error);
+    if (!candidates.length || document.hidden || !('isVisible' in IntersectionObserverEntry.prototype)) return visible;
+    // With the implicit root Chromium clips through embedding frames up to the
+    // top-level viewport. Its visibility check also accounts for transparent ancestors.
+    await new Promise(resolve => {
+      const waiting = new Set(candidates);
+      const observer = new IntersectionObserver(entries => {
+        for (const entry of entries) {
+          waiting.delete(entry.target);
+          const rect = entry.intersectionRect;
+          if (rect.width >= 100 && rect.height >= 64 && (entry.isVisible || directlyVisible(entry.target, rect))) {
+            visible.add(entry.target);
+          }
+        }
+        if (!waiting.size) done();
+      }, {trackVisibility: true, delay: 100});
+      function done() { clearTimeout(timer); observer.disconnect(); resolve(); }
+      const timer = setTimeout(done, 450);
+      candidates.forEach(v => observer.observe(v));
+    });
+    return visible;
+  }
+
+  function directlyVisible(video, rect) {
+    // Custom player controls can make Chromium's occlusion estimate inconclusive.
+    // A direct hit at several points in the top document still identifies the picture.
+    if (window !== window.top || video.getRootNode() !== document ||
+        !video.checkVisibility({checkOpacity:true, checkVisibilityCSS:true})) return false;
+    const points = [[.5,.5], [.25,.25], [.75,.25], [.25,.75], [.75,.75]];
+    return points.filter(([x,y]) => document.elementFromPoint(rect.x + x*rect.width, rect.y + y*rect.height) === video).length >= 3;
+  }
+
+  async function snapshot(since, checkRecording) {
     const videos = [];
     videosIn(document, videos);
     videos.forEach(watch);
+    const visible = checkRecording ? await visiblePlayers(videos) : new Set();
     let blobCount = 0;
     const details = await Promise.all(videos.map(async video => {
       const source = mediaSource(video);
@@ -172,7 +222,12 @@
       const rect = video.getBoundingClientRect();
       const width = Math.max(0, Math.min(innerWidth, rect.right) - Math.max(0, rect.left));
       const height = Math.max(0, Math.min(innerHeight, rect.bottom) - Math.max(0, rect.top));
+      const visiblePlayback = decoded && !video.paused && !video.ended && visible.has(video);
+      const canWatchEnd = visiblePlayback && !video.loop && !protectedVideo(video) &&
+        !movingTimeline(video) && width >= 100 && height >= 64;
+      if (canWatchEnd && !recordKeys.has(video)) recordKeys.set(video, nextRecordKey++);
       return {
+        visiblePlayback, recordKey: canWatchEnd ? recordKeys.get(video) : null,
         ...source, blobExt: ext && mediaSource(video).url === source.url ? ext : '', mseLike,
         sourceStarted: loadTimes.get(video) || 0,
         title: (video.title || video.getAttribute('aria-label') || '').trim().slice(0, 160),
@@ -213,8 +268,50 @@
     };
   }
 
+  async function watchForEnd({key, captureId}) {
+    const videos = [];
+    videosIn(document, videos);
+    const video = videos.find(v => recordKeys.get(v) === key);
+    if (!video || video.loop || movingTimeline(video) || protectedVideo(video)) {
+      return {ok: false};
+    }
+    const visible = await visiblePlayers([video]);
+    if (protectedVideo(video) || !video.isConnected || recordKeys.get(video) !== key) return {ok: false};
+    if (video.ended) return {ok: true, ended: true};
+    if (!visible.has(video) || video.loop) return {ok: false};
+    clearEndWatch?.();
+    const controller = new AbortController();
+    const options = {capture: true, signal: controller.signal};
+    const source = video.currentSrc, stream = video.srcObject;
+    function finish() {
+      if (clearEndWatch !== cleanup) return;
+      cleanup();
+      chrome.runtime.sendMessage({type: 'PAGE_RECORD_END', captureId}).catch(() => {});
+    }
+    for (const event of ['ended','emptied','loadstart','error']) {
+      video.addEventListener(event, e => {
+        if (e.isTrusted && e.target === video && (e.type !== 'ended' || video.ended)) finish();
+      }, options);
+    }
+    window.addEventListener('pagehide', e => { if (e.isTrusted) finish(); }, options);
+    const timer = setInterval(() => {
+      if (video.ended || !video.isConnected || video.currentSrc !== source || video.srcObject !== stream) finish();
+    }, 400);
+    function cleanup() {
+      controller.abort();
+      clearInterval(timer);
+      clearEndWatch = null;
+    }
+    clearEndWatch = cleanup;
+    return {ok: true};
+  }
+
   chrome.runtime.onMessage.addListener((message, sender, respond) => {
     if (sender.id !== chrome.runtime.id) return;
+    if (message?.type === 'VP_WATCH_END') {
+      watchForEnd(message).then(respond, () => respond({ok:false}));
+      return true;
+    }
     if (message?.type === 'VP_CAPTURE_HUD') {
       hudKnown = true;
       hudHidden = !!message.hidden;
@@ -222,12 +319,15 @@
         clearTimeout(feedbackTimer);
         feedbackTimer = null;
         dismiss();
-      } else schedulePointer(true);
+      } else {
+        clearEndWatch?.();
+        schedulePointer(true);
+      }
       respond({ok: true});
       return;
     }
     let task;
-    if (message?.type === 'VP_SNAPSHOT') task = snapshot(message.since || 0);
+    if (message?.type === 'VP_SNAPSHOT') task = snapshot(message.since || 0, message.checkRecording);
     else if (message?.type === 'VP_SAVE_BLOB') task = saveBlob(message);
     else return;
     task.then(respond, err => respond({ok: false, error: err.message || '读取视频失败，请再试一次。'}));

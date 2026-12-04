@@ -45,6 +45,8 @@ function draw() {
   const item = media.items.find(it => it.url === selectedUrl) || media.items[0];
   const recording = state.recording;
   const assembly = state.assembly;
+  const recordLabel = media.recordTarget ? "录到片尾并保存" : "录制当前标签页";
+  const recordAction = () => perform("RECORD", {target: media.recordTarget});
   let mode = "idle", title, desc, action, caption, symbol;
   const extra = [];
   const bar = el("progress");
@@ -52,10 +54,11 @@ function draw() {
   if (recording) {
     mode = "recording";
     title = recording.phase === "saving" ? "正在保存录制…" : "正在录制 · " + minutes(recording.startedAt || Date.now());
-    desc = recording.tabId === tab?.id ? "继续播放视频，录好后点下方按钮保存。" : "正在录制另一个标签页，可在这里结束并保存。";
+    desc = recording.tabId !== tab?.id ? "正在录制另一个标签页，可在这里结束并保存。"
+      : recording.target ? "已从当前进度开始录制。播完自动保存，也可以提前停止。" : "继续播放视频，录好后点下方按钮保存。";
     caption = recording.phase === "saving" ? "正在保存…" : "停止并保存";
     symbol = "■";
-    action = recording.phase === "recording" ? () => perform("STOP") : null;
+    action = recording.phase === "recording" ? () => perform("STOP", {captureId: recording.captureId}) : null;
   } else if (assembly) {
     title = assembly.tabId === tab?.id ? "正在合并分段视频" : "另一个标签页正在合并视频";
     desc = (assembly.title || "视频") + (assembly.total ? " · " + assembly.done + " / " + assembly.total + " 段" : " · 正在读取播放列表");
@@ -81,24 +84,21 @@ function draw() {
       caption = "选择视频"; symbol = "↓";
       action = () => { el("sources").open = true; el("choices").querySelector("button")?.focus(); };
     } else {
-      desc = "录制会保存从现在起正在播放的画面和声音。要直接下载文件，也可以在下方选一个来源。";
-      caption = "录制正在播放的画面"; symbol = "●";
-      action = () => perform("RECORD");
+      desc = media.recordTarget ? "从现在开始录制这个标签页的画面和声音，播完自动保存。也可以在下方选择文件下载。"
+        : "录制会保存从现在起正在播放的画面和声音。要直接下载文件，也可以在下方选一个来源。";
+      caption = recordLabel; symbol = "●"; action = recordAction;
     }
   } else if (item) {
     mode = "ready"; title = item.title || tab.title || "当前视频"; desc = label(item);
     caption = isSegmented(item) ? "下载完整视频" : "下载视频";
     symbol = "↓"; action = () => perform("SAVE", {url: item.url});
-    if (!media.protected) extra.push(["录制当前标签页…", () => recordingChoice()]);
+    if (!media.protected) extra.push([recordLabel, recordAction]);
   } else {
     title = media.hasVideo ? "可以录制这段视频" : "先播放想保存的视频";
-    desc = media.hasVideo ? "录制会保存从现在起的标签页画面和声音。录好后再点一次保存。" : "播放后点右上角刷新。也可以直接录制这个标签页的画面和声音。";
-    caption = "开始录制当前标签页"; symbol = "●"; action = () => perform("RECORD");
-  }
-  if (choosingRecording && !recording && !assembly && item && pageOK && !media.protected) {
-    title = "从现在开始录制"; desc = "将保存当前标签页的画面和声音。保持视频播放，录好后从这里停止并保存。";
-    caption = "开始录制当前标签页"; symbol = "●"; action = () => perform("RECORD");
-    extra.splice(0, extra.length, ["返回下载", () => {choosingRecording = false; draw();}]);
+    desc = media.recordTarget ? "从现在开始录制这个标签页的画面和声音，播完自动保存。"
+      : media.hasVideo ? "录制会保存从现在起的标签页画面和声音。录好后再点一次保存。" : "播放后点右上角刷新。也可以直接录制这个标签页的画面和声音。";
+    if (media.incompatibleSource) desc = "这条视频需要在网页播放器里播放。" + desc;
+    caption = media.recordTarget ? recordLabel : "开始录制当前标签页"; symbol = "●"; action = recordAction;
   }
   document.body.dataset.mode = mode;
   el("headline").textContent = title;
@@ -120,13 +120,10 @@ function draw() {
     }
     extras.dataset.labels = JSON.stringify(extra.map(x => x[0]));
   }
-  el("sources").hidden = !["ready","choose"].includes(mode) || choosingRecording || (mode !== "choose" && media.items.length < 2);
+  el("sources").hidden = !["ready","choose"].includes(mode) || (mode !== "choose" && media.items.length < 2);
   el("sources").querySelector("summary").textContent = mode === "choose" ? "选择来源直接下载" : "本页其他视频";
   drawNotice();
 }
-
-let choosingRecording = false;
-function recordingChoice() { choosingRecording = true; draw(); }
 
 function drawChoices() {
   const choices = el("choices");
@@ -177,8 +174,7 @@ async function perform(type, extra) {
   if (busy) return;
   busy = true; localNotice = null; draw();
   try {
-    const result = await send(type, type === "RECORD" ? {pixelRatio: window.devicePixelRatio} : extra);
-    choosingRecording = false;
+    const result = await send(type, type === "RECORD" ? {...extra, pixelRatio: window.devicePixelRatio} : extra);
     if (type === "RECORD") localNotice = null;
     else if (result.message && type !== "SAVE") feedback(result.message);
     await updateState();
@@ -207,7 +203,8 @@ try {
     polling = true;
     try {
       ticks++;
-      if (pageOK && ticks % 3 === 0 && !media.items.length && !state.recording && !state.assembly) await refresh();
+      const discoverEvery = media.incompatibleSource ? 35 : 3;
+      if (pageOK && ticks % discoverEvery === 0 && !media.items.length && !state.recording && !state.assembly) await refresh();
       else { await updateState(); draw(); }
     } catch (e) { feedback(e.message, true); drawNotice(); }
     finally { polling = false; }

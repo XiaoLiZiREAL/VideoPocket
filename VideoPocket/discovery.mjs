@@ -162,9 +162,9 @@ export async function setCaptureHud(tabId, hidden) {
   ));
 }
 
-async function snapshot(tabId, frame, since) {
+async function snapshot(tabId, frame, since, checkRecording) {
   const target = frame.documentId ? {documentId: frame.documentId} : {frameId: frame.frameId};
-  const read = () => chrome.tabs.sendMessage(tabId, {type: 'VP_SNAPSHOT', since}, target);
+  const read = () => chrome.tabs.sendMessage(tabId, {type: 'VP_SNAPSHOT', since, checkRecording}, target);
   try {
     const current = await read();
     if (current?.videos) return current;
@@ -256,7 +256,7 @@ export async function savePageBlob(tabId, item, filename = '网页视频.' + ite
   return result;
 }
 
-export async function getMedia(tabId) {
+export async function getMedia(tabId, checkRecording = false) {
   const frames = (await chrome.webNavigation.getAllFrames({tabId}).catch(() => [])) || [];
   await pending.get(tabId);
   const state = await readState(tabId);
@@ -270,8 +270,14 @@ export async function getMedia(tabId) {
     candidates.set(item.url, {...item, title, detail: describe(video, item), score});
   }
   const snapshots = await Promise.all(frames.map(frame =>
-    snapshot(tabId, frame, Math.max(state.cutoffs[0] || 0, state.cutoffs[frame.frameId] || 0))
+    snapshot(tabId, frame, Math.max(state.cutoffs[0] || 0, state.cutoffs[frame.frameId] || 0), checkRecording)
   ));
+  const playing = snapshots.flatMap((snapshot, index) =>
+    (snapshot?.videos || []).filter(v => v.visiblePlayback).map(video => ({video, frame: frames[index]})));
+  if (playing.length === 1 && playing[0].video.recordKey && playing[0].frame.documentId) {
+    const {video, frame} = playing[0];
+    result.recordTarget = {key: video.recordKey, documentId: frame.documentId, frameId: frame.frameId};
+  }
   for (const [i, current] of snapshots.entries()) {
     if (!current?.videos?.length) continue;
     const frame = frames[i];

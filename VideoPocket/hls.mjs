@@ -1,5 +1,6 @@
 import {httpUrl, readBytes, matchesFragments} from './media-fetch.mjs';
 import {muxFmp4} from './mp4-mux.mjs';
+import {rejectsPrivateAvc} from './ts-compatibility.mjs';
 
 const MiB = 1024 * 1024;
 const MAX_PLAYLIST = 4 * MiB;
@@ -15,11 +16,70 @@ function protectedMedia() {
   return new DOMException('视频标有加密保护，请使用网站提供的离线功能。', 'NotAllowedError');
 }
 
+function incompatible() {
+  return new DOMException('这个视频的分段需要网页播放器处理，请打开视频口袋录制当前播放的画面。', 'IncompatibleMediaError');
+}
+
+// These CDN endpoints have returned standard-looking TS playlists whose raw
+// AVC elementary streams cannot be decoded by the browser. The hostname only
+// opts into a small probe; it is never evidence of incompatibility by itself.
+const compatibilityChecks = new Map();
+const providerManifestChecks = new Map();
+const knownCdn = value => /(^|\.)v\.cntv\.cn$/i.test(new URL(value).hostname);
+
+async function readTsPrefix(url,range,signal) {
+  const response=await fetch(url,{
+    credentials:'omit',redirect:'error',signal,headers:{Range:'bytes='+range.start+'-'+range.end}
+  });
+  let limit=range.end-range.start+1;
+  if(response.status===206) {
+    const cr=/^bytes (\d+)-(\d+)\/(\d+)$/i.exec(response.headers.get('Content-Range')||'');
+    const start=Number(cr?.[1]),end=Number(cr?.[2]),total=Number(cr?.[3]);
+    if(!cr || start!==range.start || end<start || end>=total || end>range.end || (end!==range.end && end!==total-1)) {
+      await response.body?.cancel(); return null;
+    }
+    limit=end-start+1;
+  } else if(response.status!==200 || range.start!==0) {
+    // Never re-read a huge single-file resource just to reach a far offset.
+    await response.body?.cancel(); return null;
+  }
+  if(!response.body)return null;
+  const out=new Uint8Array(limit),reader=response.body.getReader();
+  let count=0;
+  try {
+    while(count<limit) {
+      const {value,done}=await reader.read();
+      if(done)break;
+      const part=value.subarray(0,limit-count);out.set(part,count);count+=part.length;
+    }
+  } finally {await reader.cancel().catch(()=>{});}
+  return response.status===206 && count!==limit ? null : out.subarray(0,count);
+}
+
+async function checkKnownTs(plan, options) {
+  const first = plan.segments[0];
+  if (plan.init || !first || !knownCdn(first.url)) return;
+  const start = first.range?.start ?? 0;
+  const range = {start, end:Math.min(start + 128 * 1024 - 1, first.range?.end ?? Infinity)};
+  const key = [options.credentialOrigin,first.url,start,range.end].join('|');
+  let check = compatibilityChecks.get(key);
+  if (!check || Date.now()-check.at > 90000) {
+    const result = (async () => {
+      const bytes = await readTsPrefix(first.url,range,options.signal);
+      return bytes ? rejectsPrivateAvc(bytes) : false;
+    })().catch(() => false);
+    check = {at:Date.now(),result};
+    if (compatibilityChecks.size >= 24) compatibilityChecks.delete(compatibilityChecks.keys().next().value);
+    compatibilityChecks.set(key,check);
+  }
+  if (await check.result) throw incompatible();
+}
+
 // Quoted attribute values (notably CODECS and signed URIs) can contain commas.
 function attributes(line) {
   const result = Object.create(null);
   const source = line.slice(line.indexOf(':') + 1);
-  const pattern = /([A-Z0-9-]+)=(?:"([^"]*)"|([^,]*))(?:,|$)/gy;
+  const pattern = /\s*([A-Z0-9-]+)\s*=\s*(?:"([^"]*)"|([^,]*?))\s*(?:,|$)/gy;
   let next = 0;
   while (next < source.length) {
     const match = pattern.exec(source);
@@ -365,23 +425,58 @@ export async function saveHls(url, options = {}) {
   return downloadPlaylist(selected, {...options, credentialOrigin: new URL(selected).origin});
 }
 
+export async function checkHlsCompatibility(url, signal) {
+  const selected = httpUrl(url);
+  if (!knownCdn(selected)) return;
+  const previous=providerManifestChecks.get(selected);
+  if(previous && Date.now()-previous.time<previous.ttl) return previous.result;
+  const value={time:Date.now(),ttl:12000};
+  value.result=checkProviderManifest(selected,signal).catch(error=>{
+    if(error?.name==='IncompatibleMediaError')value.ttl=90000;
+    throw error;
+  });
+  if(providerManifestChecks.size>=32)providerManifestChecks.delete(providerManifestChecks.keys().next().value);
+  providerManifestChecks.set(selected,value);
+  return value.result;
+}
+
+async function checkProviderManifest(selected,signal) {
+  const options = {signal, credentialOrigin:new URL(selected).origin};
+  async function check({lines, finalUrl}) {
+    await checkKnownTs(mediaPlan(lines,finalUrl),options);
+  }
+  const master = await readPlaylist(selected,options);
+  if (!master.lines.some(line=>line.startsWith('#EXT-X-STREAM-INF:'))) return check(master);
+  const listed = variants(master.lines,master.finalUrl);
+  if (listed.length > 4 || listed.some(v=>v.audioUrl)) return;
+  const results = await Promise.allSettled(listed.map(async v=>check(await readPlaylist(v.url,options))));
+  if (results.length && results.every(r=>r.status==='rejected' && r.reason?.name==='IncompatibleMediaError')) {
+    throw incompatible();
+  }
+}
+
 // Mere presence of a playlist on the page can also mean a preloaded advert.
 // Only auto-select it when its timeline and requested media segments agree.
 export async function matchHlsEvidence(url, evidence, duration, signal, ranges) {
   if (!(duration > 0) || !Number.isFinite(duration)) return false;
   const selected = httpUrl(url);
   const options = {signal, credentialOrigin: new URL(selected).origin};
-  function matches({lines, finalUrl}) {
+  async function matches({lines, finalUrl}) {
     const plan = mediaPlan(lines, finalUrl);
     if (Math.abs(plan.duration - duration) > Math.min(3, Math.max(0.6, duration * 0.01))) return false;
+    await checkKnownTs(plan, options);
     return matchesFragments(plan.segments, plan.init?.url, evidence, ranges);
   }
   const master = await readPlaylist(selected, options);
   if (!master.lines.some(line => line.startsWith('#EXT-X-STREAM-INF:'))) return matches(master);
-  const children = variants(master.lines, master.finalUrl).filter(v => evidence.has(v.url)).slice(0, 4);
-  for (const child of children) {
-    if (matches(await readPlaylist(child.url, options))) return true;
-  }
+  const declared = variants(master.lines, master.finalUrl);
+  const children = declared.filter(v => evidence.has(v.url)).slice(0, 4);
+  const results = await Promise.allSettled(children.map(async child => matches(await readPlaylist(child.url, options))));
+  if (results.some(r => r.status === 'fulfilled' && r.value)) return true;
+  if (children.length === declared.length && results.length &&
+      results.every(r => r.status === 'rejected' && r.reason?.name === 'IncompatibleMediaError')) throw incompatible();
+  if (children.length === declared.length && results.length &&
+      results.every(r => r.status==='rejected' && r.reason?.name==='NotAllowedError')) throw protectedMedia();
   return false;
 }
 
@@ -394,7 +489,10 @@ async function downloadMedia({init, segments}, {signal, onProgress, credentialOr
     const { bytes } = await readBytes(resource.url, {
       signal, credentialOrigin, range: resource.range, limit: Math.min(MAX_SEGMENT, MAX_OUTPUT - totalBytes)
     });
-    if (kind === 'ts') verifyTs(bytes, state);
+    if (kind === 'ts') {
+      verifyTs(bytes, state);
+      if (!blobs.length && knownCdn(resource.url) && await rejectsPrivateAvc(bytes)) throw incompatible();
+    }
     else verifyMp4(bytes, kind === 'init', state);
     totalBytes += bytes.length;
     blobs.push(new Blob([bytes]));

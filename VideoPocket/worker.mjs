@@ -170,8 +170,8 @@ async function browserDownload(tabId, url, title, ext, blob = false) {
   return id;
 }
 
-async function listedMedia(tabId) {
-  const [media, tab] = await Promise.all([getMedia(tabId), chrome.tabs.get(tabId)]);
+async function listedMedia(tabId, checkRecording = false) {
+  const [media, tab] = await Promise.all([getMedia(tabId, checkRecording), chrome.tabs.get(tabId)]);
   if (!media.protected && /^https:\/\/(?:www\.bilibili\.com\/video\/|player\.bilibili\.com\/)/i.test(tab.url || "")) {
     const pair = await getBiliMedia(tabId).catch(() => null);
     if (pair) media.items.unshift(pair);
@@ -179,8 +179,20 @@ async function listedMedia(tabId) {
   return media;
 }
 
-async function checkedMedia(tabId) {
-  const media = await listedMedia(tabId);
+async function checkedMedia(tabId, checkRecording = false) {
+  const media = await listedMedia(tabId, checkRecording);
+  // Some renditions cannot be played as standalone files even though their site
+  // player works. Check ambiguous CCTV variants together before offering them.
+  const compatibilityChecks = media.items.filter(item => item.inferred && item.kind === "hls" &&
+    (!item.soleFrameCandidate || !item.manifestEvidence?.length || !item.mediaDuration) &&
+    /^https:\/\/(?:[a-z0-9-]+\.)*v\.cntv\.cn\//i.test(item.url)).slice(0, 6);
+  await Promise.all(compatibilityChecks.map(async item => {
+    try {
+      await ensureEngine();
+      const verdict = await engine("matchManifest", {kind: item.kind, url: item.url, compatibilityOnly: true});
+      if (verdict.incompatible) { item.unavailable = true; media.incompatibleSource = true; }
+    } catch { /* Keep sources selectable when their compatibility is unknown. */ }
+  }));
   for (const item of media.items) {
     if (item.kind === "bili") {
       if (item.pageTransport) continue; // Already confirmed in the active document.
@@ -207,6 +219,7 @@ async function checkedMedia(tabId) {
         evidence: item.manifestEvidence
       });
       if (verdict.protected) { item.protected = true; media.protected = true; }
+      if (verdict.incompatible) { item.unavailable = true; media.incompatibleSource = true; }
       if (verdict.matched) { item.soleFrameManifest = true; item.ambiguous = false; }
     } catch { /* An uncertain network association remains available for explicit selection. */ }
   }
@@ -217,7 +230,8 @@ async function checkedMedia(tabId) {
 function popupMedia(media) {
   const items = media.items.map(({kind, url, title, ext, detail, ambiguous}) =>
     ({kind, url, title, ext, detail, ambiguous: !!ambiguous}));
-  return {ok: true, protected: media.protected, hasVideo: media.hasVideo, items};
+  return {ok: true, protected: media.protected, hasVideo: media.hasVideo, recordTarget: media.recordTarget,
+    incompatibleSource: !!media.incompatibleSource, items};
 }
 
 async function save(tabId, url, currentMedia) {
@@ -255,11 +269,15 @@ async function save(tabId, url, currentMedia) {
   }
 }
 
-async function record(tabId, pixelRatio) {
+async function record(tabId, pixelRatio, requestedTarget) {
   const tab = await chrome.tabs.get(tabId);
   if (!/^https?:\/\//i.test(tab.url || "")) throw new Error("请打开视频网页，再点工具栏里的视频口袋。");
-  const media = await getMedia(tabId);
+  const media = await getMedia(tabId, !!requestedTarget);
   if (media.protected) throw new Error("播放器已启用内容保护，请使用网站提供的离线入口。");
+  const target = requestedTarget && media.recordTarget;
+  if (requestedTarget && (!target || target.key !== requestedTarget.key || target.documentId !== requestedTarget.documentId)) {
+    throw new Error("播放器已变化，请重新播放视频，再点右上角刷新。");
+  }
   await ensureEngine();
   if ((await engine("status")).recording) throw new Error("已有标签页正在录制。");
   let streamId;
@@ -275,12 +293,23 @@ async function record(tabId, pixelRatio) {
   const fit = Math.min(1, 3840 / width, 2160 / height);
   if (captureStarts.has(tabId)) throw new Error("录制正在启动。");
   captureStarts.add(tabId);
+  const captureId = crypto.randomUUID();
   try {
     await setCaptureHud(tabId, true);
-    return await engine("record", {
-      streamId, title: tab.title || "网页视频", tabId,
+    const started = await engine("record", {
+      streamId, title: tab.title || "网页视频", tabId, captureId, target,
       width: Math.max(2, 2 * Math.floor(width * fit / 2)), height: Math.max(2, 2 * Math.floor(height * fit / 2))
     });
+    if (target && started.recording?.captureId === captureId) {
+      const attached = await chrome.tabs.sendMessage(tabId, {type: "VP_WATCH_END", key: target.key, captureId},
+        {documentId: target.documentId}).catch(() => null);
+      if (!attached?.ok) {
+        await engine("discard", {tabId, captureId});
+        throw new Error("视频已结束或切换，请重新播放后再录制。");
+      }
+      if (attached.ended) return await engine("stop", {tabId, captureId});
+    }
+    return started;
   } finally {
     captureStarts.delete(tabId);
     await syncBadge(tabId);
@@ -291,14 +320,14 @@ async function handlePopup(msg) {
   const tabId = msg.tabId;
   if (!Number.isInteger(tabId)) throw new Error("请先打开要保存的视频页面。");
   switch (msg.type) {
-    case "MEDIA": return popupMedia(await checkedMedia(tabId));
+    case "MEDIA": return popupMedia(await checkedMedia(tabId, true));
     case "STATUS": {
       const [state, latest] = await Promise.all([engineState(), getNotice(tabId)]);
       return {ok: true, recording: state.recording, assembly: state.assembly, notice: latest};
     }
     case "SAVE": return save(tabId, msg.url);
-    case "RECORD": return record(tabId, msg.pixelRatio);
-    case "STOP": return engine("stop");
+    case "RECORD": return record(tabId, msg.pixelRatio, msg.target);
+    case "STOP": return engine("stop", {captureId: msg.captureId});
     case "CANCEL_HLS":
     case "CANCEL_ASSEMBLY": return engine("cancelAssembly");
     case "SHOW_FILE": {
@@ -313,6 +342,12 @@ async function handlePopup(msg) {
 
 async function handlePage(msg, sender) {
   const tabId = sender.tab.id;
+  if (msg.type === "PAGE_RECORD_END") {
+    if (typeof msg.captureId === "string" && sender.documentId && await engineExists()) {
+      await engine("stop", {tabId, captureId: msg.captureId, documentId: sender.documentId});
+    }
+    return {ok: true};
+  }
   if (msg.type === "PAGE_SAVE") return save(tabId, msg.url);
   if (msg.type === "PAGE_PROTECTED") {
     const state = await engineState();
@@ -363,7 +398,7 @@ chrome.runtime.onMessage.addListener((msg, sender, respond) => {
   let pending;
   if (sender.url === engineUrl && msg.to === "worker") pending = handleEngine(msg);
   else if (sender.url === popupUrl) pending = handlePopup(msg);
-  else if (sender.tab && ["PAGE_SAVE","PAGE_SAVE_CURRENT","PAGE_OPTIONS","PAGE_PROTECTED"].includes(msg.type)) pending = handlePage(msg, sender);
+  else if (sender.tab && ["PAGE_SAVE","PAGE_SAVE_CURRENT","PAGE_OPTIONS","PAGE_PROTECTED","PAGE_RECORD_END"].includes(msg.type)) pending = handlePage(msg, sender);
   else return false;
   pending.then(respond, error => respond(fail(error)));
   return true;
@@ -374,14 +409,19 @@ chrome.tabs.onRemoved.addListener(tabId => {
   chrome.storage.session.remove(noticeKey(tabId)).catch(() => {});
 });
 
-chrome.webNavigation.onCommitted.addListener(({tabId, frameId}) => {
-  if (frameId !== 0 || tabId < 0) return;
-  pairChecks.delete(tabId);
-  chrome.storage.session.remove(noticeKey(tabId)).catch(() => {});
-  // A new document can be an entirely different website. Finish the
-  // recording of the old page even if the browser keeps the stream alive.
+chrome.webNavigation.onCommitted.addListener(({tabId, frameId, documentId}) => {
+  if (tabId < 0) return;
+  if (frameId === 0) {
+    pairChecks.delete(tabId);
+    chrome.storage.session.remove(noticeKey(tabId)).catch(() => {});
+  }
+  // Stop on a new top-level page or when its selected embedded player is replaced.
   engineState().then(state => {
-    if (state.recording?.tabId === tabId) return engine("stop", {tabId});
+    const rec = state.recording;
+    if (rec?.tabId !== tabId) return;
+    if (frameId === 0 || (rec.target?.frameId === frameId && rec.target.documentId !== documentId)) {
+      return engine("stop", {tabId, captureId: rec.captureId});
+    }
   }).catch(console.error);
 });
 

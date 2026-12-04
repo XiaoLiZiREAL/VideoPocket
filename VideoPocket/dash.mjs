@@ -399,16 +399,34 @@ export async function matchDashEvidence(url, evidence, playerSeconds, signal, ra
   const {candidates, seconds} = parseManifest(bytes);
   if (candidates.video.length && candidates.video.every(item => item.locked)) throw protectedMedia();
   if (!seconds || Math.abs(seconds - playerSeconds) > Math.min(3, Math.max(0.6, seconds * 0.01))) return false;
+  const indexed = [];
   for (const rep of candidates.video.filter(r => !r.locked && r.supported).slice(0, 12)) {
     let plan;
     try { plan = address(rep, finalUrl, seconds); } catch { continue; }
-    if (!plan.fragments && plan.index && ranges.has(plan.base)) {
+    if (plan.fragments?.length) {
+      if (matchesFragments(plan.fragments, plan.init?.url, evidence, ranges)) return true;
+    } else if (plan.index) {
+      // Adaptive players often load the index of every quality before playing one.
+      // Only a byte span beyond this SIDX can include a referenced video fragment.
+      const init = plan.init?.url === plan.base ? plan.init.range : null;
+      const observations = (ranges.get(plan.base) || []).filter(r =>
+        r.end > plan.index.end && !(init && r.start >= init.start && r.end <= init.end));
+      if (observations.length) indexed.push({plan, count: observations.length});
+    }
+  }
+  // Check the rendition that actually transferred media first. Download quality
+  // ranking is unrelated to the rendition the player was using at this moment.
+  indexed.sort((a,b) => b.count - a.count);
+  for (const {plan} of indexed) {
+    try {
       const data = await readBytes(plan.base, {
         range: plan.index, signal, limit: 4 * MiB, credentialOrigin: new URL(selected).origin
       });
-      plan.fragments = indexFragments(data.bytes, plan.base, plan.index.start);
+      const fragments = indexFragments(data.bytes, plan.base, plan.index.start);
+      if (matchesFragments(fragments, plan.init?.url, evidence, ranges)) return true;
+    } catch {
+      signal?.throwIfAborted();
     }
-    if (plan.fragments?.length && matchesFragments(plan.fragments, plan.init?.url, evidence, ranges)) return true;
   }
   return false;
 }
