@@ -18,8 +18,8 @@ function tellWorker(message) {
   return chrome.runtime.sendMessage({to: 'worker', ...message});
 }
 
-function notice(tabId, message, failed = false) {
-  void tellWorker({type: 'ENGINE_NOTICE', tabId, message, failed}).catch(() => {});
+function notice(tabId, message, failed = false, jobId) {
+  void tellWorker({type: 'ENGINE_NOTICE', tabId, message, failed, jobId}).catch(() => {});
 }
 
 async function release(url) {
@@ -30,12 +30,17 @@ async function release(url) {
   await file.clean?.();
 }
 
-async function handOff({blob, clean}, tabId, title, ext) {
-  if (!blob?.size) throw new Error('视频文件为空，请重新播放后重试。');
-  const url = URL.createObjectURL(blob);
+async function handOff({blob, clean}, tabId, title, ext, jobId, warning) {
+  if (!blob?.size) {
+    await clean?.();
+    throw new Error('视频文件为空，请重新播放后重试。');
+  }
+  let url;
+  try { url = URL.createObjectURL(blob); }
+  catch (error) { await clean?.(); throw error; }
   files.set(url, {clean});
   try {
-    const reply = await tellWorker({type: 'ENGINE_FILE', tabId, title, url, ext});
+    const reply = await tellWorker({type: 'ENGINE_FILE', tabId, title, url, ext, jobId, warning});
     if (!reply?.ok) throw new Error(reply?.error || '浏览器未接受保存请求，请检查下载设置。');
   } catch (error) {
     await release(url);
@@ -120,39 +125,45 @@ async function assemble(job, source) {
     const save = {dash: saveDash, hls: saveHls, bili: saveDeclaredPair}[job.progress.kind];
     const file = await save(source, {
       signal,
+      finishSignal: job.finish.signal,
+      onLive() {
+        job.progress.live = true;
+        job.progress.phase = job.finish.signal.aborted ? 'finishing' : 'live';
+        notice(tabId, '', false, job.progress.id);
+      },
       readPage: job.pageToken ? (resource, limit) => readFromTab(job.pageToken, resource, limit, signal) : undefined,
-      onProgress({done, total}) { Object.assign(job.progress, {done, total}); }
+      onProgress({done, total, seconds, bytes}) { Object.assign(job.progress, {done, total, seconds, bytes}); }
     });
     if (signal.aborted) {
       await file.cleanup?.();
       throw new DOMException('已取消', 'AbortError');
     }
     job.progress.phase = 'saving';
-    await handOff({blob: file.blob, clean: file.cleanup}, tabId, title, file.ext);
+    await handOff({blob: file.blob, clean: file.cleanup}, tabId, title, file.ext, job.progress.id, file.warning);
   } catch (error) {
     failed = !signal.aborted;
     message = failed ? error.message || '分段视频保存失败。' : '已取消分段视频下载。';
   } finally {
     if (assembly === job) assembly = null;
     if (job.pageToken) void tellWorker({type: 'ENGINE_RANGE_END', token: job.pageToken}).catch(() => {});
-    notice(tabId, message || '', failed);
+    notice(tabId, message || '', failed, job.progress.id);
   }
 }
 
-function startAssembly({tabId, title, url, kind, pair, pageToken}) {
+function startAssembly({tabId, title, url, kind, pair, pageToken, documentId, frameId}) {
   if (assembly) throw new Error('正在合并另一个视频，请等待完成或先取消。');
   if (!['dash', 'hls', 'bili'].includes(kind)) throw new Error('无法识别视频格式。');
   if (!Number.isInteger(tabId) || (kind === 'bili' ? !pair : !/^https?:\/\//i.test(url))) {
     throw new Error('视频地址无效，请重新播放后重试。');
   }
-  const job = {control: new AbortController(), pageToken, progress: {
-    tabId, title, kind, needsPage: !!pageToken, done: 0, total: 0, phase: 'fetching'
+  const job = {control: new AbortController(), finish: new AbortController(), pageToken, progress: {
+    id: crypto.randomUUID(), tabId, title, kind, documentId, frameId, needsPage: !!pageToken, done: 0, total: 0, phase: 'fetching'
   }};
   assembly = job;
   void assemble(job, kind === 'bili' ? pair : url);
 }
 
-async function matchManifest({kind, url, evidence, duration, compatibilityOnly, hlsGroup}) {
+async function matchManifest({kind, url, evidence, duration, compatibilityOnly, hlsGroup, liveTimeline}) {
   const match = kind === 'dash' ? matchDashEvidence : matchHlsEvidence;
   try {
     if (compatibilityOnly) {
@@ -167,10 +178,11 @@ async function matchManifest({kind, url, evidence, duration, compatibilityOnly, 
       if (!ranges.has(item.url)) ranges.set(item.url, []);
       ranges.get(item.url).push(item.range);
     }
+    const liveObservations = kind === 'hls' && liveTimeline ? evidence : undefined;
     if (kind === 'hls' && hlsGroup) {
-      return {root: await matchHlsGroup(hlsGroup, urls, duration, AbortSignal.timeout(6500), ranges)};
+      return {root: await matchHlsGroup(hlsGroup, urls, duration, AbortSignal.timeout(6500), ranges, liveObservations)};
     }
-    return {matched: await match(url, urls, duration, AbortSignal.timeout(4500), ranges)};
+    return {matched: await match(url, urls, duration, AbortSignal.timeout(4500), ranges, liveObservations)};
   } catch (error) {
     return {matched: false, protected: !compatibilityOnly && error.name === 'NotAllowedError', incompatible: error.name === 'IncompatibleMediaError'};
   }
@@ -183,7 +195,15 @@ async function handle(message) {
     case 'stop': await stopRecording(message, false); break;
     case 'discard': await stopRecording(message, true); break;
     case 'assemble': startAssembly(message); break;
+    case 'finishLive':
+      if (!assembly || assembly.progress.id !== message.jobId || assembly.progress.tabId !== message.tabId ||
+          assembly.progress.kind !== 'hls' || assembly.progress.phase === 'saving') break;
+      if (!assembly.progress.live && !message.sourceClosed) break;
+      if (assembly.progress.live) assembly.progress.phase = 'finishing';
+      assembly.finish.abort();
+      break;
     case 'cancelAssembly':
+      if (message.jobId && assembly?.progress.id !== message.jobId) break;
       if (assembly && Number.isInteger(message.tabId) && message.tabId !== assembly.progress.tabId) {
         throw new Error('当前下载来自另一个标签页。');
       }

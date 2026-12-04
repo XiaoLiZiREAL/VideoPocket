@@ -83,8 +83,14 @@ function observe(response) {
   const {frameId, documentId, timeStamp} = response;
   change(response.tabId, state => {
     if (timeStamp < (state.cutoffs[frameId] || 0)) return state;
+    const prior = item.kind === 'hls' && state.entries.find(e => e.frameId === frameId &&
+      e.documentId === documentId && e.url === item.url);
     const others = state.entries.filter(e => !(e.frameId === frameId && e.url === item.url));
     const entry = {...item, frameId, documentId, timeStamp};
+    if (prior) {
+      const previous = timeStamp - prior.timeStamp >= 250 ? prior.timeStamp : prior.previousTimeStamp;
+      if (Number.isFinite(previous)) entry.previousTimeStamp = previous;
+    }
     return {...state, entries: [...others, entry].slice(-maxResponses)};
   });
 }
@@ -310,6 +316,7 @@ export async function getMedia(tabId, checkRecording = false, clicked) {
       }
       const fallback = current.title || '网页视频';
       const title = video.title || (current.videos.length === 1 ? fallback : displayName(item.url, fallback));
+      if (item.kind === 'hls' && video.liveTimeline === true) item.live = true;
       add(item, title, video, videoRank(video) + 200);
     }
     // Inference belongs to this document. A manifest entry alone cannot distinguish
@@ -321,8 +328,9 @@ export async function getMedia(tabId, checkRecording = false, clicked) {
     for (const observation of current.playlists || []) {
       const item = classify(typeof observation === 'string' ? observation : observation.url, observation.type);
       if (!item || (item.kind !== 'hls' && item.kind !== 'dash')) continue;
-      const timeStamp = Math.max(observation.timeStamp || 0, distinct.get(item.url)?.timeStamp || 0);
-      distinct.set(item.url, {...item, timeStamp});
+      const network = distinct.get(item.url);
+      const timeStamp = Math.max(observation.timeStamp || 0, network?.timeStamp || 0);
+      distinct.set(item.url, {...network, ...item, timeStamp});
     }
     const manifests = [...distinct.values()];
     const cutoff = Math.max(sole?.sourceStarted || 0,state.cutoffs[0] || 0,state.cutoffs[frame.frameId] || 0);
@@ -332,7 +340,8 @@ export async function getMedia(tabId, checkRecording = false, clicked) {
       e.documentId && e.documentId === frame.documentId && e.timeStamp >= cutoff && (!bound || bound.accepts(e.url)))
       .map(({url,timeStamp,range}) => ({url,timeStamp,range}));
     const manifestEvidence = [
-      ...manifests.map(({url,timeStamp}) => ({url,timeStamp})),
+      ...manifests.map(({url,timeStamp,previousTimeStamp}) =>
+        ({url,timeStamp,playlist:true,previousTimeStamp:previousTimeStamp >= cutoff ? previousTimeStamp : undefined})),
       ...segmentRequests, ...ranges
     ];
     const choices = [
@@ -347,6 +356,9 @@ export async function getMedia(tabId, checkRecording = false, clicked) {
         ? '来源 ' + (index + 1) + ' · ' + sourceLabel(url)
         : (sole?.title || current.title || '网页视频');
       const scope = {inferred:true, frameId:frame.frameId, documentId:frame.documentId, manifestEvidence};
+      if (kind === 'hls' && current.videos.length === 1 && sole?.playing && sole.liveTimeline === true) {
+        scope.liveTimeline = true;
+      }
       if (sole?.url) scope.playerSrc = sole.url;
       if (bound) scope.boundPoster = bound.video.poster;
       if (index === 0 && checkHlsGroup) {

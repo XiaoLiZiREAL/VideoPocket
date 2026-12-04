@@ -27,7 +27,7 @@ function drawNotice() {
   box.hidden = !latest?.message;
   box.firstElementChild.textContent = latest?.message || "";
   box.classList.toggle("error", !!latest?.failed);
-  el("showfile").hidden = !(latest?.id != null && !latest.failed && latest.message === "已保存到下载文件夹");
+  el("showfile").hidden = !(latest?.id != null && !latest.failed && latest.message.startsWith("已保存到下载文件夹"));
 }
 
 function label(item) {
@@ -45,6 +45,7 @@ function draw() {
   const item = media.items.find(it => it.url === selectedUrl) || media.items[0];
   const recording = state.recording;
   const assembly = state.assembly;
+  const finishLive = () => perform("FINISH_LIVE", {jobId: assembly.id, ownerTabId: assembly.tabId});
   const recordLabel = media.recordTarget ? "录到片尾并保存" : "录制当前标签页";
   const recordAction = () => perform("RECORD", {target: media.recordTarget});
   let mode = "idle", title, desc, action, caption, symbol;
@@ -59,6 +60,15 @@ function draw() {
     caption = recording.phase === "saving" ? "正在保存…" : "停止并保存";
     symbol = "■";
     action = recording.phase === "recording" ? () => perform("STOP", {captureId: recording.captureId}) : null;
+    if (assembly?.phase === "live") extra.push(["停止并保存直播", finishLive]);
+  } else if (assembly?.live) {
+    const seconds = Math.max(0, Math.floor(assembly.seconds || 0));
+    title = assembly.phase === "live" ? "正在保存直播" : "正在生成直播文件…";
+    const elapsed = Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0");
+    desc = (assembly.title || "直播") + (assembly.done ? " · 已接收 " + elapsed : " · 正在等待首段画面");
+    caption = assembly.phase === "live" ? "停止并保存" : "正在保存…";
+    symbol = "■";
+    action = assembly.phase === "live" ? finishLive : null;
   } else if (assembly) {
     title = assembly.tabId === tab?.id ? "正在合并分段视频" : "另一个标签页正在合并视频";
     desc = (assembly.title || "视频") + (assembly.total ? " · " + assembly.done + " / " + assembly.total + " 段" : " · 正在读取播放列表");
@@ -70,7 +80,7 @@ function draw() {
       bar.setAttribute("aria-valuenow", String(percent));
     }
     caption = assembly.phase === "saving" ? "正在交给浏览器保存…" : "取消这段视频的合并";
-    action = assembly.phase === "saving" ? null : () => perform("CANCEL_ASSEMBLY");
+    action = assembly.phase === "saving" ? null : () => perform("CANCEL_ASSEMBLY", {jobId: assembly.id});
   } else if (loading) {
     title = "正在查找视频…"; desc = ""; caption = "正在查找…";
   } else if (!pageOK) {
@@ -90,7 +100,7 @@ function draw() {
     }
   } else if (item) {
     mode = "ready"; title = item.title || tab.title || "当前视频"; desc = label(item);
-    caption = isSegmented(item) ? "下载完整视频" : "下载视频";
+    caption = item.live ? "开始保存直播" : isSegmented(item) ? "下载完整视频" : "下载视频";
     symbol = "↓"; action = () => perform("SAVE", {url: item.url});
     if (!media.protected) extra.push([recordLabel, recordAction]);
   } else {
@@ -120,6 +130,7 @@ function draw() {
     }
     extras.dataset.labels = JSON.stringify(extra.map(x => x[0]));
   }
+  [...extras.children].forEach((button, index) => { button.onclick = extra[index][1]; });
   el("sources").hidden = !["ready","choose"].includes(mode) || (mode !== "choose" && media.items.length < 2);
   el("sources").querySelector("summary").textContent = mode === "choose" ? "选择来源直接下载" : "本页其他视频";
   drawNotice();

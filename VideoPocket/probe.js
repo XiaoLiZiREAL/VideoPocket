@@ -20,6 +20,7 @@
   let hudKnown = false;
   let hudHidden = false;
   let hudQuery;
+  let pageJob;
 
   function httpAddress(value) {
     if (!value || value.length > 16384) return '';
@@ -52,6 +53,12 @@
     }
   }
   document.addEventListener('loadstart', loadStarted, true);
+  function rememberDuration(event) {
+    const v = event.target;
+    if (event.isTrusted && v instanceof HTMLVideoElement && v.readyState >= 2 &&
+        Number.isFinite(v.duration) && v.duration > 0 && !timelines.has(v)) timelines.set(v, v.duration);
+  }
+  document.addEventListener('durationchange', rememberDuration, true);
   function movingTimeline(video) {
     if (!Number.isFinite(video.duration) || video.duration <= 0) return true;
     if (video.seekable.length && video.seekable.start(0) > 1) return true;
@@ -66,6 +73,7 @@
     watched.add(video);
     video.addEventListener('encrypted', notifyProtected);
     video.addEventListener('loadstart', loadStarted);
+    video.addEventListener('durationchange', rememberDuration);
     video.addEventListener('emptied', () => encrypted.delete(video));
   }
 
@@ -227,6 +235,8 @@
       const inspect = source.url.startsWith('blob:') && (blobChecks.has(source.url) || ++blobCount <= 32);
       const ext = inspect ? await blobFormat(video, source.url) : '';
       const decoded = video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0 && !video.error;
+      if (decoded && Number.isFinite(video.duration) && video.duration > 0 && !timelines.has(video)) timelines.set(video, video.duration);
+      const liveTimeline = decoded && (video.duration === Infinity || video.duration > (timelines.get(video) ?? Infinity) + 2);
       const handle = video.srcObject && Object.prototype.toString.call(video.srcObject) === '[object MediaSourceHandle]';
       const selected = source.url === video.currentSrc;
       const fileHeader = inspect ? await blobChecks.get(source.url) : undefined;
@@ -240,7 +250,7 @@
         !movingTimeline(video) && width >= 100 && height >= 64;
       if (canWatchEnd && !recordKeys.has(video)) recordKeys.set(video, nextRecordKey++);
       return {
-        visiblePlayback, recordKey: canWatchEnd ? recordKeys.get(video) : null,
+        visiblePlayback, liveTimeline, recordKey: canWatchEnd ? recordKeys.get(video) : null,
         poster: /^https:\/\/pbs\.twimg\.com\/(?:amplify_video|ext_tw_video)_thumb\//.test(video.poster) ? video.poster.split(/[?#]/,1)[0] : '',
         ...source, blobExt: ext && mediaSource(video).url === source.url ? ext : '', mseLike,
         sourceStarted: loadTimes.get(video) || 0,
@@ -367,13 +377,64 @@
     feedbackTimer = setTimeout(() => { notice.textContent = ''; feedbackTimer = null; schedulePointer(); }, 3300);
   }
 
+  function jobLabel(video) {
+    if (pageJob?.video !== video || pageJob.source !== mediaSource(video).url || pageJob.stream !== video.srcObject) return '';
+    if (pageJob.phase === 'live') return '停止并保存';
+    if (pageJob.phase === 'saving' || pageJob.phase === 'finishing') return '正在保存…';
+    return pageJob.total ? '保存中 ' + Math.floor(100 * pageJob.done / pageJob.total) + '%' : '正在读取…';
+  }
+
+  function trackJob(id, video, source, stream) {
+    const watch = {id, video, source, stream, finalChecks:0};
+    pageJob = watch;
+    async function poll() {
+      if (pageJob !== watch) return;
+      if (!video.isConnected || source !== mediaSource(video).url || stream !== video.srcObject) {
+        pageJob = null;
+        chrome.runtime.sendMessage({type:'PAGE_FINISH_LIVE', jobId:id, sourceClosed:true}).catch(() => {});
+        return;
+      }
+      let result;
+      try { result = await chrome.runtime.sendMessage({type:'PAGE_JOB', jobId:id}); }
+      catch { /* A superseded extension context cannot receive further updates. */ }
+      if (pageJob !== watch) return;
+      if (!result?.job) {
+        if (result?.ok && !result.message && ++watch.finalChecks <= 2) {
+          setTimeout(poll, 350);
+          return;
+        }
+        pageJob = null;
+        if (activeVideo === video) {
+          show(video);
+          if (result?.message || result?.error) showMessage(result.message || result.error);
+        }
+        return;
+      }
+      Object.assign(watch, result.job);
+      if (activeVideo === video && !hudHidden) show(video);
+      setTimeout(poll, 850);
+    }
+    void poll();
+  }
+
   async function clicked(event) {
     if (hudHidden || !event.isTrusted || !activeVideo?.isConnected || button.disabled) return;
     const video = activeVideo;
+    const source = mediaSource(video).url;
+    const stream = video.srcObject;
     button.disabled = true;
     try {
       if (protectedVideo(video)) {
         showMessage('此视频使用了播放保护');
+        return;
+      }
+      if (jobLabel(video)) {
+        if (pageJob.phase === 'live') {
+          const current = pageJob;
+          const result = await chrome.runtime.sendMessage({type:'PAGE_FINISH_LIVE', jobId:current.id});
+          if (result?.ok && pageJob === current) current.phase = 'finishing';
+          showMessage(result?.error || '正在生成直播文件…');
+        } else showMessage('正在保存，可在视频口袋里查看进度');
         return;
       }
       let url = explicitUrl(video);
@@ -384,6 +445,7 @@
       if (!url) showMessage('正在查找这条视频…');
       const response = await chrome.runtime.sendMessage(url ? {type: 'PAGE_SAVE', url} :
         {type: 'PAGE_SAVE_CURRENT', playerSrc: mediaSource(video).url});
+      if (response?.jobId) trackJob(response.jobId, video, source, stream);
       if (video === activeVideo) {
         showMessage(response?.message || response?.error || (response?.ok ? '已提交' : '请打开工具栏中的扩展查看'));
       }
@@ -453,7 +515,7 @@
     if (overlay.parentNode !== mount) mount.append(overlay);
     if (activeVideo !== video) notice.textContent = '';
     activeVideo = video;
-    button.lastElementChild.textContent = explicitUrl(video) ? '下载视频' : '保存视频';
+    button.lastElementChild.textContent = jobLabel(video) || (explicitUrl(video) ? '下载视频' : '保存视频');
     overlay.style.setProperty('display', 'block', 'important');
     overlay.style.setProperty('left', Math.max(left + 4, right - overlay.offsetWidth - 10) + 'px', 'important');
     overlay.style.setProperty('top', top + 10 + 'px', 'important');
