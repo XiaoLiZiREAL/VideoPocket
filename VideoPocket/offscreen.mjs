@@ -2,6 +2,8 @@ import {saveHls, matchHlsEvidence, matchHlsGroup, checkHlsCompatibility} from '.
 import {saveDash, saveDeclaredPair, canReadDeclaredPair, matchDashEvidence} from './dash.mjs';
 import {TabRecording,createRecordingSink} from './tab-recording.mjs';
 import {readTikTokFile} from './tiktok.mjs';
+import {resolveStreamableFile} from './streamable.mjs';
+import {readCompleteMp4} from './mp4-file.mjs';
 import {transmuxTs} from './ts-mp4.mjs';
 import {PlayerRecordingSink} from './player-recording-sink.mjs';
 import {LiveStorageError} from './live-hls.mjs';
@@ -9,6 +11,7 @@ import {LiveStorageError} from './live-hls.mjs';
 let recordingJob = null;
 let assembly = null;
 const files = new Map();
+const streamableTransfers = new Set();
 
 function status() {
   return {
@@ -46,6 +49,7 @@ async function handOff({blob, clean}, tabId, title, ext, jobId, warning) {
   try {
     const reply = await tellWorker({type: 'ENGINE_FILE', tabId, title, url, ext, jobId, warning});
     if (!reply?.ok) throw new Error(reply?.error || '浏览器未接受保存请求，请检查下载设置。');
+    return reply.id;
   } catch (error) {
     await release(url);
     throw error;
@@ -234,6 +238,12 @@ async function matchManifest({kind, url, evidence, duration, compatibilityOnly, 
   }
 }
 
+async function saveStreamable({page,tabId}) {
+  const {url,title}=await resolveStreamableFile(page);
+  const file=await readCompleteMp4(url,createRecordingSink,{redirect:'error',referrerPolicy:'no-referrer'});
+  return handOff({blob:new Blob([file.blob],{type:'video/mp4'}),clean:file.clean},tabId,title,'mp4');
+}
+
 async function handle(message) {
   switch (message.action) {
     case 'saveTikTok': {
@@ -282,6 +292,16 @@ async function handle(message) {
 
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
   if (message?.to !== 'engine' || sender.id !== chrome.runtime.id || sender.tab) return;
+  if (message.action === 'saveStreamable') {
+    const key=message.tabId+'|'+message.page;
+    if (!streamableTransfers.has(key)) {
+      streamableTransfers.add(key);
+      void saveStreamable(message).catch(error=>notice(message.tabId,error.message || 'Streamable 视频下载失败。',true))
+        .finally(()=>streamableTransfers.delete(key));
+    }
+    respond({ok:true,accepted:true});
+    return;
+  }
   if (message.action === 'matchManifest') {
     matchManifest(message).then(result => respond({ok: true, ...result}));
     return true;

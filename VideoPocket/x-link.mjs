@@ -1,4 +1,5 @@
 import {parseXPostLink, publicWidgetUrl, readXWidgetItems} from './x-widget-source.mjs';
+import {streamablePage} from './streamable.mjs';
 
 const form = document.getElementById('x-link-form');
 const input = document.getElementById('x-link-input');
@@ -78,12 +79,23 @@ async function findPost(page) {
   reset();
   const post = parseXPostLink(page ? page.url : input.value);
   document.getElementById(page ? 'x-current-result' : 'x-links').append(choices,status);
-  if (!post) { status.textContent = '请粘贴包含 /status/ 的 X 帖子链接。'; input.focus(); return; }
+  const clip=!page && streamablePage(input.value);
+  if (!post && !clip) { status.textContent = '请粘贴 X 帖子的完整链接（包含 /status/），或 Streamable 视频链接。'; input.focus(); return; }
   const version = generation;
   active = new AbortController();
   submit.disabled = true;
-  status.textContent = '正在读取公开帖子，请保持面板打开…';
+  status.textContent = clip ? '正在读取链接…' : '正在读取公开帖子，请保持面板打开…';
   try {
+    if (clip) {
+      input.disabled=true;
+      try {
+        const [tab]=await chrome.tabs.query({active:true,lastFocusedWindow:true});
+        const reply=await chrome.runtime.sendMessage({type:'STREAMABLE_LINK_SAVE',tabId:tab?.id,page:clip});
+        if (!reply?.ok || !reply.accepted) throw Error(reply?.error || '下载未开始，请重试。');
+        if (generation===version) status.textContent='已开始下载，可以关闭面板。';
+      } finally { input.disabled=false; }
+      return;
+    }
     const source = await waitForPublicPlayer(post.postId, active.signal);
     const items = await readXWidgetItems(publicWidgetUrl(post.postId), source);
     if (generation !== version) return;

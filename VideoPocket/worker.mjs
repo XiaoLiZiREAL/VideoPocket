@@ -7,6 +7,7 @@ import {resolveTikTokFile} from "./tiktok.mjs";
 import {bindBlueskyVideo, resolveBlueskyFile} from "./bsky.mjs";
 import {saveWeiboFile} from "./weibo.mjs";
 import {getTedMedia} from "./ted.mjs";
+import {streamablePage} from "./streamable.mjs";
 import {resolveCctvPublicSource} from "./cctv.mjs";
 import {isKnownHlsProbeUrl} from "./ts-compatibility.mjs";
 
@@ -498,6 +499,21 @@ async function handlePopup(msg) {
   const tabId = msg.tabId;
   if (!Number.isInteger(tabId)) throw new Error("请先打开要保存的视频页面。");
   switch (msg.type) {
+    case "STREAMABLE_LINK_SAVE": {
+      const page=streamablePage(msg.page);
+      if (!page) throw Error('请输入完整的 Streamable 视频链接。');
+      const key='streamable|'+tabId+'|'+page;
+      if (starting.has(key)) throw Error('这段视频正在下载。');
+      starting.add(key);
+      try {
+        await ensureEngine();
+        await notice(tabId,'正在下载 Streamable 视频。');
+        return await engine('saveStreamable',{page,tabId});
+      } catch (error) {
+        await notice(tabId,error.message || 'Streamable 视频下载失败。',true);
+        throw error;
+      } finally { starting.delete(key); }
+    }
     case "X_LINK_SAVE": {
       const key = 'public-x|' + tabId + '|' + msg.postId + '|' + msg.index;
       if (starting.has(key)) throw new Error('这段视频正在下载。');
