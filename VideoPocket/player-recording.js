@@ -18,7 +18,38 @@
     } catch { return false; }
   }
 
-  async function start(video, {protectedVideo, isCurrent, onReady, onChunk, onFinish, videoOnly = false}) {
+  function canRewind(video) {
+    return !video.loop && Number.isFinite(video.duration) && video.duration > 0 &&
+      video.seekable.length > 0 && video.seekable.start(0) <= 0.05;
+  }
+
+  async function rewind(video, signal) {
+    const unavailable = () => Object.assign(new Error('播放器未能回到开头，可以选择从当前进度录制。'),{code:'PLAYER_REWIND_UNAVAILABLE'});
+    signal.throwIfAborted();
+    if (!canRewind(video)) throw unavailable();
+    const listeners = new AbortController();
+    let timer;
+    try {
+      await new Promise((resolve, reject) => {
+        const failed = () => reject(unavailable());
+        const positioned = () => {
+          // A quality switch can report seeked before a decoded opening frame is ready.
+          if (video.seeking || video.readyState < 2) return;
+          if (video.currentTime <= 0.15) resolve();
+          else failed();
+        };
+        signal.addEventListener('abort',() => reject(signal.reason),{signal:listeners.signal});
+        for (const name of ['seeked','loadeddata','canplay','playing']) {
+          video.addEventListener(name,positioned,{signal:listeners.signal});
+        }
+        timer = setTimeout(failed,5000);
+        video.currentTime = 0;
+        if (!video.seeking) positioned();
+      });
+    } finally { clearTimeout(timer); listeners.abort(); }
+  }
+
+  async function start(video, {protectedVideo, isCurrent, onReady, onChunk, onFinish, videoOnly = false, fromStart = false, startSignal, rewindAllowed}) {
     const protectedNow = () => !!video.mediaKeys || protectedVideo(video);
     if (protectedNow()) throw new Error('这个播放器已启用播放保护。');
     if (!canOffer(video)) throw new Error('浏览器无法单独录制当前播放器。' + fallback);
@@ -177,8 +208,18 @@
     try {
       await onReady();
       reserved = true;
+      startSignal?.throwIfAborted();
       if (stopped || protectedNow() || !sameSource() || audioAppeared() || video.paused || video.ended) {
         throw new Error('播放器状态已变化，请在要保存的视频上重新点击。');
+      }
+      if (fromStart) {
+        if (rewindAllowed && !rewindAllowed()) throw Object.assign(new Error('视频已无法回到开头，可以从当前进度录制。'),{code:'PLAYER_REWIND_UNAVAILABLE'});
+        const signal = startSignal ? AbortSignal.any([events.signal,startSignal]) : events.signal;
+        await rewind(video,signal);
+        startSignal?.throwIfAborted();
+        if (stopped || protectedNow() || !sameSource() || audioAppeared() || video.paused || video.ended) {
+          throw new Error('播放器状态已变化，请重新选择视频。');
+        }
       }
       started = lastData = performance.now();
       recorder.start(500);
@@ -195,10 +236,11 @@
       return {stop:() => stop(), discard:() => stop({discardFile:true}), done};
     } catch (error) {
       discard = true;
+      if (!note) note = startSignal?.aborted ? '录制已取消。' : error.message;
       if (reserved) await finish();
       else {events.abort(); releaseTracks();}
       throw error;
     }
   }
-  globalThis.videoPocketPlayerRecording = Object.freeze({canOffer,start});
+  globalThis.videoPocketPlayerRecording = Object.freeze({canOffer,canRewind,start});
 })();

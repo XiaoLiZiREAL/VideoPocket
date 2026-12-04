@@ -286,7 +286,7 @@ export async function getMedia(tabId, checkRecording = false, clicked) {
     const {video, frame} = playing[0];
     const owner = {documentId:frame.documentId, frameId:frame.frameId};
     if (video.recordKey) result.recordTarget = {...owner,key:video.recordKey};
-    if (video.playerRecordKey) result.playerRecordTarget = {...owner,key:video.playerRecordKey};
+    if (video.playerRecordKey) result.playerRecordTarget = {...owner,key:video.playerRecordKey,...(video.playerCanRewind ? {canRewind:true} : {})};
   }
   for (const [i, snapshot] of snapshots.entries()) {
     if (!snapshot?.videos?.length) continue;

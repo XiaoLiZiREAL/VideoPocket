@@ -10,6 +10,7 @@ let pageOK = false;
 let selectedUrl;
 let failedPlayerTarget;
 let pictureOnlyTarget;
+let failedRewindTarget;
 let refreshSequence = 0;
 
 async function send(type, extra) {
@@ -135,6 +136,9 @@ function draw() {
       desc = videoOnly ? "只想保存画面，点下方按钮。还要录网页上的声音，可选「录制整个标签页」。" : "只保存播放器的画面和声音，从当前进度开始。";
       caption = videoOnly ? "只录画面" : "录制这条视频"; symbol = "●";
       action = () => perform("RECORD_PLAYER",{target,videoOnly});
+      if (target.canRewind && (target.key !== failedRewindTarget?.key || target.documentId !== failedRewindTarget?.documentId)) {
+        extra.push([videoOnly ? "从头只录画面" : "从头录制",() => perform("RECORD_PLAYER",{target,videoOnly,fromStart:true})]);
+      }
       extra.push(["录制整个标签页",recordAction]);
     }
   }
@@ -224,6 +228,10 @@ async function perform(type, extra) {
     const audioAvailable = type === "RECORD_PLAYER" && e.code === "PLAYER_AUDIO_AVAILABLE";
     if (pictureAvailable) pictureOnlyTarget = extra.target;
     else if (audioAvailable) feedback(e.message);
+    else if (type === "RECORD_PLAYER" && e.code === "PLAYER_REWIND_UNAVAILABLE") {
+      failedRewindTarget = extra.target;
+      if (extra.videoOnly) pictureOnlyTarget = extra.target;
+    }
     else if (type === "RECORD_PLAYER") failedPlayerTarget = extra.target;
     if (!pictureAvailable && !audioAvailable) feedback(e.message, true);
     await updateState().catch(() => {});
@@ -232,7 +240,7 @@ async function perform(type, extra) {
   }
 }
 
-el("refresh").onclick = () => { selectedUrl = null; failedPlayerTarget = null; pictureOnlyTarget = null; localNotice = null; refresh(); };
+el("refresh").onclick = () => { selectedUrl = null; failedPlayerTarget = null; pictureOnlyTarget = null; failedRewindTarget = null; localNotice = null; refresh(); };
 el("showfile").onclick = () => perform("SHOW_FILE");
 
 try {

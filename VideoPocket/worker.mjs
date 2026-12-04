@@ -389,9 +389,10 @@ async function handlePopup(msg) {
       if (media.protected || !target || target.key !== msg.target?.key || target.documentId !== msg.target?.documentId) {
         throw new Error("播放器已变化，请重新播放后刷新视频口袋。");
       }
-      const result = await chrome.tabs.sendMessage(tabId, {type:"VP_START_PLAYER", key:target.key, videoOnly:msg.videoOnly === true},
+      if (msg.fromStart === true && !target.canRewind) return {ok:false,code:'PLAYER_REWIND_UNAVAILABLE',error:'播放器无法回到开头，可以从现在开始录制。'};
+      const result = await chrome.tabs.sendMessage(tabId, {type:"VP_START_PLAYER", key:target.key, videoOnly:msg.videoOnly === true, fromStart:msg.fromStart === true},
         {documentId:target.documentId}).catch(() => null);
-      if (result?.code === "PLAYER_VIDEO_ONLY_AVAILABLE" || result?.code === "PLAYER_AUDIO_AVAILABLE") {
+      if (["PLAYER_VIDEO_ONLY_AVAILABLE","PLAYER_AUDIO_AVAILABLE","PLAYER_REWIND_UNAVAILABLE"].includes(result?.code)) {
         return {ok:false, error:result.error, code:result.code};
       }
       if (!result?.ok) throw new Error(result?.error || "播放器已关闭，请重新播放后再试。");

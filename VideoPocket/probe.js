@@ -13,6 +13,7 @@
   let activeVideo;
   let overlay;
   let button;
+  let rewindButton;
   let notice;
   let feedbackTimer;
   let pointerX;
@@ -273,7 +274,8 @@
         playerRecordKey = target.key;
       }
       return {
-        visiblePlayback, liveTimeline, playerRecordKey, recordKey: canWatchEnd ? recordKeys.get(video) : null,
+        visiblePlayback, liveTimeline, playerRecordKey, playerCanRewind:!!playerRecordKey && canRecordFromStart(video),
+        recordKey: canWatchEnd ? recordKeys.get(video) : null,
         poster: /^https:\/\/pbs\.twimg\.com\/(?:amplify_video|ext_tw_video)_thumb\//.test(video.poster) ? video.poster.split(/[?#]/,1)[0] : '',
         ...source, blobExt: ext && mediaSource(video).url === source.url ? ext : '', mseLike,
         sourceStarted: loadTimes.get(video) || 0,
@@ -377,7 +379,7 @@
       videosIn(document,videos);
       const video = videos.find(v => playerTargets.get(v)?.key === message.key);
       if (!video) { respond({ok:false,error:'播放器已切换，请刷新后再录制。'}); return; }
-      startPlayerCapture(video,playerTargets.get(video).stamp,message.videoOnly === true).then(() => respond({ok:true}),
+      startPlayerCapture(video,playerTargets.get(video).stamp,message.videoOnly === true,message.fromStart === true).then(() => respond({ok:true}),
         error => respond({ok:false,error:error.message,code:error.code}));
       return true;
     }
@@ -391,6 +393,7 @@
       if (!playerCapture || playerCapture.id !== message.captureId) { respond({ok:false}); return; }
       const capture = playerCapture;
       capture.stopRequested = true;
+      capture.startController.abort(new DOMException('录制已取消。','AbortError'));
       capture.discardRequested ||= message.discard === true;
       if (capture.session) {
         if (capture.discardRequested) capture.session.discard();
@@ -475,7 +478,11 @@
     return result;
   }
 
-  async function startPlayerCapture(video, stamp = recordingOffers.get(video), videoOnly = false) {
+  function canRecordFromStart(video) {
+    return globalThis.videoPocketPlayerRecording?.canRewind(video) && !movingTimeline(video);
+  }
+
+  async function startPlayerCapture(video, stamp = recordingOffers.get(video), videoOnly = false, fromStart = false) {
     const recorder = globalThis.videoPocketPlayerRecording;
     if (!sameVideo(video,stamp) || !recorder?.canOffer(video) || playerCapture) {
       throw new Error('请重新选择正在播放的视频。');
@@ -483,14 +490,18 @@
     if (videoOnly && (!recordingOffers.get(video)?.videoOnly || !sameVideo(video,recordingOffers.get(video)))) {
       throw new Error('播放器已变化，请重新选择录制方式。');
     }
+    if (fromStart && !canRecordFromStart(video)) throw Object.assign(new Error('当前视频无法回到开头，可以从现在开始录制。'),{code:'PLAYER_REWIND_UNAVAILABLE'});
     recordingOffers.delete(video);
     const id = localId();
-    const capture = {id, video, stamp};
+    const capture = {id, video, stamp, startController:new AbortController()};
     playerCapture = capture;
     let nextIndex = 0;
     try {
       capture.session = await recorder.start(video, {
         videoOnly,
+        fromStart,
+        startSignal:capture.startController.signal,
+        rewindAllowed:() => canRecordFromStart(video),
         protectedVideo:() => protectedVideo(video),
         isCurrent:() => sameVideo(video,stamp),
         async onReady() {
@@ -530,13 +541,15 @@
         recordingOffers.set(video,{...stamp,videoOnly:true});
       } else if (error.code === 'PLAYER_AUDIO_AVAILABLE' && sameVideo(video,stamp) && !protectedVideo(video)) {
         recordingOffers.set(video,{...stamp,videoOnly:false});
+      } else if (fromStart && sameVideo(video,stamp) && !protectedVideo(video)) {
+        recordingOffers.set(video,{...stamp,videoOnly,noRewind:error.code === 'PLAYER_REWIND_UNAVAILABLE'});
       }
       if (activeVideo === video) show(video);
       throw error;
     }
     if (activeVideo === video && playerCapture === capture) {
       show(video);
-      showMessage(videoOnly ? '正在只录画面。要结束，点「停止并保存」。' : '只录这条视频，从现在开始。想提前结束，点「停止并保存」。');
+      showMessage(fromStart ? '已从开头录制，播完自动保存。' : videoOnly ? '正在只录画面。要结束，点「停止并保存」。' : '只录这条视频，从现在开始。想提前结束，点「停止并保存」。');
     }
   }
 
@@ -586,6 +599,8 @@
     const source = mediaSource(video).url;
     const stream = video.srcObject;
     const stamp = sourceStamp(video);
+    const fromStart = event.currentTarget === rewindButton;
+    if (fromStart && (!sameVideo(video,recordingOffers.get(video)) || !canRecordFromStart(video) || playerCapture)) return;
     pendingClicks.add(video);
     button.setAttribute('aria-disabled','true');
     try {
@@ -595,13 +610,14 @@
       }
       if (playerCapture?.video === video) {
         playerCapture.stopRequested = true;
+        playerCapture.startController.abort(new DOMException('录制已取消。','AbortError'));
         playerCapture.session?.stop();
         show(video);
         return;
       }
       if (sameVideo(video,recordingOffers.get(video))) {
         const offer = recordingOffers.get(video);
-        await startPlayerCapture(video,offer,offer.videoOnly === true);
+        await startPlayerCapture(video,offer,offer.videoOnly === true,fromStart);
         return;
       }
       if (jobLabel(video)) {
@@ -646,7 +662,7 @@
     const root = overlay.attachShadow({mode: 'closed'});
     const style = document.createElement('style');
     style.textContent =
-      ':host{color-scheme:light} button{display:flex;align-items:center;gap:6px;pointer-events:auto;' +
+      ':host{color-scheme:light}.actions{display:flex;flex-direction:column;align-items:flex-end;gap:4px}button[hidden]{display:none} button{display:flex;align-items:center;gap:6px;pointer-events:auto;' +
       'background:#143e37;color:white;border:1px solid #ffffff55;border-radius:9px;padding:7px 11px;' +
       'font:600 13px/18px system-ui,"Microsoft YaHei",sans-serif;cursor:pointer;box-shadow:0 2px 8px #0003}' +
       'button:hover,button:focus-visible{background:#205e51;outline:2px solid white;outline-offset:1px}' +
@@ -662,11 +678,21 @@
     icon.textContent = '↓';
     const label = document.createElement('span');
     button.append(icon, label);
+    rewindButton = document.createElement('button');
+    rewindButton.type = 'button';
+    rewindButton.hidden = true;
+    const actions = document.createElement('div');
+    actions.className = 'actions';
+    actions.append(button,rewindButton);
     notice = document.createElement('output');
     notice.setAttribute('aria-live', 'polite');
-    root.append(style, button, notice);
-    button.addEventListener('click', clicked);
-    button.addEventListener('blur', () => { if (!feedbackTimer) dismiss(); });
+    root.append(style, actions, notice);
+    for (const control of [button,rewindButton]) {
+      control.addEventListener('click',clicked);
+      control.addEventListener('blur',event => {
+        if (!feedbackTimer && !pendingClicks.has(activeVideo) && !actions.contains(event.relatedTarget)) dismiss();
+      });
+    }
     for (const eventName of ['click','pointerdown','pointerup','dblclick']) {
       root.addEventListener(eventName, e => e.stopPropagation());
     }
@@ -707,10 +733,13 @@
     else button.removeAttribute('aria-disabled');
     let label = jobLabel(video) || (explicitUrl(video) ? '下载视频' : '保存视频');
     const offer = recordingOffers.get(video);
+    rewindButton.hidden = !!playerCapture || !sameVideo(video,offer) || offer.noRewind || !canRecordFromStart(video);
+    rewindButton.textContent = offer?.videoOnly ? '从头只录画面' : '从头录制';
     if (sameVideo(video,offer)) label = offer.videoOnly ? '只录画面' : '录制这条视频';
     if (playerCapture?.video === video) label = playerCapture.stopRequested ? '正在保存…' : '停止并保存';
     button.lastElementChild.textContent = label;
     overlay.style.setProperty('display', 'block', 'important');
+    overlay.style.setProperty('max-width', Math.max(0,right-left-8) + 'px','important');
     overlay.style.setProperty('left', Math.max(left + 4, right - overlay.offsetWidth - 10) + 'px', 'important');
     overlay.style.setProperty('top', top + 10 + 'px', 'important');
   }
@@ -748,7 +777,7 @@
       const moved = pointerMoved;
       pointerMoved = false;
       const video = pointerX == null ? null : atPoint(document, pointerX, pointerY);
-      const keyboardFocus = document.activeElement === overlay && button?.matches(':focus-visible');
+      const keyboardFocus = document.activeElement === overlay && (button?.matches(':focus-visible') || rewindButton?.matches(':focus-visible'));
       if ((moved || (force && !keyboardFocus)) && video && video !== activeVideo) { show(video); return; }
       if (document.activeElement === overlay || (feedbackTimer && activeVideo)) {
         if (force || !activeVideo?.isConnected) show(activeVideo);
