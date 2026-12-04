@@ -1,5 +1,5 @@
 import {douyinPost} from './douyin.mjs';
-import {parseXPostLink,blueskyPostLink,redditLink,downloadCurrentPost} from './x-link.mjs';
+import {parseXPostLink,blueskyPostLink,redditLink,downloadCurrentPost,startMenuLink} from './x-link.mjs';
 
 const el = id => document.getElementById(id);
 const primary = el("primary");
@@ -302,6 +302,7 @@ el("showfile").onclick = () => perform("SHOW_FILE",{downloadId:Number(el("showfi
 
 try {
   [tab] = await chrome.tabs.query({active: true, lastFocusedWindow: true});
+  if(tab?.id)void startMenuLink(tab).catch(()=>{});
   pageOK = /^https?:\/\//.test(tab?.url || "");
   if (pageOK) el("host").textContent = new URL(tab.url).hostname;
   if (tab?.id && !pageOK) await updateState();

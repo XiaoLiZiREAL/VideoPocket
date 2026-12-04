@@ -1,3 +1,4 @@
+import {installLinkMenu} from './x-link-menu.mjs';
 import {douyinPost} from './douyin.mjs';
 import {weiboLink,inspectWeiboPost} from './weibo-link.mjs';
 import {redditLink,redditSource,redditPageSource} from './reddit.mjs';
@@ -1026,6 +1027,7 @@ chrome.runtime.onMessage.addListener((msg, sender, respond) => {
 });
 
 installBiliTabTracking();
+installLinkMenu();
 chrome.tabs.onRemoved.addListener(tabId => {
   pairChecks.delete(tabId);
   chrome.storage.session.remove(noticeKey(tabId)).catch(() => {});

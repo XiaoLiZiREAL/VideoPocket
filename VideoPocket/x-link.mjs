@@ -13,6 +13,7 @@ import {blueskyPostLink} from './bsky.mjs';
 import {biliShare} from './bili-share.mjs';
 import {shareAddress} from './share-text.mjs';
 import {mediaLink} from './media-link.mjs';
+import {consumeMenuLink} from './x-link-menu.mjs';
 
 const form = document.getElementById('x-link-form');
 const input = document.getElementById('x-link-input');
@@ -229,6 +230,14 @@ export function downloadCurrentPost(tab) {
   const post = parseXPostLink(tab.url);
   if ((!post && !douyinPost(tab.url) && !blueskyPostLink(tab.url) && !redditLink(tab.url)) || submit.disabled) return;
   return findPost({id:tab.id,url:tab.url,ordinal:post?.ordinal});
+}
+export async function startMenuLink(tab){
+  const version=generation;
+  if(await chrome.tabs.getCurrent())return;
+  const address=await consumeMenuLink(tab);
+  if(!address || generation!==version || submit.disabled || input.value)return;
+  document.getElementById('x-links').open=true;input.value=address;
+  return findPost(null,address);
 }
 form.addEventListener('submit', event => { event.preventDefault(); void findPost(); });
 input.addEventListener('input', reset);
