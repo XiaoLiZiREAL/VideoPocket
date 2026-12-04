@@ -31,8 +31,10 @@ function drawNotice() {
 }
 
 function label(item) {
-  return item.detail || (item.kind === "hls" ? "分段视频" : (item.ext || "视频文件").toUpperCase());
+  return item.detail || (isSegmented(item) ? "分段视频" : (item.ext || "视频文件").toUpperCase());
 }
+
+function isSegmented(item) { return ["dash", "hls", "bili"].includes(item.kind); }
 
 function minutes(start) {
   const seconds = Math.max(0, Math.floor((Date.now() - start) / 1000));
@@ -42,7 +44,7 @@ function minutes(start) {
 function draw() {
   const item = media.items.find(it => it.url === selectedUrl) || media.items[0];
   const recording = state.recording;
-  const hls = state.hls;
+  const assembly = state.assembly;
   let mode = "idle", title, desc, action, caption, symbol;
   const extra = [];
   const bar = el("progress");
@@ -54,38 +56,46 @@ function draw() {
     caption = recording.phase === "saving" ? "正在保存…" : "停止并保存";
     symbol = "■";
     action = recording.phase === "recording" ? () => perform("STOP") : null;
-  } else if (hls) {
-    title = hls.tabId === tab?.id ? "正在合并分段视频" : "另一个标签页正在合并视频";
-    desc = (hls.title || "视频") + (hls.total ? " · " + hls.done + " / " + hls.total + " 段" : " · 正在读取播放列表");
-    if (hls.total) {
+  } else if (assembly) {
+    title = assembly.tabId === tab?.id ? "正在合并分段视频" : "另一个标签页正在合并视频";
+    desc = (assembly.title || "视频") + (assembly.total ? " · " + assembly.done + " / " + assembly.total + " 段" : " · 正在读取播放列表");
+    if (assembly.needsPage) desc += "。请保持原视频网页打开。";
+    if (assembly.total) {
       bar.hidden = false;
-      bar.firstElementChild.style.width = Math.min(100, hls.done / hls.total * 100) + "%";
-      bar.setAttribute("aria-valuenow", String(Math.round(hls.done / hls.total * 100)));
+      const percent = Math.min(100, Math.round(assembly.done / assembly.total * 100));
+      bar.firstElementChild.style.width = percent + "%";
+      bar.setAttribute("aria-valuenow", String(percent));
     }
-    caption = hls.phase === "saving" ? "正在交给浏览器保存…" : "取消这段视频的合并";
-    action = hls.phase === "saving" ? null : () => perform("CANCEL_HLS");
+    caption = assembly.phase === "saving" ? "正在交给浏览器保存…" : "取消这段视频的合并";
+    action = assembly.phase === "saving" ? null : () => perform("CANCEL_ASSEMBLY");
   } else if (loading) {
     title = "正在查找视频…"; desc = ""; caption = "正在查找…";
   } else if (!pageOK) {
     title = "打开一个视频网页"; desc = "在播放视频的网页上点开视频口袋。"; caption = "等待视频网页";
-  } else if (media.protected) {
+  } else if (media.protected && !item) {
     title = "播放器已启用内容保护"; desc = "可以查看网站或播放器里的离线下载入口。"; caption = "受保护的视频";
   } else if (item?.ambiguous && !selectedUrl) {
-    mode = "choose"; title = "这个播放器有多个视频来源";
-    desc = "录制会保存从现在起正在播放的画面和声音。要直接下载文件，也可以在下方选一个来源。";
-    caption = "录制正在播放的画面"; symbol = "●";
-    action = () => perform("RECORD");
+    mode = "choose"; title = media.items.length > 1 ? "这个播放器有多个视频来源" : "选一下保存方式";
+    if (media.protected) {
+      desc = "这页还包含受保护的播放器。展开下方列表，可以选择其他已识别的视频。";
+      caption = "选择视频"; symbol = "↓";
+      action = () => { el("sources").open = true; el("choices").querySelector("button")?.focus(); };
+    } else {
+      desc = "录制会保存从现在起正在播放的画面和声音。要直接下载文件，也可以在下方选一个来源。";
+      caption = "录制正在播放的画面"; symbol = "●";
+      action = () => perform("RECORD");
+    }
   } else if (item) {
     mode = "ready"; title = item.title || tab.title || "当前视频"; desc = label(item);
-    caption = item.kind === "hls" ? "下载完整视频" : "下载视频";
+    caption = isSegmented(item) ? "下载完整视频" : "下载视频";
     symbol = "↓"; action = () => perform("SAVE", {url: item.url});
-    extra.push(["录制当前标签页…", () => recordingChoice()]);
+    if (!media.protected) extra.push(["录制当前标签页…", () => recordingChoice()]);
   } else {
     title = media.hasVideo ? "可以录制这段视频" : "先播放想保存的视频";
     desc = media.hasVideo ? "录制会保存从现在起的标签页画面和声音。录好后再点一次保存。" : "播放后点右上角刷新。也可以直接录制这个标签页的画面和声音。";
     caption = "开始录制当前标签页"; symbol = "●"; action = () => perform("RECORD");
   }
-  if (choosingRecording && !recording && !hls && item && pageOK && !media.protected) {
+  if (choosingRecording && !recording && !assembly && item && pageOK && !media.protected) {
     title = "从现在开始录制"; desc = "将保存当前标签页的画面和声音。保持视频播放，录好后从这里停止并保存。";
     caption = "开始录制当前标签页"; symbol = "●"; action = () => perform("RECORD");
     extra.splice(0, extra.length, ["返回下载", () => {choosingRecording = false; draw();}]);
@@ -110,7 +120,7 @@ function draw() {
     }
     extras.dataset.labels = JSON.stringify(extra.map(x => x[0]));
   }
-  el("sources").hidden = !["ready","choose"].includes(mode) || choosingRecording || media.items.length < 2;
+  el("sources").hidden = !["ready","choose"].includes(mode) || choosingRecording || (mode !== "choose" && media.items.length < 2);
   el("sources").querySelector("summary").textContent = mode === "choose" ? "选择来源直接下载" : "本页其他视频";
   drawNotice();
 }
@@ -153,6 +163,7 @@ async function refresh() {
     const [newMedia, newState] = await Promise.all([send("MEDIA"), send("STATUS")]);
     if (seq !== refreshSequence) return;
     media = newMedia; state = newState;
+    if (selectedUrl && !media.items.some(it => it.url === selectedUrl)) selectedUrl = null;
     drawChoices();
   } catch (e) { feedback(e.message, true); }
   finally {
@@ -171,7 +182,7 @@ async function perform(type, extra) {
     if (type === "RECORD") localNotice = null;
     else if (result.message && type !== "SAVE") feedback(result.message);
     await updateState();
-    if (type === "SAVE" && !state.notice && !state.hls && result.message) feedback(result.message);
+    if (type === "SAVE" && !state.notice && !state.assembly && result.message) feedback(result.message);
   } catch (e) {
     feedback(e.message, true);
     await updateState().catch(() => {});
@@ -196,7 +207,7 @@ try {
     polling = true;
     try {
       ticks++;
-      if (pageOK && ticks % 3 === 0 && !media.items.length && !state.recording && !state.hls) await refresh();
+      if (pageOK && ticks % 3 === 0 && !media.items.length && !state.recording && !state.assembly) await refresh();
       else { await updateState(); draw(); }
     } catch (e) { feedback(e.message, true); drawNotice(); }
     finally { polling = false; }

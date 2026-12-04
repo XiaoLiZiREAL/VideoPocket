@@ -1,14 +1,15 @@
-import {saveHls} from './hls.mjs';
+import {saveHls, matchHlsEvidence} from './hls.mjs';
+import {saveDash, saveDeclaredPair, canReadDeclaredPair, matchDashEvidence} from './dash.mjs';
 import {TabRecording} from './tab-recording.mjs';
 
 let recordingJob = null;
-let hlsJob = null;
+let assembly = null;
 const files = new Map();
 
 function status() {
   return {
     recording: recordingJob?.capture.status() ?? null,
-    hls: hlsJob ? {...hlsJob.progress} : null
+    assembly: assembly ? {...assembly.progress} : null
   };
 }
 
@@ -82,13 +83,41 @@ async function stopRecording({tabId}, discard) {
   if (error) throw new Error(error);
 }
 
-async function runHls(job, url) {
+// Extension messages serialize as JSON. Limit each browser-native range to
+// 2 MiB so a large video never travels through the extension as one message.
+async function readFromTab(token, {url, range}, limit, signal) {
+  const length = (range?.end ?? -1) - (range?.start ?? 0) + 1;
+  if (!Number.isSafeInteger(length) || length <= 0 || length > limit || length > 128 * 1024 * 1024) {
+    throw new Error('视频分段范围不完整，请刷新视频后重试。');
+  }
+  const result = new Uint8Array(length);
+  for (let offset = 0; offset < length;) {
+    signal.throwIfAborted();
+    const count = Math.min(length - offset, 2 * 1024 * 1024);
+    const start = range.start + offset;
+    const reply = await tellWorker({type: 'ENGINE_RANGE', token, url, range: {start, end: start + count - 1}});
+    if (!reply?.ok) throw new Error(reply?.error || '视频页面已关闭，请重新打开后重试。');
+    if (typeof reply.base64 !== 'string' || reply.base64.length !== Math.ceil(count / 3) * 4) {
+      throw new Error('网站返回的视频分段不完整，请重新播放后重试。');
+    }
+    const binary = atob(reply.base64);
+    if (binary.length !== count) throw new Error('视频分段长度发生变化，请重试。');
+    for (let i = 0; i < count; i++) result[offset + i] = binary.charCodeAt(i);
+    offset += count;
+  }
+  signal.throwIfAborted();
+  return result;
+}
+
+async function assemble(job, source) {
   const {signal} = job.control;
   const {tabId, title} = job.progress;
   let message, failed = false;
   try {
-    const file = await saveHls(url, {
+    const save = {dash: saveDash, hls: saveHls, bili: saveDeclaredPair}[job.progress.kind];
+    const file = await save(source, {
       signal,
+      readPage: job.pageToken ? (resource, limit) => readFromTab(job.pageToken, resource, limit, signal) : undefined,
       onProgress({done, total}) { Object.assign(job.progress, {done, total}); }
     });
     if (signal.aborted) {
@@ -101,17 +130,40 @@ async function runHls(job, url) {
     failed = !signal.aborted;
     message = failed ? error.message || '分段视频保存失败。' : '已取消分段视频下载。';
   } finally {
-    if (hlsJob === job) hlsJob = null;
-    if (message) notice(tabId, message, failed);
+    if (assembly === job) assembly = null;
+    if (job.pageToken) void tellWorker({type: 'ENGINE_RANGE_END', token: job.pageToken}).catch(() => {});
+    notice(tabId, message || '', failed);
   }
 }
 
-function startHls({tabId, title, url}) {
-  if (hlsJob) throw new Error('正在合并另一个视频，请等待完成或先取消。');
-  if (!Number.isInteger(tabId) || !/^https?:\/\//i.test(url)) throw new Error('视频地址无效，请重新播放后重试。');
-  const job = {control: new AbortController(), progress: {tabId, title, done: 0, total: 0, phase: 'fetching'}};
-  hlsJob = job;
-  void runHls(job, url);
+function startAssembly({tabId, title, url, kind, pair, pageToken}) {
+  if (assembly) throw new Error('正在合并另一个视频，请等待完成或先取消。');
+  if (!['dash', 'hls', 'bili'].includes(kind)) throw new Error('无法识别视频格式。');
+  if (!Number.isInteger(tabId) || (kind === 'bili' ? !pair : !/^https?:\/\//i.test(url))) {
+    throw new Error('视频地址无效，请重新播放后重试。');
+  }
+  const job = {control: new AbortController(), pageToken, progress: {
+    tabId, title, kind, needsPage: !!pageToken, done: 0, total: 0, phase: 'fetching'
+  }};
+  assembly = job;
+  void assemble(job, kind === 'bili' ? pair : url);
+}
+
+async function matchManifest({kind, url, evidence, duration}) {
+  const match = kind === 'dash' ? matchDashEvidence : matchHlsEvidence;
+  try {
+    const urls = new Set();
+    const ranges = new Map();
+    for (const item of evidence) {
+      urls.add(item.url);
+      if (!item.range) continue;
+      if (!ranges.has(item.url)) ranges.set(item.url, []);
+      ranges.get(item.url).push(item.range);
+    }
+    return {matched: await match(url, urls, duration, AbortSignal.timeout(4500), ranges)};
+  } catch (error) {
+    return {matched: false, protected: error.name === 'NotAllowedError'};
+  }
 }
 
 async function handle(message) {
@@ -120,13 +172,13 @@ async function handle(message) {
     case 'record': await startRecording(message); break;
     case 'stop': await stopRecording(message, false); break;
     case 'discard': await stopRecording(message, true); break;
-    case 'hls': startHls(message); break;
-    case 'cancelHls':
-      if (hlsJob && Number.isInteger(message.tabId) && message.tabId !== hlsJob.progress.tabId) {
+    case 'assemble': startAssembly(message); break;
+    case 'cancelAssembly':
+      if (assembly && Number.isInteger(message.tabId) && message.tabId !== assembly.progress.tabId) {
         throw new Error('当前下载来自另一个标签页。');
       }
-      if (hlsJob?.progress.phase === 'saving') throw new Error('文件已交给浏览器，请在下载记录中取消。');
-      hlsJob?.control.abort();
+      if (assembly?.progress.phase === 'saving') throw new Error('文件已交给浏览器，请在下载记录中取消。');
+      assembly?.control.abort();
       break;
     case 'release': await release(message.url); break;
     default: throw new Error('未知的保存操作。');
@@ -135,6 +187,17 @@ async function handle(message) {
 
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
   if (message?.to !== 'engine' || sender.id !== chrome.runtime.id || sender.tab) return;
+  if (message.action === 'matchManifest') {
+    matchManifest(message).then(result => respond({ok: true, ...result}));
+    return true;
+  }
+  if (message.action === 'checkPair') {
+    canReadDeclaredPair(message.pair).then(
+      readable => respond({ok: true, readable}),
+      () => respond({ok: true, readable: false})
+    );
+    return true;
+  }
   handle(message).then(
     () => respond({ok: true, ...status()}),
     error => respond({ok: false, error: error.message || '保存操作失败。', ...status()})

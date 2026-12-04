@@ -1,13 +1,16 @@
-import {getMedia, installDiscovery, savePageBlob} from "./discovery.mjs";
+import {getMedia, installDiscovery, savePageBlob, setCaptureHud} from "./discovery.mjs";
+import {getBiliMedia, readBiliPageRange} from "./bili.mjs";
 
 installDiscovery();
 
 const popupUrl = chrome.runtime.getURL("popup.html");
 const engineUrl = chrome.runtime.getURL("offscreen.html");
-const idle = {recording: null, hls: null};
+const idle = {recording: null, assembly: null};
 const finishing = new Map();
 const starting = new Set();
 const badgeUpdates = new Map();
+const captureStarts = new Set();
+const pairChecks = new Map();
 let creating;
 
 function fail(error) {
@@ -47,10 +50,12 @@ async function engineState() {
 function syncBadge(tabId) {
   const prior = badgeUpdates.get(tabId) || Promise.resolve();
   const update = prior.catch(() => {}).then(async () => {
-    const {recording} = await engineState();
+    const {recording, assembly} = await engineState();
     const active = recording?.tabId === tabId && recording.phase === "recording";
-    if (active) await chrome.action.setBadgeBackgroundColor({color: "#a3322e", tabId});
-    await chrome.action.setBadgeText({text: active ? "REC" : "", tabId});
+    const merging = assembly?.tabId === tabId;
+    await setCaptureHud(tabId, captureStarts.has(tabId) || recording?.tabId === tabId);
+    if (active || merging) await chrome.action.setBadgeBackgroundColor({color: active ? "#a3322e" : "#28554b", tabId});
+    await chrome.action.setBadgeText({text: active ? "REC" : merging ? "↓" : "", tabId});
   }).catch(() => {}).finally(() => {
     if (badgeUpdates.get(tabId) === update) badgeUpdates.delete(tabId);
   });
@@ -70,6 +75,34 @@ function filename(title, ext) {
 
 function noticeKey(tabId) { return "notice:" + tabId; }
 function taskKey(id) { return "download:" + id; }
+
+async function addressDigest(address) {
+  const bytes = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(address)));
+  return Array.from(bytes, b => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function allowPageRead(tabId, item) {
+  const token = crypto.randomUUID();
+  const urls = await Promise.all([item.pair.video.url, item.pair.audio.url].map(addressDigest));
+  // Keep only digests of the button-selected addresses across MV3 worker sleeps.
+  await chrome.storage.session.set({["pageRead:" + token]: {
+    tabId, documentId: item.documentId, sourceKey: item.url, urls
+  }});
+  return token;
+}
+
+async function readPagePart(msg) {
+  const key = "pageRead:" + msg.token;
+  const grant = (await chrome.storage.session.get(key))[key];
+  const range = msg.range;
+  if (!grant || !Number.isSafeInteger(range?.start) || !Number.isSafeInteger(range?.end)
+      || range.start < 0 || range.end < range.start || range.end - range.start >= 2 * 1024 * 1024
+      || typeof msg.url !== "string" || msg.url.length > 16384 || !grant.urls.includes(await addressDigest(msg.url))) {
+    throw new Error("这次视频读取已结束，请回到视频页面重试。");
+  }
+  const base64 = await readBiliPageRange(grant.tabId, grant.documentId, grant.sourceKey, msg.url, range);
+  return {ok: true, base64};
+}
 
 async function notice(tabId, message, failed = false, id = null) {
   if (!Number.isInteger(tabId)) return;
@@ -137,26 +170,84 @@ async function browserDownload(tabId, url, title, ext, blob = false) {
   return id;
 }
 
-async function save(tabId, url) {
+async function listedMedia(tabId) {
+  const [media, tab] = await Promise.all([getMedia(tabId), chrome.tabs.get(tabId)]);
+  if (!media.protected && /^https:\/\/(?:www\.bilibili\.com\/video\/|player\.bilibili\.com\/)/i.test(tab.url || "")) {
+    const pair = await getBiliMedia(tabId).catch(() => null);
+    if (pair) media.items.unshift(pair);
+  }
+  return media;
+}
+
+async function checkedMedia(tabId) {
+  const media = await listedMedia(tabId);
+  for (const item of media.items) {
+    if (item.kind === "bili") {
+      if (item.pageTransport) continue; // Already confirmed in the active document.
+      const key = [item.documentId, item.pair.video.url, item.pair.audio.url].join("|");
+      let check = pairChecks.get(tabId);
+      if (!check || check.key !== key || Date.now() - check.time > 20000) {
+        const result = (async () => {
+          await ensureEngine();
+          return (await engine("checkPair", {pair: item.pair})).readable;
+        })().catch(() => false);
+        check = {key, time: Date.now(), result};
+        pairChecks.set(tabId, check);
+      }
+      item.unavailable = !await check.result;
+      continue;
+    }
+    if (!item.inferred) continue;
+    item.ambiguous = true;
+    if (!item.soleFrameCandidate || !item.manifestEvidence?.length || !item.mediaDuration) continue;
+    try {
+      await ensureEngine();
+      const verdict = await engine("matchManifest", {
+        kind: item.kind, url: item.url, duration: item.mediaDuration,
+        evidence: item.manifestEvidence
+      });
+      if (verdict.protected) { item.protected = true; media.protected = true; }
+      if (verdict.matched) { item.soleFrameManifest = true; item.ambiguous = false; }
+    } catch { /* An uncertain network association remains available for explicit selection. */ }
+  }
+  media.items = media.items.filter(item => !item.protected && !item.unavailable);
+  return media;
+}
+
+function popupMedia(media) {
+  const items = media.items.map(({kind, url, title, ext, detail, ambiguous}) =>
+    ({kind, url, title, ext, detail, ambiguous: !!ambiguous}));
+  return {ok: true, protected: media.protected, hasVideo: media.hasVideo, items};
+}
+
+async function save(tabId, url, currentMedia) {
   const lock = tabId + "|" + url;
   if (starting.has(lock)) return {ok: true, message: "下载正在启动"};
   starting.add(lock);
   try {
-    const media = await getMedia(tabId);
-    if (media.protected) throw new Error("播放器已启用内容保护，请使用网站提供的离线入口。");
+    const media = currentMedia || await listedMedia(tabId);
     const item = media.items.find(value => value.url === url);
+    if (!item && media.protected) throw new Error("播放器已启用内容保护，请使用网站提供的离线入口。");
     if (!item) throw new Error("视频地址已变化。请播放视频后重试。");
     if (item.kind === "blob") {
       const result = await savePageBlob(tabId, item, filename(item.title, item.ext));
       await notice(tabId, result.message);
       return result;
     }
-    if (!/^https?:\/\//i.test(item.url)) throw new Error("视频地址无效。请播放视频后重试。");
-    if (item.kind === "hls") {
+    if (item.kind === "bili" || item.kind === "hls" || item.kind === "dash") {
       await ensureEngine();
-      await engine("hls", {url, title: item.title, tabId});
+      const source = item.kind === "bili" ? {pair: item.pair} : {url};
+      const pageToken = item.pageTransport ? await allowPageRead(tabId, item) : undefined;
+      try {
+        await engine("assemble", {...source, pageToken, title: item.title, tabId, kind: item.kind});
+      } catch (error) {
+        if (pageToken) await chrome.storage.session.remove("pageRead:" + pageToken);
+        throw error;
+      }
+      await syncBadge(tabId);
       return {ok: true, message: "正在处理分段视频"};
     }
+    if (!/^https?:\/\//i.test(item.url)) throw new Error("视频地址无效。请播放视频后重试。");
     const id = await browserDownload(tabId, item.url, item.title, item.ext);
     return {ok: true, id, message: "已发起下载"};
   } finally {
@@ -182,27 +273,34 @@ async function record(tabId, pixelRatio) {
   const width = Math.max(160, Math.round((tab.width || 1280) * ratio));
   const height = Math.max(90, Math.round((tab.height || 720) * ratio));
   const fit = Math.min(1, 3840 / width, 2160 / height);
-  const state = await engine("record", {
-    streamId, title: tab.title || "网页视频", tabId,
-    width: Math.max(2, 2 * Math.floor(width * fit / 2)), height: Math.max(2, 2 * Math.floor(height * fit / 2))
-  });
-  await syncBadge(tabId);
-  return state;
+  if (captureStarts.has(tabId)) throw new Error("录制正在启动。");
+  captureStarts.add(tabId);
+  try {
+    await setCaptureHud(tabId, true);
+    return await engine("record", {
+      streamId, title: tab.title || "网页视频", tabId,
+      width: Math.max(2, 2 * Math.floor(width * fit / 2)), height: Math.max(2, 2 * Math.floor(height * fit / 2))
+    });
+  } finally {
+    captureStarts.delete(tabId);
+    await syncBadge(tabId);
+  }
 }
 
 async function handlePopup(msg) {
   const tabId = msg.tabId;
   if (!Number.isInteger(tabId)) throw new Error("请先打开要保存的视频页面。");
   switch (msg.type) {
-    case "MEDIA": return {ok: true, ...await getMedia(tabId)};
+    case "MEDIA": return popupMedia(await checkedMedia(tabId));
     case "STATUS": {
       const [state, latest] = await Promise.all([engineState(), getNotice(tabId)]);
-      return {ok: true, recording: state.recording, hls: state.hls, notice: latest};
+      return {ok: true, recording: state.recording, assembly: state.assembly, notice: latest};
     }
     case "SAVE": return save(tabId, msg.url);
     case "RECORD": return record(tabId, msg.pixelRatio);
     case "STOP": return engine("stop");
-    case "CANCEL_HLS": return engine("cancelHls");
+    case "CANCEL_HLS":
+    case "CANCEL_ASSEMBLY": return engine("cancelAssembly");
     case "SHOW_FILE": {
       const latest = await getNotice(tabId);
       if (!Number.isInteger(latest?.id)) throw new Error("请打开浏览器的下载记录查看文件。");
@@ -219,11 +317,17 @@ async function handlePage(msg, sender) {
   if (msg.type === "PAGE_PROTECTED") {
     const state = await engineState();
     if (state.recording?.tabId === tabId) await engine("discard", {tabId});
-    if (state.hls?.tabId === tabId) await engine("cancelHls", {tabId});
+    if (state.assembly?.tabId === tabId) await engine("cancelAssembly", {tabId});
     return {ok: true};
   }
-  const media = await getMedia(tabId);
-  if (media.protected) return {ok: true, message: "播放器已启用内容保护，请使用网站的离线入口。"};
+  const media = await checkedMedia(tabId);
+  if (msg.type === "PAGE_SAVE_CURRENT") {
+    const selected = media.items.find(item => (item.soleFrameManifest
+      || (item.kind === "bili" && item.playerSrc && item.playerSrc === msg.playerSrc)) && !item.ambiguous
+      && item.frameId === sender.frameId && (!item.documentId || item.documentId === sender.documentId));
+    if (selected) return save(tabId, selected.url, media);
+  }
+  if (media.protected && !media.items.length) return {ok: true, message: "播放器已启用内容保护，请使用网站的离线入口。"};
   if (!media.items.length || media.items[0].ambiguous) {
     // Programmatically opening the popup doesn't grant tabCapture. A real
     // browser-action invocation gives the user working recording controls.
@@ -238,6 +342,11 @@ async function handlePage(msg, sender) {
 }
 
 async function handleEngine(msg) {
+  if (msg.type === "ENGINE_RANGE") return readPagePart(msg);
+  if (msg.type === "ENGINE_RANGE_END") {
+    await chrome.storage.session.remove("pageRead:" + msg.token);
+    return {ok: true};
+  }
   if (msg.type === "ENGINE_FILE") {
     if (typeof msg.url !== "string" || !msg.url.startsWith("blob:" + chrome.runtime.getURL("").slice(0,-1) + "/"))
       throw new Error("视频临时文件无效，请重试。");
@@ -254,18 +363,20 @@ chrome.runtime.onMessage.addListener((msg, sender, respond) => {
   let pending;
   if (sender.url === engineUrl && msg.to === "worker") pending = handleEngine(msg);
   else if (sender.url === popupUrl) pending = handlePopup(msg);
-  else if (sender.tab && ["PAGE_SAVE","PAGE_OPTIONS","PAGE_PROTECTED"].includes(msg.type)) pending = handlePage(msg, sender);
+  else if (sender.tab && ["PAGE_SAVE","PAGE_SAVE_CURRENT","PAGE_OPTIONS","PAGE_PROTECTED"].includes(msg.type)) pending = handlePage(msg, sender);
   else return false;
   pending.then(respond, error => respond(fail(error)));
   return true;
 });
 
 chrome.tabs.onRemoved.addListener(tabId => {
+  pairChecks.delete(tabId);
   chrome.storage.session.remove(noticeKey(tabId)).catch(() => {});
 });
 
 chrome.webNavigation.onCommitted.addListener(({tabId, frameId}) => {
   if (frameId !== 0 || tabId < 0) return;
+  pairChecks.delete(tabId);
   chrome.storage.session.remove(noticeKey(tabId)).catch(() => {});
   // A new document can be an entirely different website. Finish the
   // recording of the old page even if the browser keeps the stream alive.
@@ -275,6 +386,10 @@ chrome.webNavigation.onCommitted.addListener(({tabId, frameId}) => {
 });
 
 // Recover terminal events missed if the service worker stopped between events.
-chrome.storage.session.get(null).then(entries => Promise.all(Object.keys(entries)
-  .filter(key => key.startsWith("download:"))
-  .map(key => finishDownload(Number(key.slice("download:".length)))))).catch(console.error);
+chrome.storage.session.get(null).then(async entries => {
+  const keys = Object.keys(entries);
+  const grants = keys.filter(key => key.startsWith("pageRead:"));
+  if (grants.length && !await engineExists()) await chrome.storage.session.remove(grants);
+  await Promise.all(keys.filter(key => key.startsWith("download:"))
+    .map(key => finishDownload(Number(key.slice("download:".length)))));
+}).catch(console.error);

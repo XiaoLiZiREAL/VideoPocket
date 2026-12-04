@@ -1,9 +1,11 @@
+import {httpUrl, readBytes, matchesFragments} from './media-fetch.mjs';
+import {muxFmp4} from './mp4-mux.mjs';
+
 const MiB = 1024 * 1024;
 const MAX_PLAYLIST = 4 * MiB;
 const MAX_SEGMENT = 128 * MiB;
 const MAX_OUTPUT = 4 * 1024 * MiB;
 const MAX_SEGMENTS = 50_000;
-const IDLE_TIMEOUT = 45_000;
 
 function unsupported(message) {
   return new Error(message + '，可尝试录制当前标签页。');
@@ -11,16 +13,6 @@ function unsupported(message) {
 
 function protectedMedia() {
   return new DOMException('视频标有加密保护，请使用网站提供的离线功能。', 'NotAllowedError');
-}
-
-function httpUrl(value, base) {
-  try {
-    const url = new URL(value, base);
-    if (['https:', 'http:'].includes(url.protocol) && !url.username && !url.password) {
-      return url.href;
-    }
-  } catch { /* Report malformed URLs without exposing signed media links. */ }
-  throw unsupported('视频地址格式不受支持');
 }
 
 // Quoted attribute values (notably CODECS and signed URIs) can contain commas.
@@ -53,90 +45,6 @@ function byteRange(spec, url, previous) {
   return { start, end };
 }
 
-async function fetchMedia(url, request, credentialOrigin) {
-  if (new URL(url).origin === credentialOrigin) {
-    // Fetch exposes an opaque redirect in a browser. Do not carry a signed-in
-    // request to an origin chosen by the redirect or try to read Location.
-    const response = await fetch(url, {...request, credentials: 'include', redirect: 'manual'});
-    const redirected = response.type === 'opaqueredirect' || [301, 302, 303, 307, 308].includes(response.status);
-    if (!redirected) return response;
-    await response.body?.cancel();
-  }
-  return fetch(url, {...request, credentials: 'omit', redirect: 'follow'});
-}
-
-async function readBytes(url, { signal, limit, range, credentialOrigin }) {
-  signal?.throwIfAborted();
-  const controller = new AbortController();
-  const abort = () => controller.abort(signal.reason);
-  signal?.addEventListener('abort', abort, { once: true });
-  let timer;
-  const heartbeat = () => {
-    clearTimeout(timer);
-    timer = setTimeout(() => controller.abort(), IDLE_TIMEOUT);
-  };
-  heartbeat();
-  try {
-    const headers = range ? { Range: 'bytes=' + range.start + '-' + range.end } : {};
-    const response = await fetchMedia(url, {signal: controller.signal, headers}, credentialOrigin);
-    if (!response.ok || !response.body) {
-      throw unsupported('网站未返回可用的视频数据（HTTP ' + response.status + '）');
-    }
-    const finalUrl = httpUrl(response.url || url);
-    const expectedLength = range && range.end - range.start + 1;
-    let skip = 0;
-    if (range && response.status === 206) {
-      const returned = /^bytes (\d+)-(\d+)\/(\d+|\*)$/i.exec(response.headers.get('Content-Range') || '');
-      if (!returned || Number(returned[1]) !== range.start || Number(returned[2]) !== range.end) {
-        throw unsupported('网站返回的分段范围与播放列表不符');
-      }
-    } else if (range && response.status === 200) {
-      // Some servers ignore Range. Read only the requested slice, with a
-      // bounded skip so repeated reads cannot re-download huge files.
-      skip = range.start;
-      if (skip > MAX_SEGMENT) throw unsupported('该网站未提供大文件的按范围读取');
-    } else if (response.status === 206) {
-      throw unsupported('网站只返回了部分视频数据');
-    }
-    if (!range && Number(response.headers.get('Content-Length')) > limit) {
-      throw unsupported('单个视频分段或播放列表过大');
-    }
-    const reader = response.body.getReader();
-    const parts = [];
-    let size = 0;
-    for (;;) {
-      heartbeat();
-      const { done, value } = await reader.read();
-      if (done) break;
-      const offset = Math.min(skip, value.byteLength);
-      skip -= offset;
-      let chunk = value.subarray(offset);
-      if (range && response.status === 200) chunk = chunk.subarray(0, expectedLength - size);
-      size += chunk.byteLength;
-      if (size > limit || (range && size > expectedLength)) throw unsupported('视频分段大小异常');
-      if (chunk.byteLength) parts.push(chunk);
-      if (range && response.status === 200 && size === expectedLength) break;
-    }
-    if (!size || (range && size !== expectedLength)) throw unsupported('视频分段不完整');
-    const bytes = new Uint8Array(size);
-    let offset = 0;
-    for (const part of parts) {
-      bytes.set(part, offset);
-      offset += part.byteLength;
-    }
-    return { bytes, finalUrl };
-  } catch (err) {
-    signal?.throwIfAborted();
-    if (controller.signal.aborted) throw unsupported('读取视频超时');
-    if (err instanceof TypeError) throw unsupported('网络连接失败或网站限制了读取');
-    throw err;
-  } finally {
-    clearTimeout(timer);
-    signal?.removeEventListener('abort', abort);
-    controller.abort();
-  }
-}
-
 function variants(lines, base) {
   const media = lines.filter(line => line.startsWith('#EXT-X-MEDIA:')).map(attributes);
   const choices = [];
@@ -145,9 +53,12 @@ function variants(lines, base) {
     const info = attributes(lines[i]);
     const uri = lines[i + 1];
     if (!uri || uri.startsWith('#')) throw unsupported('清晰度列表缺少视频地址');
+    let audioUrl;
     if (info.AUDIO) {
       const group = media.filter(m => m.TYPE === 'AUDIO' && m['GROUP-ID'] === info.AUDIO);
-      if (!group.some(m => !m.URI)) continue;
+      if (!group.length) continue;
+      const audio = group.find(m => m.DEFAULT === 'YES') || group.find(m => m.AUTOSELECT === 'YES') || group[0];
+      if (audio.URI) audioUrl = httpUrl(audio.URI, base);
     }
     const codecs = (info.CODECS || '').toLowerCase();
     const hasAudio = /(?:mp4a|ac-3|ec-3|opus|flac|alac|aac|mp3)/.test(codecs);
@@ -155,7 +66,7 @@ function variants(lines, base) {
     if (hasAudio && !hasVideo && !info.RESOLUTION) continue;
     const resolution = /^(\d+)x(\d+)$/.exec(info.RESOLUTION || '');
     choices.push({
-      url: httpUrl(uri, base),
+      url: httpUrl(uri, base), audioUrl,
       likelySilent: hasVideo && !hasAudio && !info.AUDIO,
       pixels: resolution ? Number(resolution[1]) * Number(resolution[2]) : 0,
       bitrate: Number(info['AVERAGE-BANDWIDTH'] || info.BANDWIDTH) || 0
@@ -165,7 +76,7 @@ function variants(lines, base) {
   choices.sort((a, b) => Number(a.likelySilent) - Number(b.likelySilent) ||
     b.pixels - a.pixels || b.bitrate - a.bitrate);
   const declaresSilentVideo = choices.every(choice => choice.likelySilent) && !media.some(m => m.TYPE === 'AUDIO');
-  return choices.map(choice => ({url: choice.url, allowSilent: declaresSilentVideo}));
+  return choices.map(choice => ({url: choice.url, audioUrl: choice.audioUrl, allowSilent: declaresSilentVideo}));
 }
 
 function sameResource(a, b) {
@@ -177,6 +88,7 @@ function mediaPlan(lines, base) {
   let init = null;
   let pendingRange = null;
   let pendingSegment = false;
+  let duration = 0;
   const segments = [];
   for (const line of lines) {
     if (line === '#EXT-X-GAP' || line === '#EXT-X-I-FRAMES-ONLY' ||
@@ -194,6 +106,9 @@ function mediaPlan(lines, base) {
       pendingRange = line.slice('#EXT-X-BYTERANGE:'.length);
     } else if (line.startsWith('#EXTINF:')) {
       if (pendingSegment) throw unsupported('播放列表中缺少视频分段');
+      const seconds = Number(line.slice(8).split(',')[0]);
+      if (!Number.isFinite(seconds) || seconds < 0) throw unsupported('播放列表中的视频时长无效');
+      duration += seconds;
       pendingSegment = true;
     } else if (!line.startsWith('#')) {
       if (!pendingSegment) throw unsupported('视频分段格式不受支持');
@@ -206,14 +121,11 @@ function mediaPlan(lines, base) {
     }
   }
   if (!segments.length || pendingSegment || pendingRange !== null) throw unsupported('播放列表中的视频分段不完整');
-  return { init, segments };
+  return { init, segments, duration };
 }
 
-async function downloadPlaylist(url, options, seen = new Set(), depth = 0, allowSilent = false) {
-  const {signal} = options;
-  if (depth > 4 || seen.has(url) || seen.size >= 24) throw unsupported('清晰度播放列表层级异常');
-  seen.add(url);
-  const { bytes, finalUrl } = await readBytes(url, { signal, limit: MAX_PLAYLIST, credentialOrigin: options.credentialOrigin });
+async function readPlaylist(url, {signal, credentialOrigin}) {
+  const { bytes, finalUrl } = await readBytes(url, {signal, limit: MAX_PLAYLIST, credentialOrigin});
   const lines = new TextDecoder().decode(bytes).split(/\r?\n/).map(line => line.trim()).filter(Boolean);
   if (lines[0] !== '#EXTM3U') throw unsupported('网站返回的内容不是 HLS 播放列表');
   if (lines.some(line => line.startsWith('#EXT-X-SESSION-KEY:') ||
@@ -221,12 +133,59 @@ async function downloadPlaylist(url, options, seen = new Set(), depth = 0, allow
     throw protectedMedia();
   }
   if (lines.some(line => line.includes('{$'))) throw unsupported('该播放列表使用动态地址变量');
+  return {lines, finalUrl};
+}
+
+async function downloadPair(videoUrl, audioUrl, options) {
+  const plans = [];
+  for (const url of [videoUrl, audioUrl]) {
+    const {lines, finalUrl} = await readPlaylist(url, options);
+    const plan = mediaPlan(lines, finalUrl);
+    if (!plan.init) throw unsupported('这种独立音轨采用了其他分段格式');
+    plans.push(plan);
+  }
+  const [video, audio] = plans;
+  if (Math.abs(video.duration - audio.duration) > 2) throw unsupported('画面和独立音轨的时长不一致');
+  const total = video.segments.length + audio.segments.length;
+  let done = 0, size = 0;
+  const read = async resource => {
+    const {bytes} = await readBytes(resource.url, {
+      signal: options.signal, credentialOrigin: options.credentialOrigin,
+      range: resource.range, limit: Math.min(MAX_SEGMENT, MAX_OUTPUT - size)
+    });
+    size += bytes.length;
+    if (size > MAX_OUTPUT) throw unsupported('视频超过分段合并的容量上限');
+    return bytes;
+  };
+  async function* fragments(plan) {
+    for (const segment of plan.segments) {
+      const bytes = await read(segment);
+      options.onProgress?.({done: ++done, total});
+      yield bytes;
+    }
+  }
+  const tracks = [];
+  options.onProgress?.({done, total});
+  for (const [index, plan] of plans.entries()) {
+    tracks.push({kind: index === 0 ? 'video' : 'audio', init: await read(plan.init), fragments: fragments(plan)});
+  }
+  const blob = await muxFmp4(tracks, {normalizeCommonOrigin: true});
+  options.signal?.throwIfAborted();
+  return {blob, ext: 'mp4'};
+}
+
+async function downloadPlaylist(url, options, seen = new Set(), depth = 0, allowSilent = false) {
+  const {signal} = options;
+  if (depth > 4 || seen.has(url) || seen.size >= 24) throw unsupported('清晰度播放列表层级异常');
+  seen.add(url);
+  const {lines, finalUrl} = await readPlaylist(url, options);
   if (!lines.some(line => line.startsWith('#EXT-X-STREAM-INF:'))) {
     return downloadMedia(mediaPlan(lines, finalUrl), options, allowSilent);
   }
   let firstError;
-  for (const variant of variants(lines, finalUrl)) {
+  for (const variant of variants(lines, finalUrl).slice(0, 24)) {
     try {
+      if (variant.audioUrl) return await downloadPair(variant.url, variant.audioUrl, options);
       return await downloadPlaylist(variant.url, options, seen, depth + 1, variant.allowSilent);
     } catch (err) {
       signal?.throwIfAborted();
@@ -404,6 +363,26 @@ function verifyTs(bytes, state) {
 export async function saveHls(url, options = {}) {
   const selected = httpUrl(url);
   return downloadPlaylist(selected, {...options, credentialOrigin: new URL(selected).origin});
+}
+
+// Mere presence of a playlist on the page can also mean a preloaded advert.
+// Only auto-select it when its timeline and requested media segments agree.
+export async function matchHlsEvidence(url, evidence, duration, signal, ranges) {
+  if (!(duration > 0) || !Number.isFinite(duration)) return false;
+  const selected = httpUrl(url);
+  const options = {signal, credentialOrigin: new URL(selected).origin};
+  function matches({lines, finalUrl}) {
+    const plan = mediaPlan(lines, finalUrl);
+    if (Math.abs(plan.duration - duration) > Math.min(3, Math.max(0.6, duration * 0.01))) return false;
+    return matchesFragments(plan.segments, plan.init?.url, evidence, ranges);
+  }
+  const master = await readPlaylist(selected, options);
+  if (!master.lines.some(line => line.startsWith('#EXT-X-STREAM-INF:'))) return matches(master);
+  const children = variants(master.lines, master.finalUrl).filter(v => evidence.has(v.url)).slice(0, 4);
+  for (const child of children) {
+    if (matches(await readPlaylist(child.url, options))) return true;
+  }
+  return false;
 }
 
 async function downloadMedia({init, segments}, {signal, onProgress, credentialOrigin}, allowSilent) {

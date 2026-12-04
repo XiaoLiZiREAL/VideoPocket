@@ -3,6 +3,7 @@
   globalThis.__videoPocketProbe = true;
   const encrypted = new WeakSet();
   const watched = new WeakSet();
+  const loadTimes = new WeakMap();
   const blobChecks = new Map();
   let activeVideo;
   let overlay;
@@ -12,6 +13,9 @@
   let pointerX;
   let pointerY;
   let scheduled = false;
+  let hudKnown = false;
+  let hudHidden = false;
+  let hudQuery;
 
   function httpAddress(value) {
     if (!value || value.length > 16384) return '';
@@ -36,25 +40,33 @@
   }
   document.addEventListener('encrypted', notifyProtected, true);
   document.addEventListener('emptied', event => encrypted.delete(event.target), true);
+  function loadStarted(event) {
+    if (event.target instanceof HTMLVideoElement) loadTimes.set(event.target, performance.timeOrigin + event.timeStamp);
+  }
+  document.addEventListener('loadstart', loadStarted, true);
 
   function watch(video) {
     // Media events inside an open shadow tree may not cross its boundary.
     if (watched.has(video)) return;
     watched.add(video);
     video.addEventListener('encrypted', notifyProtected);
+    video.addEventListener('loadstart', loadStarted);
     video.addEventListener('emptied', () => encrypted.delete(video));
   }
 
   function mediaSource(video) {
-    if (video.srcObject || video.error) return {url: '', type: ''};
+    if (video.srcObject) return {url: '', type: ''};
     const sources = Array.from(video.querySelectorAll(':scope > source[src]'));
     // A selected blob is a stream handle. Alternative <source> tags may describe a
     // different version, so only use a fallback before the browser has selected one.
     const selected = video.currentSrc || video.getAttribute('src') ||
-      sources.find(s => !s.type || video.canPlayType(s.type))?.src || '';
+      sources.find(s => !s.type || video.canPlayType(s.type))?.src ||
+      sources.find(s => /dash\+xml|mpegurl/i.test(s.type) || /\.(?:mpd|m3u8)(?:[?#]|$)/i.test(s.src))?.src || '';
     let url = httpAddress(selected);
     if (!url && selected.startsWith('blob:')) url = selected;
     const type = sources.find(s => s.src === selected)?.type || '';
+    const isManifest = /dash\+xml|mpegurl/i.test(type) || /\.(?:mpd|m3u8)(?:[?#]|$)/i.test(url);
+    if (video.error && !isManifest) return {url: '', type: ''};
     return {url, type};
   }
 
@@ -67,12 +79,12 @@
     if (response.status !== 206 || !range || +range[1] >= 64 || +range[2] <= +range[1] ||
         length !== +range[1] + 1) {
       await response.body?.cancel();
-      return null;
+      return {ext: '', videoMime: false};
     }
     const data = new Uint8Array(await response.arrayBuffer());
     const fourCC = offset => String.fromCharCode(...data.subarray(offset, offset + 4));
     const mime = (response.headers.get('content-type') || '').toLowerCase().split(';')[0].trim();
-    if (mime.startsWith('audio/')) return null;
+    if (mime.startsWith('audio/')) return {ext: '', videoMime: false};
     let ext;
     if (fourCC(4) === 'ftyp') ext = mime === 'video/quicktime' || fourCC(8) === 'qt  ' ? 'mov' : 'mp4';
     else if (data[0] === 0x1a && data[1] === 0x45 && data[2] === 0xdf && data[3] === 0xa3) {
@@ -81,7 +93,8 @@
       else if (mime === 'video/webm' || headerText.includes('webm')) ext = 'webm';
     } else if (fourCC(0) === 'OggS') ext = 'ogv';
     else if (fourCC(0) === 'RIFF' && fourCC(8) === 'AVI ') ext = 'avi';
-    return ext ? {ext, videoMime: mime.startsWith('video/')} : null;
+    // A fetchable but unsupported file is still a file, not a MediaSource.
+    return {ext: ext || '', videoMime: mime.startsWith('video/')};
   }
 
   async function blobFormat(video, url, recheck = false) {
@@ -121,9 +134,10 @@
     if (!http) return '';
     const source = new URL(http);
     const mime = type.toLowerCase().split(';')[0].trim();
-    if (/mpegurl/.test(mime) || /\.m3u8$/i.test(source.pathname)) return http;
+    if (mime === 'application/dash+xml' || /mpegurl/.test(mime) || /\.(?:mpd|m3u8)$/i.test(source.pathname)) return http;
     if (mime && !/^video\//.test(mime) && !['application/mp4','application/octet-stream','binary/octet-stream'].includes(mime)) return '';
-    if (/dash\+xml|mp2t|mpegts/.test(mime) || /\.(?:mpd|m4s|ts|m4a|aac|cmfv|cmfa|ismv|isma|m4f)(?:$|\/)/i.test(source.pathname)) return '';
+    if (/mp2t|mpegts|iso\.segment|^video\/(?:h264|h265|hevc|avc)$/.test(mime) ||
+        /\.(?:m4s|ts|m4a|aac|cmfv|cmfa|ismv|isma|m4f|h?26[45]|hevc|avc|av1|ivf|opus|ac3|eac3|mp3|oga|flac|wav)(?:$|\/)/i.test(source.pathname)) return '';
     for (const name of source.searchParams.keys()) {
       if (/^(?:range|bytes?|byterange|bytestart|byteend|sq|fragment)$/i.test(name)) return '';
     }
@@ -144,42 +158,74 @@
     const videos = [];
     videosIn(document, videos);
     videos.forEach(watch);
-    const playlists = new Map();
-    if (videos.some(v => !httpAddress(mediaSource(v).url))) {
-      for (const entry of performance.getEntriesByType('resource')) {
-        if (entry.responseStatus >= 400 || performance.timeOrigin + entry.startTime < since) continue;
-        const url = httpAddress(entry.name);
-        if (url && /\.m3u8$/i.test(new URL(url).pathname)) {
-          playlists.delete(url);
-          playlists.set(url, {url, timeStamp: performance.timeOrigin + entry.startTime});
-        }
-      }
-    }
     let blobCount = 0;
     const details = await Promise.all(videos.map(async video => {
       const source = mediaSource(video);
       const inspect = source.url.startsWith('blob:') && (blobChecks.has(source.url) || ++blobCount <= 32);
       const ext = inspect ? await blobFormat(video, source.url) : '';
+      const decoded = video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0 && !video.error;
+      const handle = video.srcObject && Object.prototype.toString.call(video.srcObject) === '[object MediaSourceHandle]';
+      const selected = source.url === video.currentSrc;
+      const fileHeader = inspect ? await blobChecks.get(source.url) : undefined;
+      const mseLike = !!(decoded && !protectedVideo(video) &&
+        (handle || (!video.srcObject && selected && inspect && fileHeader === null)));
       const rect = video.getBoundingClientRect();
       const width = Math.max(0, Math.min(innerWidth, rect.right) - Math.max(0, rect.left));
       const height = Math.max(0, Math.min(innerHeight, rect.bottom) - Math.max(0, rect.top));
       return {
-        ...source, blobExt: ext && mediaSource(video).url === source.url ? ext : '',
+        ...source, blobExt: ext && mediaSource(video).url === source.url ? ext : '', mseLike,
+        sourceStarted: loadTimes.get(video) || 0,
         title: (video.title || video.getAttribute('aria-label') || '').trim().slice(0, 160),
         height: video.videoHeight || 0, duration: Number.isFinite(video.duration) ? video.duration : 0,
         area: width * height, playing: !video.paused && !video.ended,
         muted: video.muted || !video.volume, protected: protectedVideo(video)
       };
     }));
+    const playlists = new Map();
+    const evidence = new Map();
+    const players = details.filter(v => v.mseLike);
+    if (players.length) {
+      const lowerBound = Math.max(since, Math.min(...players.map(v => v.sourceStarted)));
+      for (const entry of performance.getEntriesByType('resource')) {
+        const stamp = performance.timeOrigin + entry.startTime;
+        if (entry.responseStatus >= 400 || stamp < since || entry.responseEnd <= 0) continue;
+        const url = httpAddress(entry.name);
+        if (!url) continue;
+        const path = new URL(url).pathname;
+        const type = entry.contentType || '';
+        if (/\.(?:m3u8|mpd)$/i.test(path) || /dash\+xml|mpegurl/i.test(type)) {
+          playlists.delete(url);
+          playlists.set(url, {url, type, timeStamp: stamp});
+          continue;
+        }
+        if (stamp < lowerBound || !['fetch','xmlhttprequest','video'].includes(entry.initiatorType)) continue;
+        if (/(?:^|[/_.-])init(?:ialization)?(?:[._/-]|$)/i.test(path)) continue;
+        if (!/\.(?:m4s|ts|mp4|m4a|cmf[av]|aac|webm)$/i.test(path) && !/^(?:video|audio)\//i.test(type)) continue;
+        evidence.delete(url);
+        evidence.set(url, {url, timeStamp: stamp});
+      }
+    }
     return {
       title: document.title.trim().slice(0, 160),
       playlists: [...playlists.values()].slice(-32),
+      mediaRequests: [...evidence.values()].slice(-48),
       videos: details
     };
   }
 
   chrome.runtime.onMessage.addListener((message, sender, respond) => {
     if (sender.id !== chrome.runtime.id) return;
+    if (message?.type === 'VP_CAPTURE_HUD') {
+      hudKnown = true;
+      hudHidden = !!message.hidden;
+      if (hudHidden) {
+        clearTimeout(feedbackTimer);
+        feedbackTimer = null;
+        dismiss();
+      } else schedulePointer(true);
+      respond({ok: true});
+      return;
+    }
     let task;
     if (message?.type === 'VP_SNAPSHOT') task = snapshot(message.since || 0);
     else if (message?.type === 'VP_SAVE_BLOB') task = saveBlob(message);
@@ -200,7 +246,7 @@
   }
 
   async function clicked(event) {
-    if (!event.isTrusted || !activeVideo?.isConnected || button.disabled) return;
+    if (hudHidden || !event.isTrusted || !activeVideo?.isConnected || button.disabled) return;
     const video = activeVideo;
     button.disabled = true;
     try {
@@ -213,7 +259,8 @@
         const current = mediaSource(video).url;
         if (await blobFormat(video, current)) url = current;
       }
-      const response = await chrome.runtime.sendMessage(url ? {type: 'PAGE_SAVE', url} : {type: 'PAGE_OPTIONS'});
+      const response = await chrome.runtime.sendMessage(url ? {type: 'PAGE_SAVE', url} :
+        {type: 'PAGE_SAVE_CURRENT', playerSrc: mediaSource(video).url});
       if (video === activeVideo) {
         showMessage(response?.message || response?.error || (response?.ok ? '已提交' : '请打开工具栏中的扩展查看'));
       }
@@ -257,7 +304,21 @@
   }
 
   function show(video) {
-    if (!video?.isConnected || protectedVideo(video)) { dismiss(); return; }
+    if (hudHidden || !video?.isConnected || protectedVideo(video)) { dismiss(); return; }
+    if (!hudKnown) {
+      if (!hudQuery) {
+        hudQuery = chrome.runtime.sendMessage({type: 'VP_QUERY_HUD'}).then(result => {
+          // A newer broadcast wins if it arrived while this read was in flight.
+          if (!hudKnown) hudHidden = !!result?.hidden;
+        }).catch(() => {}).finally(() => {
+          hudKnown = true;
+          if (hudHidden) return;
+          if (document.activeElement === video) show(video);
+          else schedulePointer(true);
+        });
+      }
+      return;
+    }
     watch(video);
     const rect = video.getBoundingClientRect();
     const left = Math.max(0, rect.left), right = Math.min(innerWidth, rect.right);
@@ -269,8 +330,7 @@
     if (overlay.parentNode !== mount) mount.append(overlay);
     if (activeVideo !== video) notice.textContent = '';
     activeVideo = video;
-    button.lastElementChild.textContent = explicitUrl(video) ? '下载视频' :
-      (mediaSource(video).url.startsWith('blob:') ? '保存视频' : '保存选项');
+    button.lastElementChild.textContent = explicitUrl(video) ? '下载视频' : '保存视频';
     overlay.style.setProperty('display', 'block', 'important');
     overlay.style.setProperty('left', Math.max(left + 4, right - overlay.offsetWidth - 10) + 'px', 'important');
     overlay.style.setProperty('top', top + 10 + 'px', 'important');
@@ -292,11 +352,13 @@
 
   let reposition = false;
   function schedulePointer(forcePosition = false) {
+    if (hudHidden) return;
     reposition ||= forcePosition === true;
     if (scheduled) return;
     scheduled = true;
     requestAnimationFrame(() => {
       scheduled = false;
+      if (hudHidden) return;
       const force = reposition;
       reposition = false;
       if (document.activeElement === overlay || (feedbackTimer && activeVideo)) {

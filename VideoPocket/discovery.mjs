@@ -2,8 +2,9 @@
 const pending = new Map();
 const memoryFallback = new Map();
 const keyFor = id => 'vp.media.' + id;
+const hudKey = id => 'vp.hideHud.' + id;
 const maxResponses = 48;
-const fragmentExtension = /\.(?:m4s|m4a|cmf[av]|ts|aac|mpd|ismv|isma|m4f)(?:$|\/)/i;
+const fragmentExtension = /\.(?:m4s|m4a|cmf[av]|ts|aac|ismv|isma|m4f|h?26[45]|hevc|avc|av1|ivf|opus|ac3|eac3|mp3|oga|flac|wav)(?:$|\/)/i;
 const chunkName = /(?:^|[/_.-])(?:seg(?:ment)?|chunks?|fragment|init(?:ialization)?|part)(?:[._/-]|\d|$)/i;
 const formats = {
   'video/mp4': 'mp4', 'application/mp4': 'mp4', 'video/x-m4v': 'm4v',
@@ -27,10 +28,13 @@ function classify(value, contentType, dom = false) {
   if (!url) return null;
   const type = (contentType || '').split(';')[0].trim().toLowerCase();
   const path = url.pathname;
+  if (type === 'application/dash+xml' || (/\.mpd$/i.test(path) && !/html|json/.test(type))) {
+    return {url: url.href, kind: 'dash', ext: 'mpd'};
+  }
   if (/mpegurl/.test(type) || /\.m3u8$/i.test(path)) {
     return {url: url.href, kind: 'hls', ext: 'm3u8'};
   }
-  if (/^audio\/|dash\+xml|mpegts|mp2t/.test(type) || fragmentExtension.test(path)) return null;
+  if (/^audio\/|mpegts|mp2t|iso\.segment|^video\/(?:h264|h265|hevc|avc)$/.test(type) || fragmentExtension.test(path)) return null;
   if (!dom && chunkName.test(path)) return null;
   for (const name of url.searchParams.keys()) {
     if (/^(?:range|bytes?|byterange|bytestart|byteend|sq|fragment)$/i.test(name)) return null;
@@ -83,11 +87,35 @@ function observe(response) {
   });
 }
 
+function completedRange(response) {
+  if (response.tabId < 0 || response.frameId < 0 || !response.documentId || response.statusCode !== 206) return;
+  const url = cleanHttp(response.url);
+  if (!url) return;
+  const header = name => response.responseHeaders?.find(h => h.name.toLowerCase() === name)?.value || '';
+  const type = header('content-type').toLowerCase().split(';')[0].trim();
+  if (!/^(?:video|audio)\//.test(type) && !(['application/mp4','application/octet-stream','binary/octet-stream',''].includes(type) &&
+      /\.(?:mp4|m4[asv]|webm|ts|cmf[av])$/i.test(url.pathname))) return;
+  const part = /^bytes\s+(\d+)-(\d+)\/(\d+|\*)$/i.exec(header('content-range').trim());
+  if (!part) return;
+  const start = Number(part[1]), end = Number(part[2]), size = Number(part[3]);
+  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || end < start ||
+      (part[3] !== '*' && (!Number.isSafeInteger(size) || size <= end))) return;
+  const {tabId,frameId,documentId,timeStamp} = response;
+  change(tabId, state => {
+    if (timeStamp < Math.max(state.cutoffs[0] || 0,state.cutoffs[frameId] || 0)) return state;
+    const entry = {url:url.href,range:{start,end},frameId,documentId,timeStamp};
+    const others = (state.ranges || []).filter(e => !(e.frameId === frameId && e.url === url.href &&
+      e.range.start === start && e.range.end === end));
+    return {...state,ranges:[...others,entry].slice(-maxResponses)};
+  });
+}
+
 function navigated({tabId, frameId, timeStamp}) {
   change(tabId, state => {
-    if (frameId === 0) return {entries: [], cutoffs: {0: timeStamp}};
+    if (frameId === 0) return {entries: [], ranges: [], cutoffs: {0: timeStamp}};
     return {
       entries: state.entries.filter(item => item.frameId !== frameId),
+      ranges: (state.ranges || []).filter(item => item.frameId !== frameId),
       cutoffs: {...state.cutoffs, [frameId]: timeStamp}
     };
   });
@@ -97,10 +125,41 @@ export function installDiscovery() {
   chrome.webRequest.onHeadersReceived.addListener(observe, {
     urls: ['http://*/*', 'https://*/*'], types: ['media', 'xmlhttprequest', 'other', 'main_frame', 'sub_frame']
   }, ['responseHeaders']);
+  chrome.webRequest.onCompleted.addListener(completedRange, {
+    urls: ['http://*/*','https://*/*'], types: ['media','xmlhttprequest']
+  }, ['responseHeaders']);
   chrome.webNavigation.onCommitted.addListener(navigated);
   chrome.webNavigation.onHistoryStateUpdated.addListener(navigated);
   chrome.webNavigation.onReferenceFragmentUpdated.addListener(navigated);
-  chrome.tabs.onRemoved.addListener(id => change(id, () => null));
+  chrome.tabs.onRemoved.addListener(id => {
+    change(id, () => null);
+    chrome.storage.session.remove(hudKey(id)).catch(() => {});
+  });
+  // New frames and navigations may appear during a recording. They ask once,
+  // on their first video hover or focus, before displaying any control.
+  chrome.runtime.onMessage.addListener((msg, sender, respond) => {
+    if (sender.id !== chrome.runtime.id || msg?.type !== 'VP_QUERY_HUD' || !Number.isInteger(sender.tab?.id)) return;
+    const key = hudKey(sender.tab.id);
+    chrome.storage.session.get(key).then(data => respond({hidden: !!data[key]}), () => respond({hidden: false}));
+    return true;
+  });
+}
+
+export async function setCaptureHud(tabId, hidden) {
+  if (!Number.isInteger(tabId)) return;
+  const key = hudKey(tabId);
+  if (hidden) await chrome.storage.session.set({[key]: true});
+  else await chrome.storage.session.remove(key);
+  const message = {type: 'VP_CAPTURE_HUD', hidden: !!hidden};
+  const frames = await chrome.webNavigation.getAllFrames({tabId}).catch(() => []);
+  if (!frames?.length) {
+    await chrome.tabs.sendMessage(tabId, message).catch(() => {});
+    return;
+  }
+  await Promise.allSettled(frames.map(frame =>
+    chrome.tabs.sendMessage(tabId, message,
+      frame.documentId ? {documentId: frame.documentId} : {frameId: frame.frameId})
+  ));
 }
 
 async function snapshot(tabId, frame, since) {
@@ -141,7 +200,7 @@ function describe(video, item) {
     const seconds = Math.floor(video.duration);
     bits.push(Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0'));
   }
-  bits.push(item.kind === 'hls' ? 'HLS' : (item.ext.toUpperCase() || '视频'));
+  bits.push(item.kind === 'dash' ? 'DASH' : item.kind === 'hls' ? 'HLS' : (item.ext.toUpperCase() || '视频'));
   return bits.join(' · ');
 }
 
@@ -162,19 +221,26 @@ function sourceLabel(value) {
   const parts = url.pathname.split('/').filter(Boolean);
   const readable = parts.filter(part =>
     /^[\p{L}\p{N}_ .-]{1,28}$/u.test(part) && !/[0-9a-f]{10}/i.test(part) &&
-    !/^(?:index|master|manifest|playlist|multivariant|stream|hls)(?:\.m3u8)?$/i.test(part)
+    !/^(?:index|master|manifest|playlist|multivariant|stream|hls|dash)(?:\.(?:m3u8|mpd))?$/i.test(part)
   );
   return [url.hostname, ...readable.slice(-2)].join(' / ');
 }
 
-function playlistOptions(distinct) {
-  const classified = [...distinct.values()].map(item => ({item, role: playlistRole(item.url)}));
-  const masters = classified.filter(value => value.role === 'master');
-  if (masters.length) return masters.map(value => value.item);
-  // Without a known master, a sibling of an audio/video-only rendition may hold just
-  // the complementary track. The toolbar can still offer recording for this player.
-  if (classified.some(value => value.role === 'track')) return [];
-  return classified.map(value => value.item);
+function hlsOptions(items) {
+  // A master for an advertisement says nothing about the film's separate index.
+  // Only hide explicitly separate tracks. Preserve unknown playlist relationships
+  // for the matcher, along with the actual URLs observed in this document.
+  const audioFamilies = new Set(items.flatMap(item => {
+    const url = new URL(item.url);
+    const root = url.pathname.match(/^(.*\/)audio(?:[-_]?only)?\//i)?.[1];
+    return root ? [url.origin + root] : [];
+  }));
+  return items.filter(item => {
+    if (playlistRole(item.url) === 'track') return false;
+    const url = new URL(item.url);
+    const root = url.pathname.match(/^(.*\/)video(?:[-_]?only)?\//i)?.[1];
+    return !root || !audioFamilies.has(url.origin + root);
+  });
 }
 
 export async function savePageBlob(tabId, item, filename = '网页视频.' + item.ext) {
@@ -197,7 +263,10 @@ export async function getMedia(tabId) {
   const result = {items: [], protected: false, hasVideo: false};
   const candidates = new Map();
   function add(item, title, video, score) {
-    if (!item || (candidates.get(item.url)?.score ?? -Infinity) >= score) return;
+    if (!item) return;
+    const previous = candidates.get(item.url);
+    if (previous && !previous.inferred && item.inferred) return;
+    if (previous && !!previous.inferred === !!item.inferred && previous.score >= score) return;
     candidates.set(item.url, {...item, title, detail: describe(video, item), score});
   }
   const snapshots = await Promise.all(frames.map(frame =>
@@ -221,32 +290,49 @@ export async function getMedia(tabId) {
       const hint = observed.get(cleanHttp(video.url)?.href);
       const item = hint ? {url: hint.url, ext: hint.ext, kind: hint.kind} : classify(video.url, video.type, true);
       if (!item) {
-        if (!video.url || video.url.startsWith('blob:')) unknown.push(video);
+        if (video.mseLike === true) unknown.push(video);
         continue;
       }
       const fallback = current.title || '网页视频';
       const title = video.title || (current.videos.length === 1 ? fallback : displayName(item.url, fallback));
       add(item, title, video, videoRank(video) + 200);
     }
-    // Network-only playlists cannot be reliably assigned to individual videos. Keep them
-    // as options in the same frame with an opaque player. Never bind them to a page button.
+    // Inference belongs to this document. A manifest entry alone cannot distinguish
+    // the current video from a preloaded one. The worker verifies actual segments.
     if (!unknown.length || current.videos.some(v => v.protected)) continue;
     const sole = unknown.length === 1 ? unknown[0] : null;
-    const fromNetwork = entries.filter(e => e.kind === 'hls');
+    const fromNetwork = entries.filter(e => e.kind === 'hls' || e.kind === 'dash');
     const distinct = new Map(fromNetwork.map(item => [item.url, item]));
     for (const observation of current.playlists || []) {
-      const item = classify(typeof observation === 'string' ? observation : observation.url, '');
-      if (item?.kind !== 'hls') continue;
+      const item = classify(typeof observation === 'string' ? observation : observation.url, observation.type);
+      if (!item || (item.kind !== 'hls' && item.kind !== 'dash')) continue;
       const timeStamp = Math.max(observation.timeStamp || 0, distinct.get(item.url)?.timeStamp || 0);
       distinct.set(item.url, {...item, timeStamp});
     }
-    const choices = playlistOptions(distinct).sort((a, b) => b.timeStamp - a.timeStamp);
+    const manifests = [...distinct.values()];
+    const cutoff = Math.max(sole?.sourceStarted || 0,state.cutoffs[0] || 0,state.cutoffs[frame.frameId] || 0);
+    const segmentRequests = (current.mediaRequests || []).filter(e => cleanHttp(e.url) &&
+      Number.isFinite(e.timeStamp) && e.timeStamp >= cutoff).slice(-48);
+    const ranges = (state.ranges || []).filter(e => e.frameId === frame.frameId &&
+      e.documentId && e.documentId === frame.documentId && e.timeStamp >= cutoff)
+      .map(({url,timeStamp,range}) => ({url,timeStamp,range}));
+    const manifestEvidence = [
+      ...manifests.map(({url,timeStamp}) => ({url,timeStamp})),
+      ...segmentRequests, ...ranges
+    ];
+    const choices = [
+      ...hlsOptions(manifests.filter(item => item.kind === 'hls')),
+      ...manifests.filter(item => item.kind === 'dash' && playlistRole(item.url) !== 'track')
+    ].sort((a, b) => b.timeStamp - a.timeStamp);
     for (const [index, {url, ext, kind}] of choices.entries()) {
-      const ambiguous = choices.length > 1;
+      const ambiguous = choices.length > 1 || unknown.length > 1;
       const title = ambiguous
         ? '来源 ' + (index + 1) + ' · ' + sourceLabel(url)
         : (sole?.title || current.title || '网页视频');
-      add({url, ext, kind, ...(ambiguous ? {ambiguous} : {})}, title, null, sole ? videoRank(sole) : 0);
+      const scope = {inferred:true, frameId:frame.frameId, documentId:frame.documentId, manifestEvidence};
+      if (sole && Number.isFinite(sole.duration) && sole.duration > 0) scope.mediaDuration = sole.duration;
+      if (!ambiguous && current.videos.length === 1 && (segmentRequests.length || ranges.length)) scope.soleFrameCandidate = true;
+      add({url, ext, kind, ...(ambiguous ? {ambiguous} : {}), ...scope}, title, null, sole ? videoRank(sole) : 0);
     }
   }
   result.items = [...candidates.values()].sort((a, b) => b.score - a.score)
