@@ -1,7 +1,8 @@
 import {httpUrl, readBytes, matchesFragments} from './media-fetch.mjs';
 import {muxFmp4} from './mp4-mux.mjs';
-import {rejectsPrivateAvc} from './ts-compatibility.mjs';
+import {isKnownHlsProbeUrl, rejectsStandaloneAvc} from './ts-compatibility.mjs';
 import {captureLiveHls} from './live-hls.mjs';
+import {captureSplitLive} from './split-live.mjs';
 
 const MiB = 1024 * 1024;
 const MAX_PLAYLIST = 4 * MiB;
@@ -26,7 +27,6 @@ function incompatible() {
 // opts into a small probe; it is never evidence of incompatibility by itself.
 const compatibilityChecks = new Map();
 const providerManifestChecks = new Map();
-const knownCdn = value => /(^|\.)v\.cntv\.cn$/i.test(new URL(value).hostname);
 
 async function readTsPrefix(url,range,signal) {
   const response=await fetch(url,{
@@ -59,15 +59,15 @@ async function readTsPrefix(url,range,signal) {
 
 async function checkKnownTs(plan, options) {
   const first = plan.segments[0];
-  if (plan.init || !first || !knownCdn(first.url)) return;
+  if (plan.init || !first || (!options.cctvPlayer && !isKnownHlsProbeUrl(first.url))) return;
   const start = first.range?.start ?? 0;
   const range = {start, end:Math.min(start + 128 * 1024 - 1, first.range?.end ?? Infinity)};
-  const key = [options.credentialOrigin,first.url,start,range.end].join('|');
+  const key = [!!options.cctvPlayer,options.credentialOrigin,first.url,start,range.end].join('|');
   let check = compatibilityChecks.get(key);
   if (!check || Date.now()-check.at > 90000) {
     const result = (async () => {
       const bytes = await readTsPrefix(first.url,range,options.signal);
-      return bytes ? rejectsPrivateAvc(bytes) : false;
+      return bytes ? rejectsStandaloneAvc(bytes,first.url,options.cctvPlayer) : false;
     })().catch(() => false);
     check = {at:Date.now(),result};
     if (compatibilityChecks.size >= 24) compatibilityChecks.delete(compatibilityChecks.keys().next().value);
@@ -153,6 +153,26 @@ function liveWindow(lines, base) {
   return segmentPlan(lines, base, true);
 }
 
+function initialLiveWindow(list, edge) {
+  const window = liveWindow(list.lines,list.finalUrl);
+  if (!edge) return window;
+  const index = edge.sequence - window.sequence;
+  if (index < 0) {
+    const first = window.segments[0];
+    if (first.discontinuity !== edge.segment.discontinuity || !sameResource(first.init,edge.segment.init)) {
+      throw unsupported('点击后直播源已切换，请重新选择');
+    }
+    window.startIndex = 0;
+    window.startWarning = '最早的直播分段已过期，已从仍可读取的位置开始保存。';
+    return window;
+  }
+  const segment = window.segments[index];
+  if (!segment || !sameResource(segment,edge.segment) || segment.discontinuity !== edge.segment.discontinuity ||
+      !sameResource(segment.init,edge.segment.init)) throw unsupported('点击后直播源已切换，请重新选择');
+  window.startIndex = index;
+  return window;
+}
+
 function segmentPlan(lines, base, live) {
   const numberTag = (tag, fallback) => {
     const matches = lines.filter(line => line.startsWith(tag));
@@ -170,6 +190,7 @@ function segmentPlan(lines, base, live) {
     throw unsupported('直播缺少完整的分段列表或目标时长');
   }
   let gap = false;
+  let programTime;
   let seconds = 0;
   let init = null;
   let pendingRange = null;
@@ -181,7 +202,11 @@ function segmentPlan(lines, base, live) {
         (line === '#EXT-X-DISCONTINUITY' && segments.length)))) {
       throw unsupported('该播放列表含有缺失分段、预览帧或时间线切换');
     }
-    if (line === '#EXT-X-DISCONTINUITY') discontinuity++;
+    if (line === '#EXT-X-DISCONTINUITY') {discontinuity++; programTime = undefined;}
+    if (live && line.startsWith('#EXT-X-PROGRAM-DATE-TIME:')) {
+      programTime = Date.parse(line.slice('#EXT-X-PROGRAM-DATE-TIME:'.length));
+      if (!Number.isFinite(programTime)) throw unsupported('直播节目时钟无效');
+    }
     if (line === '#EXT-X-GAP') gap = true;
     if (line.startsWith('#EXT-X-MAP:')) {
       const map = attributes(line);
@@ -202,7 +227,8 @@ function segmentPlan(lines, base, live) {
       if (!pendingSegment) throw unsupported('视频分段格式不受支持');
       const url = httpUrl(line, base);
       const range = byteRange(pendingRange, url, segments.at(-1));
-      segments.push(live ? {url, range, seconds, init, discontinuity, gap} : {url, range});
+      segments.push(live ? {url, range, seconds, init, discontinuity, gap, programTime} : {url, range});
+      if (programTime !== undefined) programTime += seconds * 1000;
       gap = false;
       if (segments.length > MAX_SEGMENTS) throw unsupported('播放列表分段过多');
       pendingRange = null;
@@ -227,9 +253,32 @@ async function readPlaylist(url, {signal, credentialOrigin, cache}) {
 }
 
 async function downloadPair(videoUrl, audioUrl, options) {
+  const urls = [videoUrl,audioUrl];
+  const edges = urls.map(url => options.liveEdges?.find(edge => edge.playlist === url));
+  const lists = [];
+  for (const url of urls) {
+    const list = await readPlaylist(url,options);
+    if (!list.lines.some(line => line.startsWith('#EXT-X-MAP:'))) throw unsupported('这种独立音轨采用了其他分段格式');
+    lists.push(list);
+  }
+  if (edges.some(Boolean) || lists.some(list => !list.lines.includes('#EXT-X-ENDLIST'))) {
+    if (!options.finishSignal) throw unsupported('直播需要从直播保存入口开始');
+    const windows = lists.map((list,i) => initialLiveWindow(list,edges[i]));
+    return captureSplitLive(windows,{
+      ...options, independent:options.independent || lists[0].lines.includes('#EXT-X-INDEPENDENT-SEGMENTS'),
+      async read(resource,signal) {
+        const {bytes} = await readBytes(resource.url,{signal,range:resource.range,limit:MAX_SEGMENT,
+          credentialOrigin:options.credentialOrigin});
+        return bytes;
+      },
+      async refresh(i,signal) {
+        const list = await readPlaylist(urls[i],{...options,signal,cache:'no-store'});
+        return liveWindow(list.lines,list.finalUrl);
+      }
+    });
+  }
   const plans = [];
-  for (const url of [videoUrl, audioUrl]) {
-    const {lines, finalUrl} = await readPlaylist(url, options);
+  for (const {lines, finalUrl} of lists) {
     const plan = mediaPlan(lines, finalUrl);
     if (!plan.init) throw unsupported('这种独立音轨采用了其他分段格式');
     plans.push(plan);
@@ -237,31 +286,67 @@ async function downloadPair(videoUrl, audioUrl, options) {
   const [video, audio] = plans;
   if (Math.abs(video.duration - audio.duration) > 2) throw unsupported('画面和独立音轨的时长不一致');
   const total = video.segments.length + audio.segments.length;
-  let done = 0, size = 0;
+  const control = new AbortController();
+  const signal = options.signal ? AbortSignal.any([options.signal,control.signal]) : control.signal;
+  const active = new Set();
+  let done = 0, size = 0, reserved = 0;
   const read = async resource => {
-    const {bytes} = await readBytes(resource.url, {
-      signal: options.signal, credentialOrigin: options.credentialOrigin,
-      range: resource.range, limit: Math.min(MAX_SEGMENT, MAX_OUTPUT - size)
+    // Reserve a maximum size for each outstanding response. Near the output
+    // limit wait for earlier reads to release their unused reservations.
+    const maximum = resource.range ? resource.range.end - resource.range.start + 1 : MAX_SEGMENT;
+    while (active.size && (active.size >= 3 || MAX_OUTPUT - size - reserved < maximum)) {
+      await Promise.race(active);
+    }
+    signal.throwIfAborted();
+    const limit = Math.min(maximum,MAX_OUTPUT-size-reserved);
+    if (!limit) throw unsupported('视频超过分段合并的容量上限');
+    reserved += limit;
+    const request = readBytes(resource.url, {
+      signal, credentialOrigin:options.credentialOrigin, range:resource.range, limit
     });
-    size += bytes.length;
-    if (size > MAX_OUTPUT) throw unsupported('视频超过分段合并的容量上限');
-    return bytes;
+    active.add(request);
+    try {
+      const {bytes} = await request;
+      size += bytes.length;
+      return bytes;
+    } catch (error) {
+      control.abort(error);
+      throw error;
+    } finally {
+      active.delete(request);
+      reserved -= limit;
+    }
   };
   async function* fragments(plan) {
-    for (const segment of plan.segments) {
-      const bytes = await read(segment);
+    const pending = [];
+    let next = 0;
+    while (pending.length || next < plan.segments.length) {
+      // Each track has at most two queued results, even if the other track
+      // is stalled. Observe rejection immediately, then yield in source order.
+      while (pending.length < 2 && next < plan.segments.length) {
+        pending.push(read(plan.segments[next++]).then(bytes=>({bytes}),error=>({error})));
+      }
+      const result = await pending.shift();
+      if (result.error) throw result.error;
+      signal.throwIfAborted();
       options.onProgress?.({done: ++done, total});
-      yield bytes;
+      yield result.bytes;
     }
   }
-  const tracks = [];
-  options.onProgress?.({done, total});
-  for (const [index, plan] of plans.entries()) {
-    tracks.push({kind: index === 0 ? 'video' : 'audio', init: await read(plan.init), fragments: fragments(plan)});
+  try {
+    options.onProgress?.({done, total});
+    const tracks = await Promise.all(plans.map(async (plan,index) => ({
+      kind:index === 0 ? 'video' : 'audio', init:await read(plan.init), fragments:fragments(plan)
+    })));
+    const blob = await muxFmp4(tracks,{
+      normalizeCommonOrigin:true, onError:error=>control.abort(error)
+    });
+    signal.throwIfAborted();
+    return {blob, ext:'mp4'};
+  } finally {
+    control.abort();
+    await Promise.allSettled(active);
   }
-  const blob = await muxFmp4(tracks, {normalizeCommonOrigin: true});
-  options.signal?.throwIfAborted();
-  return {blob, ext: 'mp4'};
 }
 
 async function downloadPlaylist(url, options, seen = new Set(), depth = 0, allowSilent = false) {
@@ -270,8 +355,9 @@ async function downloadPlaylist(url, options, seen = new Set(), depth = 0, allow
   seen.add(url);
   const {lines, finalUrl} = await readPlaylist(url, options);
   if (!lines.some(line => line.startsWith('#EXT-X-STREAM-INF:'))) {
-    if (!lines.includes('#EXT-X-ENDLIST')) {
-      const first = liveWindow(lines, finalUrl);
+    const edge = options.liveEdges?.find(entry => entry.playlist === url);
+    if (edge || !lines.includes('#EXT-X-ENDLIST')) {
+      const first = initialLiveWindow({lines,finalUrl},edge);
       if (!options.finishSignal) throw unsupported('直播需要从直播保存入口开始');
       const state = {seen:new Set(), tracks:new Map(), privatePids:new Set(), allowSilent};
       return captureLiveHls(first, {
@@ -290,7 +376,8 @@ async function downloadPlaylist(url, options, seen = new Set(), depth = 0, allow
           if (segment.init) verifyMp4(bytes, false, state);
           else {
             verifyTs(bytes, state);
-            if (firstSegment && knownCdn(segment.url) && await rejectsPrivateAvc(bytes)) throw incompatible();
+            if ((options.cctvPlayer || (firstSegment && isKnownHlsProbeUrl(segment.url))) &&
+                await rejectsStandaloneAvc(bytes,segment.url,options.cctvPlayer)) throw incompatible();
           }
           if (firstSegment) requireTracks(state.seen, allowSilent);
         },
@@ -301,7 +388,9 @@ async function downloadPlaylist(url, options, seen = new Set(), depth = 0, allow
   let firstError;
   for (const variant of variants(lines, finalUrl).slice(0, 24)) {
     try {
-      if (variant.audioUrl) return await downloadPair(variant.url, variant.audioUrl, options);
+      if (variant.audioUrl) return await downloadPair(variant.url, variant.audioUrl, {
+        ...options, independent:lines.includes('#EXT-X-INDEPENDENT-SEGMENTS')
+      });
       return await downloadPlaylist(variant.url, options, seen, depth + 1, variant.allowSilent);
     } catch (err) {
       signal?.throwIfAborted();
@@ -482,25 +571,28 @@ export async function saveHls(url, options = {}) {
   return downloadPlaylist(selected, {...options, credentialOrigin: new URL(selected).origin});
 }
 
-export async function checkHlsCompatibility(url, signal) {
+export async function checkHlsCompatibility(url, signal, cctvPlayer = false) {
   const selected = httpUrl(url);
-  if (!knownCdn(selected)) return;
-  const previous=providerManifestChecks.get(selected);
+  if (!cctvPlayer && !isKnownHlsProbeUrl(selected)) return;
+  const key = String(cctvPlayer) + '|' + selected;
+  const previous=providerManifestChecks.get(key);
   if(previous && Date.now()-previous.time<previous.ttl) return previous.result;
   const value={time:Date.now(),ttl:12000};
-  value.result=checkProviderManifest(selected,signal).catch(error=>{
+  value.result=checkProviderManifest(selected,signal,cctvPlayer).catch(error=>{
     if(error?.name==='IncompatibleMediaError')value.ttl=90000;
     throw error;
   });
   if(providerManifestChecks.size>=32)providerManifestChecks.delete(providerManifestChecks.keys().next().value);
-  providerManifestChecks.set(selected,value);
+  providerManifestChecks.set(key,value);
   return value.result;
 }
 
-async function checkProviderManifest(selected,signal) {
-  const options = {signal, credentialOrigin:new URL(selected).origin};
+async function checkProviderManifest(selected,signal,cctvPlayer) {
+  const options = {signal, cctvPlayer, cache:'no-store'};
   async function check({lines, finalUrl}) {
-    await checkKnownTs(mediaPlan(lines,finalUrl),options);
+    if (lines.includes('#EXT-X-ENDLIST')) return checkKnownTs(mediaPlan(lines,finalUrl),options);
+    const newest = liveWindow(lines,finalUrl).segments.at(-1);
+    if (!newest.gap) await checkKnownTs({init:newest.init,segments:[newest]},options);
   }
   const master = await readPlaylist(selected,options);
   if (!master.lines.some(line=>line.startsWith('#EXT-X-STREAM-INF:'))) return check(master);
@@ -515,8 +607,13 @@ async function checkProviderManifest(selected,signal) {
 // Mere presence of a playlist on the page can also mean a preloaded advert.
 // Only auto-select it when its timeline and requested media segments agree.
 async function matchesPlaylist(master, evidence, duration, ranges, options, read) {
-  const planFor = ({lines, finalUrl}, url) => options.liveObservations
-    ? {...liveWindow(lines, finalUrl), playlistUrl:url} : mediaPlan(lines, finalUrl);
+  function planFor({lines, finalUrl}, url) {
+    if (!options.liveObservations) return mediaPlan(lines, finalUrl);
+    const plan = liveWindow(lines,finalUrl);
+    if (!plan.ended) options.onLiveEdge?.({playlist:url,sequence:plan.sequence+plan.segments.length-1,
+      segment:plan.segments.at(-1)});
+    return {...plan,playlistUrl:url};
+  }
   async function matches(plan, family = [plan]) {
     if (options.liveObservations) {
       if (plan.ended) return false;
@@ -537,17 +634,6 @@ async function matchesPlaylist(master, evidence, duration, ranges, options, read
       if (!options.liveObservations.some(item => item.playlist && item.url === plan.playlistUrl &&
           item.previousTimeStamp >= since && item.timeStamp - item.previousTimeStamp >= 250)) return false;
       const observations = options.liveObservations.filter(item => !item.playlist && item.timeStamp >= since);
-      const urls = new Set(), received = new Map();
-      for (const item of observations) {
-        urls.add(item.url);
-        if (item.range) {
-          if (!received.has(item.url)) received.set(item.url, []);
-          received.get(item.url).push(item.range);
-        }
-      }
-      if (!matchesFragments(tail, last.init?.url, urls, received)) return false;
-      const segments = new Set(tail.map(part => part.url));
-      const oldestMatch = Math.min(...observations.filter(item => segments.has(item.url)).map(item => item.timeStamp));
       const contents = new Set();
       for (const rendition of family) {
         for (const part of rendition.segments) {
@@ -555,10 +641,21 @@ async function matchesPlaylist(master, evidence, duration, ranges, options, read
           if (part.init) contents.add(part.init.url);
         }
       }
-      // MSE fragments for another feed can arrive beside a prefetched preview.
-      // Require the active request burst to belong to these declared renditions.
-      const burstStart = oldestMatch - Math.min(1200, plan.targetDuration * 450);
-      if (observations.some(item => item.timeStamp >= burstStart && !contents.has(item.url))) return false;
+      // The first fetches of a real stream arrive together. As its oldest
+      // segments drop off the playlist, treat them as unknown. Require two
+      // distinct declared fragments after the last unknown request burst.
+      const lastUnknown = Math.max(-Infinity,...observations.filter(item => !contents.has(item.url)).map(item => item.timeStamp));
+      const cleanSince = lastUnknown + Math.min(1200, plan.targetDuration * 450);
+      const urls = new Set(), received = new Map();
+      for (const item of observations) {
+        if (item.timeStamp <= cleanSince) continue;
+        urls.add(item.url);
+        if (item.range) {
+          if (!received.has(item.url)) received.set(item.url, []);
+          received.get(item.url).push(item.range);
+        }
+      }
+      if (!matchesFragments(tail, last.init?.url, urls, received)) return false;
       await checkKnownTs({segments: tail, init: last.init}, options);
       return true;
     }
@@ -568,12 +665,17 @@ async function matchesPlaylist(master, evidence, duration, ranges, options, read
   }
   if (!master.lines.some(line => line.startsWith('#EXT-X-STREAM-INF:'))) return matches(planFor(master, options.selectedUrl));
   const declared = variants(master.lines, master.finalUrl);
-  const children = declared.filter(v => evidence.has(v.url) && !(options.liveObservations && v.audioUrl)).slice(0, 4);
-  const plans = await Promise.allSettled(children.map(async child => planFor(await read(child.url, options), child.url)));
-  const family = plans.filter(entry => entry.status === 'fulfilled').map(entry => entry.value);
+  const children = declared.filter(v => evidence.has(v.url) &&
+    (!options.liveObservations || !v.audioUrl || evidence.has(v.audioUrl))).slice(0, 4);
+  const plans = await Promise.allSettled(children.map(async child => {
+    const urls = options.liveObservations && child.audioUrl ? [child.url,child.audioUrl] : [child.url];
+    return Promise.all(urls.map(async url => planFor(await read(url,options),url)));
+  }));
+  const family = plans.flatMap(entry => entry.status === 'fulfilled' ? entry.value : []);
   const results = await Promise.allSettled(plans.map(async entry => {
     if (entry.status === 'rejected') throw entry.reason;
-    return matches(entry.value, family);
+    if (entry.value.length === 2 && entry.value.some(plan => !plan.segments.at(-1)?.init)) return false;
+    return (await Promise.all(entry.value.map(plan => matches(plan,family)))).every(Boolean);
   }));
   if (results.some(r => r.status === 'fulfilled' && r.value)) return true;
   if (children.length === declared.length && results.length &&
@@ -583,17 +685,17 @@ async function matchesPlaylist(master, evidence, duration, ranges, options, read
   return false;
 }
 
-export async function matchHlsEvidence(url, evidence, duration, signal, ranges, liveObservations) {
+export async function matchHlsEvidence(url, evidence, duration, signal, ranges, liveObservations, cctvPlayer = false, onLiveEdge) {
   if (!liveObservations && (!(duration > 0) || !Number.isFinite(duration))) return false;
   const selected = httpUrl(url);
-  const options = {signal, selectedUrl:selected, credentialOrigin: new URL(selected).origin, liveObservations,
+  const options = {signal, selectedUrl:selected, credentialOrigin: new URL(selected).origin, liveObservations, cctvPlayer, onLiveEdge,
     cache: liveObservations ? 'no-store' : undefined};
   return matchesPlaylist(await readPlaylist(selected, options), evidence, duration, ranges, options, readPlaylist);
 }
 
 // A player can load a master and several ABR/audio renditions for one video.
 // Accept only a master that explicitly accounts for every other candidate.
-export async function matchHlsGroup(urls, evidence, duration, signal, ranges, liveObservations) {
+export async function matchHlsGroup(urls, evidence, duration, signal, ranges, liveObservations, cctvPlayer = false, onLiveEdge) {
   if (!Array.isArray(urls) || urls.length < 2 || urls.length > 8 ||
       (!liveObservations && (!Number.isFinite(duration) || duration <= 0))) return null;
   const cached = new Map();
@@ -602,7 +704,7 @@ export async function matchHlsGroup(urls, evidence, duration, signal, ranges, li
     if (!cached.has(key)) cached.set(key, readPlaylist(url, options));
     return cached.get(key);
   }
-  const optionsFor = url => ({signal, selectedUrl:url, credentialOrigin: new URL(url).origin, liveObservations,
+  const optionsFor = url => ({signal, selectedUrl:url, credentialOrigin: new URL(url).origin, liveObservations, cctvPlayer, onLiveEdge,
     cache: liveObservations ? 'no-store' : undefined});
   const candidates = urls.map(url => httpUrl(url));
   const results = await Promise.allSettled(candidates.map(async url => {
@@ -618,7 +720,7 @@ export async function matchHlsGroup(urls, evidence, duration, signal, ranges, li
   return await matchesPlaylist(playlist, evidence, duration, ranges, optionsFor(url), read) ? url : null;
 }
 
-async function downloadMedia({init, segments}, {signal, onProgress, credentialOrigin}, allowSilent) {
+async function downloadMedia({init, segments}, {signal, onProgress, credentialOrigin, cctvPlayer}, allowSilent) {
   const ext = init ? 'mp4' : 'ts';
   const blobs = [];
   const state = {seen: new Set(), tracks: new Map(), privatePids: new Set(), allowSilent};
@@ -629,7 +731,8 @@ async function downloadMedia({init, segments}, {signal, onProgress, credentialOr
     });
     if (kind === 'ts') {
       verifyTs(bytes, state);
-      if (!blobs.length && knownCdn(resource.url) && await rejectsPrivateAvc(bytes)) throw incompatible();
+      if (!blobs.length && (cctvPlayer || isKnownHlsProbeUrl(resource.url)) &&
+          await rejectsStandaloneAvc(bytes,resource.url,cctvPlayer)) throw incompatible();
     }
     else verifyMp4(bytes, kind === 'init', state);
     totalBytes += bytes.length;

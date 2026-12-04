@@ -289,6 +289,7 @@ export async function getMedia(tabId, checkRecording = false, clicked) {
   for (const [i, snapshot] of snapshots.entries()) {
     if (!snapshot?.videos?.length) continue;
     const frame = frames[i];
+    const cctvPlayer = cleanHttp(frame.url)?.origin === 'https://tv.cctv.com';
     if (clicked && (frame.documentId !== clicked.documentId || frame.frameId !== clicked.frameId)) continue;
     const bound = bindXPlayer(frame, snapshot, clicked);
     const current = bound ? {...snapshot, videos:[bound.video],
@@ -317,6 +318,7 @@ export async function getMedia(tabId, checkRecording = false, clicked) {
       const fallback = current.title || '网页视频';
       const title = video.title || (current.videos.length === 1 ? fallback : displayName(item.url, fallback));
       if (item.kind === 'hls' && video.liveTimeline === true) item.live = true;
+      if (item.kind === 'hls' && cctvPlayer) item.cctvPlayer = true;
       add(item, title, video, videoRank(video) + 200);
     }
     // Inference belongs to this document. A manifest entry alone cannot distinguish
@@ -356,6 +358,7 @@ export async function getMedia(tabId, checkRecording = false, clicked) {
         ? '来源 ' + (index + 1) + ' · ' + sourceLabel(url)
         : (sole?.title || current.title || '网页视频');
       const scope = {inferred:true, frameId:frame.frameId, documentId:frame.documentId, manifestEvidence};
+      if (kind === 'hls' && cctvPlayer) scope.cctvPlayer = true;
       if (kind === 'hls' && current.videos.length === 1 && sole?.playing && sole.liveTimeline === true) {
         scope.liveTimeline = true;
       }

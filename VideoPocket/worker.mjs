@@ -1,6 +1,7 @@
 import {getMedia, installDiscovery, savePageBlob, setCaptureHud} from "./discovery.mjs";
 import {getBiliMedia, readBiliPageRange} from "./bili.mjs";
 import {isXPlayerFrame} from "./x-player.mjs";
+import {isKnownHlsProbeUrl} from "./ts-compatibility.mjs";
 
 installDiscovery();
 
@@ -182,15 +183,22 @@ async function listedMedia(tabId, checkRecording = false, clicked) {
 
 async function checkedMedia(tabId, checkRecording = false, clicked) {
   const media = await listedMedia(tabId, checkRecording, clicked);
+  const match = async fields => {
+    const verdict = await engine("matchManifest", {...fields, collectEdges: !!clicked?.edges});
+    for (const edge of verdict.edges || []) {
+      if (clicked?.edges && !clicked.edges.has(edge.playlist)) clicked.edges.set(edge.playlist,edge);
+    }
+    return verdict;
+  };
   // Some renditions cannot be played as standalone files even though their site
   // player works. Check ambiguous CCTV variants together before offering them.
-  const compatibilityChecks = media.items.filter(item => item.inferred && item.kind === "hls" &&
-    (!item.soleFrameCandidate || !item.manifestEvidence?.length || !item.mediaDuration) &&
-    /^https:\/\/(?:[a-z0-9-]+\.)*v\.cntv\.cn\//i.test(item.url)).slice(0, 6);
+  const compatibilityChecks = media.items.filter(item =>
+    item.kind === "hls" && (item.cctvPlayer || isKnownHlsProbeUrl(item.url))).slice(0, 6);
   await Promise.all(compatibilityChecks.map(async item => {
     try {
       await ensureEngine();
-      const verdict = await engine("matchManifest", {kind: item.kind, url: item.url, compatibilityOnly: true});
+      const verdict = await engine("matchManifest", {kind: item.kind, url: item.url,
+        compatibilityOnly: true, cctvPlayer: item.cctvPlayer});
       if (verdict.incompatible) { item.unavailable = true; media.incompatibleSource = true; }
     } catch { /* Keep sources selectable when their compatibility is unknown. */ }
   }));
@@ -210,14 +218,14 @@ async function checkedMedia(tabId, checkRecording = false, clicked) {
       item.unavailable = !await check.result;
       continue;
     }
-    if (!item.inferred) continue;
+    if (!item.inferred || item.unavailable) continue;
     item.ambiguous = true;
     if (!item.soleFrameCandidate || !item.manifestEvidence?.length || (!item.mediaDuration && !item.liveTimeline)) continue;
     try {
       await ensureEngine();
-      const verdict = await engine("matchManifest", {
+      const verdict = await match({
         kind: item.kind, url: item.url, duration: item.mediaDuration,
-        evidence: item.manifestEvidence, liveTimeline: item.liveTimeline
+        evidence: item.manifestEvidence, liveTimeline: item.liveTimeline, cctvPlayer: item.cctvPlayer
       });
       if (verdict.protected) { item.protected = true; media.protected = true; }
       if (verdict.incompatible) { item.unavailable = true; media.incompatibleSource = true; }
@@ -233,9 +241,9 @@ async function checkedMedia(tabId, checkRecording = false, clicked) {
     if (group.length !== leader.hlsGroup.length || group.some(item => item.unavailable || item.protected)) continue;
     try {
       await ensureEngine();
-      const verdict = await engine("matchManifest", {
+      const verdict = await match({
         kind: "hls", hlsGroup: leader.hlsGroup, duration: leader.mediaDuration, evidence: leader.manifestEvidence,
-        liveTimeline: leader.liveTimeline
+        liveTimeline: leader.liveTimeline, cctvPlayer: leader.cctvPlayer
       });
       const root = group.find(item => item.url === verdict.root);
       if (!root) continue;
@@ -277,8 +285,8 @@ async function save(tabId, url, currentMedia, sender) {
       const pageToken = item.pageTransport ? await allowPageRead(tabId, item) : undefined;
       let started;
       try {
-        started = await engine("assemble", {...source, pageToken, title: item.title, tabId, kind: item.kind,
-          documentId: sender?.documentId || item.documentId, frameId: sender?.frameId ?? item.frameId});
+        started = await engine("assemble", {...source, pageToken, title: item.title, tabId, kind: item.kind, cctvPlayer: item.cctvPlayer,
+          liveEdges: item.liveEdges, documentId: sender?.documentId || item.documentId, frameId: sender?.frameId ?? item.frameId});
       } catch (error) {
         if (pageToken) await chrome.storage.session.remove("pageRead:" + pageToken);
         throw error;
@@ -396,7 +404,7 @@ async function handlePage(msg, sender) {
     return {ok: true};
   }
   const clicked = msg.type === "PAGE_SAVE_CURRENT" ? {playerSrc: msg.playerSrc,
-    documentId: sender.documentId, frameId: sender.frameId} : undefined;
+    documentId: sender.documentId, frameId: sender.frameId, edges: new Map()} : undefined;
   const checkedAt = Date.now();
   let media = await checkedMedia(tabId, false, clicked);
   if (msg.type === "PAGE_SAVE_CURRENT") {
@@ -404,6 +412,15 @@ async function handlePage(msg, sender) {
       || (item.kind === "bili" && item.playerSrc && item.playerSrc === msg.playerSrc)) && !item.ambiguous
       && item.frameId === sender.frameId && (!item.documentId || item.documentId === sender.documentId));
     let selected = pick();
+    // A live page must refresh its playlist and fetch actual fragments before
+    // the clicked player can be identified. Keep that click pending briefly.
+    const pendingLive = () => !media.protected && !media.incompatibleSource && media.items.some(item =>
+      item.liveTimeline && item.playerSrc === msg.playerSrc && (item.hlsGroup || item.soleFrameCandidate));
+    while (!selected && pendingLive() && Date.now() - checkedAt < 4500) {
+      await new Promise(resolve => setTimeout(resolve, 400));
+      media = await checkedMedia(tabId, false, clicked);
+      selected = pick();
+    }
     if (!selected && !media.protected && clicked.playerSrc?.startsWith('blob:') &&
         isXPlayerFrame(sender.url) && Date.now() - checkedAt < 1800) {
       // On a fresh X post the first click can precede the second media fragment.
@@ -419,10 +436,14 @@ async function handlePage(msg, sender) {
       const current = await chrome.tabs.sendMessage(tabId, {type: "VP_CONFIRM_PLAYER", playerSrc: msg.playerSrc,
         poster: selected.boundPoster}, {documentId: sender.documentId}).catch(() => null);
       if (!current?.ok) return {ok: true, message: "播放器已切换，请在想保存的视频上再点一次。"};
+      if (selected.live && clicked.edges.size) selected.liveEdges = [...clicked.edges.values()];
       return save(tabId, selected.url, media, sender);
     }
   }
   if (media.protected && !media.items.length) return {ok: true, message: "播放器已启用内容保护，请使用网站的离线入口。"};
+  if (media.incompatibleSource && !media.items.length) {
+    return {ok: true, message: "这条视频需要录制。点浏览器工具栏里的「视频口袋」，再点录制。"};
+  }
   if (!media.items.length || media.items[0].ambiguous) {
     // Programmatically opening the popup doesn't grant tabCapture. A real
     // browser-action invocation gives the user working recording controls.

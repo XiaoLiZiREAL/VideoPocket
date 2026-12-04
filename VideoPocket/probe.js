@@ -212,16 +212,24 @@
   }
 
   function playerTitle(video) {
+    const label = (video.title || video.getAttribute('aria-label') || '').trim().slice(0,160);
     if (location.protocol === 'https:' && /^(?:(?:www|mobile|platform)\.)?(?:x|twitter)\.com$/.test(location.hostname)) {
       const post = video.closest('article');
       const caption = post?.querySelector('[data-testid="tweetText"]')?.textContent?.trim();
-      if (caption) {
+      if (post) {
+        let title = caption?.replace(/\s+/g,' ').slice(0,64);
+        if (!title) {
+          const link = post.querySelector('a[href] time')?.closest('a');
+          const status = /^https:\/\/(?:www\.|mobile\.)?(?:x|twitter)\.com\/([a-zA-Z0-9_]+)\/status\/(\d+)\/?(?:[?#].*)?$/.exec(link?.href || '');
+          if (status) title = '@' + status[1] + ' - ' + status[2];
+        }
+        title ||= label;
         const clips = [...post.querySelectorAll('video')];
         const part = clips.length > 1 ? ' - 视频 ' + (clips.indexOf(video) + 1) : '';
-        return caption.replace(/\s+/g,' ').slice(0,64) + part;
+        if (title) return title + part;
       }
     }
-    return (video.title || video.getAttribute('aria-label') || '').trim().slice(0,160);
+    return label;
   }
 
   async function snapshot(since, checkRecording) {

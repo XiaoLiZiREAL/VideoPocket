@@ -125,6 +125,8 @@ async function assemble(job, source) {
     const save = {dash: saveDash, hls: saveHls, bili: saveDeclaredPair}[job.progress.kind];
     const file = await save(source, {
       signal,
+      cctvPlayer: job.cctvPlayer,
+      liveEdges: job.liveEdges,
       finishSignal: job.finish.signal,
       onLive() {
         job.progress.live = true;
@@ -150,24 +152,24 @@ async function assemble(job, source) {
   }
 }
 
-function startAssembly({tabId, title, url, kind, pair, pageToken, documentId, frameId}) {
+function startAssembly({tabId, title, url, kind, pair, pageToken, documentId, frameId, cctvPlayer, liveEdges}) {
   if (assembly) throw new Error('正在合并另一个视频，请等待完成或先取消。');
   if (!['dash', 'hls', 'bili'].includes(kind)) throw new Error('无法识别视频格式。');
   if (!Number.isInteger(tabId) || (kind === 'bili' ? !pair : !/^https?:\/\//i.test(url))) {
     throw new Error('视频地址无效，请重新播放后重试。');
   }
-  const job = {control: new AbortController(), finish: new AbortController(), pageToken, progress: {
+  const job = {control: new AbortController(), finish: new AbortController(), pageToken, cctvPlayer, liveEdges, progress: {
     id: crypto.randomUUID(), tabId, title, kind, documentId, frameId, needsPage: !!pageToken, done: 0, total: 0, phase: 'fetching'
   }};
   assembly = job;
   void assemble(job, kind === 'bili' ? pair : url);
 }
 
-async function matchManifest({kind, url, evidence, duration, compatibilityOnly, hlsGroup, liveTimeline}) {
+async function matchManifest({kind, url, evidence, duration, compatibilityOnly, hlsGroup, liveTimeline, cctvPlayer, collectEdges}) {
   const match = kind === 'dash' ? matchDashEvidence : matchHlsEvidence;
   try {
     if (compatibilityOnly) {
-      if (kind === 'hls') await checkHlsCompatibility(url, AbortSignal.timeout(6500));
+      if (kind === 'hls') await checkHlsCompatibility(url, AbortSignal.timeout(6500), cctvPlayer);
       return {matched:false};
     }
     const urls = new Set();
@@ -179,10 +181,12 @@ async function matchManifest({kind, url, evidence, duration, compatibilityOnly, 
       ranges.get(item.url).push(item.range);
     }
     const liveObservations = kind === 'hls' && liveTimeline ? evidence : undefined;
+    const edges = [];
+    const onEdge = collectEdges && liveObservations ? edge => edges.push(edge) : undefined;
     if (kind === 'hls' && hlsGroup) {
-      return {root: await matchHlsGroup(hlsGroup, urls, duration, AbortSignal.timeout(6500), ranges, liveObservations)};
+      return {root: await matchHlsGroup(hlsGroup, urls, duration, AbortSignal.timeout(6500), ranges, liveObservations, cctvPlayer, onEdge), edges};
     }
-    return {matched: await match(url, urls, duration, AbortSignal.timeout(4500), ranges, liveObservations)};
+    return {matched: await match(url, urls, duration, AbortSignal.timeout(4500), ranges, liveObservations, cctvPlayer, onEdge), edges};
   } catch (error) {
     return {matched: false, protected: !compatibilityOnly && error.name === 'NotAllowedError', incompatible: error.name === 'IncompatibleMediaError'};
   }

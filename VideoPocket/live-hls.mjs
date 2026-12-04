@@ -13,7 +13,7 @@ async function spoolDirectory() {
   return dir;
 }
 
-async function createSpool(ext) {
+export async function createSpool(ext) {
   let dir, name;
   try {
     directoryReady ??= spoolDirectory().catch(error => { directoryReady = undefined; throw error; });
@@ -30,7 +30,9 @@ async function createSpool(ext) {
       async finish() {
         try {
           await writer.close();
-          return {blob:await handle.getFile(), ext, cleanup};
+          const file = await handle.getFile();
+          const type = ext === 'ts' ? 'video/mp2t' : 'video/mp4';
+          return {blob:file.slice(0, file.size, type), ext, cleanup};
         } catch { throw new Error('直播临时文件未能保存，请检查磁盘剩余空间。'); }
       },
       async abort() {
@@ -44,7 +46,7 @@ async function createSpool(ext) {
   }
 }
 
-function wait(ms, signal) {
+export function wait(ms, signal) {
   signal.throwIfAborted();
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {signal.removeEventListener('abort', abort); resolve();}, ms);
@@ -53,17 +55,18 @@ function wait(ms, signal) {
   });
 }
 
-function sameInit(a, b) {
+export function sameInit(a, b) {
   return a?.url === b?.url && a?.range?.start === b?.range?.start && a?.range?.end === b?.range?.end;
 }
 
 export async function captureLiveHls(first, options) {
   const {signal, finishSignal, onLive, onProgress, verifyInit, verifySegment, read, refresh} = options;
   const active = AbortSignal.any([signal,finishSignal].filter(Boolean));
-  const newest = first.segments.at(-1);
+  const startIndex = first.startIndex ?? first.segments.length - 1;
+  const newest = first.segments[startIndex];
   const ext = newest.init ? 'mp4' : 'ts';
-  let next = first.sequence + first.segments.length - 1;
-  let window = first, done = 0, bytes = 0, seconds = 0, warning, lastProgress = Date.now();
+  let next = first.sequence + startIndex;
+  let window = first, done = 0, bytes = 0, seconds = 0, warning = first.startWarning, lastProgress = Date.now();
   let sink, clock, writing = false;
   async function append(data) {
     const size = data.size ?? data.byteLength;

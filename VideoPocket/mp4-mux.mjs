@@ -217,10 +217,10 @@ function readTfhd(box, track) {
   }
   check(field(2,8) === 1);
   const duration = field(8,12), size = field(16,16);
-  field(32,20);
+  const sampleFlags = field(32,20);
   check(p === d.length);
   set32(d,4,track.newId);
-  return {duration,size,moofBase:!!(flags & 0x020000)};
+  return {duration,size,sampleFlags,moofBase:!!(flags & 0x020000)};
 }
 
 function readRun(box, defaults, run, payloadStart, payloadEnd, base) {
@@ -234,9 +234,12 @@ function readRun(box, defaults, run, payloadStart, payloadEnd, base) {
     run.byte = base + view(d).getInt32(p); p += 4;
   }
   if ((flags & 4) && (flags & 0x400)) reject();
-  if (flags & 4) p += 4;
+  let firstFlags = defaults.sampleFlags;
+  if (flags & 4) {firstFlags = u32(d,p); p += 4;}
   const fields = [0x100,0x200,0x400,0x800].filter(bit => flags & bit).length;
   check(d.length === p + fields * 4 * count);
+  if (flags & 0x400) firstFlags = u32(d,p + (flags & 0x100 ? 4 : 0) + (flags & 0x200 ? 4 : 0));
+  run.firstFlags ??= firstFlags;
   check(run.byte >= payloadStart && run.byte < payloadEnd, '媒体样本不在声明的文件范围内');
   const begin = run.byte;
   if (!(flags & 0xb00)) {
@@ -305,6 +308,19 @@ function examine(moof, attached, mdat, input) {
     const runs = entries.filter(b => b.type === 'trun');
     check(runs.length > 0);
     for (const trun of runs) ranges.push(readRun(trun,defaults,run,payloadStart,payloadEnd,base));
+    if (input.span) {
+      // Inside one live segment, tfdt and the preceding samples' durations
+      // use the same integer clock. An unfilled interval is missing media.
+      check(!track.seen || start === track.end, '直播分段内部缺失音频或视频样本');
+      const seconds = ticks => {
+        const value = Number(ticks - track.edits.media);
+        check(Number.isSafeInteger(value), '直播轨道的时钟超出支持范围');
+        return value / Number(track.mediaScale) + Number(track.edits.lead) / Number(input.outputScale);
+      };
+      input.span.start = Math.min(input.span.start, seconds(run.displayStart));
+      input.span.end = Math.max(input.span.end, seconds(run.displayEnd));
+      input.span.sync ??= !(run.firstFlags & 0x10000) && (run.firstFlags >>> 24 & 3) === 2;
+    }
     priorEnd = run.byte;
     if (input.normalizeOrigin && !track.seen) track.first = {start,displayStart:run.displayStart,tfdt,wide};
     track.seen = true;
@@ -409,7 +425,53 @@ function initFile(inputs, tracks) {
   return [finite(root.brand),moov];
 }
 
-export async function muxFmp4(tracks, {normalizeCommonOrigin = false} = {}) {
+// Probe each rendition on its original presentation clock. A rolling HLS
+// media sequence number is local to its playlist, never an A/V time stamp.
+export function liveTrackProbe(kind, init) {
+  const input = inspectInit({kind,init}, undefined, new Set());
+  const track = [...input.tracks.values()][0];
+  return async bytes => {
+    track.seen = false;
+    track.end = 0n;
+    track.displayEnd = 0n;
+    input.span = {start:Infinity,end:-Infinity};
+    for await (const _part of fragments({fragments:[bytes]},input)) { /* verify all samples */ }
+    return input.span;
+  };
+}
+
+// A pair is staged until every sample of both renditions validates. The
+// caller writes its payload to disk and keeps only the most recent header.
+export function livePairMux(videoInit, audioInit) {
+  const ids = new Set();
+  const video = inspectInit({kind:'video',init:videoInit},undefined,ids);
+  const audio = inspectInit({kind:'audio',init:audioInit},video.outputScale,ids);
+  const inputs = [video,audio], tracks = inputs.flatMap(input => [...input.tracks.values()]);
+  for (const input of inputs) input.normalizeOrigin = true;
+  for (const t of tracks) {
+    t.declaredDuration = 0n;
+    t.md.duration = 0n;
+    t.edits.mediaDuration = 0n;
+  }
+  let sequence = 0;
+  return async (videoBytes, audioBytes) => {
+    const streams = [videoBytes,audioBytes].map((bytes,i) => fragments({fragments:[bytes]},inputs[i]));
+    const next = await Promise.all(streams.map(stream => stream.next()));
+    if (!sequence) normalizePair(inputs,next);
+    const parts = [];
+    while (!next.every(part => part.done)) {
+      const i = next[0].done || (!next[1].done && before(next[1].value.time,next[0].value.time)) ? 1 : 0;
+      const part = next[i].value;
+      check(++sequence <= 100000, '直播分段数过多');
+      set32(part.sequence,4,sequence);
+      parts.push(part.copy,...part.payload);
+      next[i] = await streams[i].next();
+    }
+    return {header:new Blob(initFile(inputs,tracks)), body:new Blob(parts)};
+  };
+}
+
+export async function muxFmp4(tracks, {normalizeCommonOrigin = false, onError} = {}) {
   check(Array.isArray(tracks) && tracks.length >= 1 && tracks.length <= 2);
   check(tracks.every(s=>s && ['muxed','video','audio'].includes(s.kind) &&
     (s.fragments?.[Symbol.asyncIterator] || s.fragments?.[Symbol.iterator])));
@@ -441,6 +503,8 @@ export async function muxFmp4(tracks, {normalizeCommonOrigin = false} = {}) {
     const init = initFile(inputs,media);
     return new Blob([...init,...parts],{type:'video/mp4'});
   } catch (error) {
+    // Stop a prefetched peer before waiting for its pending iterator to close.
+    onError?.(error);
     if (error instanceof RangeError || error instanceof TypeError && /DataView/.test(error.message)) reject('MP4 初始化或分段数据不完整');
     throw error;
   } finally {
