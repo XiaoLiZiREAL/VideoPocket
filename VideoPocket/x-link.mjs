@@ -1,3 +1,4 @@
+import {commonsVideo,commonsDescription} from './commons.mjs';
 import {douyinPost,douyinShort,resolveDouyinShort} from './douyin.mjs';
 import {weiboLink} from './weibo-link.mjs';
 import {tikTokShort,tikTokShortHost,resolveTikTokShort} from './tiktok-short.mjs';
@@ -66,6 +67,8 @@ async function findPost(page,pickedUrl) {
   let address;
   try { address=page ? page.url : pickedUrl || shareAddress(input.value); }
   catch(error){status.textContent=error.message;return;}
+  const commons=commonsVideo(address);
+  if(!commons && commonsDescription(address) && mediaLink(address)){status.textContent='无法确认这个文件版本。请打开要保存的视频文件页。';return;}
   const short=!page && xShortLink(address);
   let post=parseXPostLink(address);
   const reddit=redditLink(address);
@@ -77,9 +80,9 @@ async function findPost(page,pickedUrl) {
   const clip=!page && streamablePage(address);
   const bluesky=blueskyPostLink(address);
   const bili=!page && biliShare(address);
-  const file=!page && !isXShortHost(address) && !tikTokShortHost(address) && mediaLink(address);
-  const webpage=!dyShort && !dy && !wb && !page && !ttShort && !tikTokShortHost(address) && !tt && !short && !post && !reddit && !clip && !file && !bluesky && !bili && otherVideoPage(address);
-  if(!dyShort && !dy && !wb && !ttShort && !tt && !short && !post && !reddit && !clip && !file && !bluesky && !bili && !webpage){
+  const file=!commons && !page && !isXShortHost(address) && !tikTokShortHost(address) && mediaLink(address);
+  const webpage=!commons && !dyShort && !dy && !wb && !page && !ttShort && !tikTokShortHost(address) && !tt && !short && !post && !reddit && !clip && !file && !bluesky && !bili && otherVideoPage(address);
+  if(!commons && !dyShort && !dy && !wb && !ttShort && !tt && !short && !post && !reddit && !clip && !file && !bluesky && !bili && !webpage){
     status.textContent='请粘贴完整的视频网页、文件链接或分享文字。';input.focus();return;
   }
   const version = generation;
@@ -180,13 +183,13 @@ async function findPost(page,pickedUrl) {
       }
       return;
     }
-    if (dy || wb || tt || clip || file || reddit) {
+    if (commons || dy || wb || tt || clip || file || reddit) {
       input.disabled=true;
       try {
         const [tab]=await chrome.tabs.query({active:true,lastFocusedWindow:true});
         if(generation!==version)return;
         if(page && tab?.id!==page.id)throw Error('当前标签页已切换，请重新打开视频口袋。');
-        const message=dy ? {type:'DOUYIN_LINK_SAVE',page:dy.page,current:!!page} : wb ? {type:'WEIBO_LINK_SAVE',page:wb.page} : tt ? {type:'TIKTOK_LINK_SAVE',page:tt.page} : reddit ? {type:'REDDIT_LINK_SAVE',page:address,current:!!page} : file ? {type:'MEDIA_LINK_SAVE',url:file.url} : {type:'STREAMABLE_LINK_SAVE',page:clip};
+        const message=commons ? {type:'COMMONS_LINK_SAVE',page:commons.page,current:!!page} : dy ? {type:'DOUYIN_LINK_SAVE',page:dy.page,current:!!page} : wb ? {type:'WEIBO_LINK_SAVE',page:wb.page} : tt ? {type:'TIKTOK_LINK_SAVE',page:tt.page} : reddit ? {type:'REDDIT_LINK_SAVE',page:address,current:!!page} : file ? {type:'MEDIA_LINK_SAVE',url:file.url} : {type:'STREAMABLE_LINK_SAVE',page:clip};
         const reply=await chrome.runtime.sendMessage({...message,tabId:tab?.id});
         if(wb && reply?.needsPost && generation===version){
           const open=document.createElement('a');open.href=wb.page;open.target='_blank';open.rel='noopener noreferrer';open.textContent='打开微博原帖';
@@ -228,7 +231,7 @@ async function findPost(page,pickedUrl) {
 }
 export function downloadCurrentPost(tab) {
   const post = parseXPostLink(tab.url);
-  if ((!post && !douyinPost(tab.url) && !blueskyPostLink(tab.url) && !redditLink(tab.url)) || submit.disabled) return;
+  if ((!post && !commonsVideo(tab.url) && !douyinPost(tab.url) && !blueskyPostLink(tab.url) && !redditLink(tab.url)) || submit.disabled) return;
   return findPost({id:tab.id,url:tab.url,ordinal:post?.ordinal});
 }
 export async function startMenuLink(tab){

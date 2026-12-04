@@ -1,3 +1,4 @@
+import {commonsVideo} from './commons.mjs';
 import {installLinkMenu} from './x-link-menu.mjs';
 import {douyinPost} from './douyin.mjs';
 import {weiboLink,inspectWeiboPost} from './weibo-link.mjs';
@@ -601,6 +602,16 @@ async function handlePopup(msg) {
         return {ok:result?.ok===true,accepted:result?.ok===true};
       }
       return {ok:true,needsPost:true,page:post.page};
+    }
+    case "COMMONS_LINK_SAVE": {
+      const page=commonsVideo(msg.page);if(!page)throw Error('请输入完整的维基共享资源视频文件页链接。');
+      const tab=await chrome.tabs.get(tabId);await ensureEngine();
+      if(msg.current){
+        const [active]=await chrome.tabs.query({active:true,lastFocusedWindow:true});
+        if(active?.id!==tabId || commonsVideo(active.url)?.page!==page.page || (active.pendingUrl && commonsVideo(active.pendingUrl)?.page!==page.page))throw Error('文件页已切换，请重新打开插件。');
+      }
+      const started=await engine('assemble',{tabId,kind:page.kind,title:page.name.replace(/\.(webm|mp4)$/i,''),url:page.page,commonsPage:page.page,linkScope:tab.incognito?'private':'normal'});
+      return {ok:true,accepted:true,jobId:started.assembly?.id};
     }
     case "DOUYIN_LINK_SAVE": {
       const post=douyinPost(msg.page);
