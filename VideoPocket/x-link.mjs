@@ -64,12 +64,12 @@ async function findPost(page) {
   const version = generation;
   active = new AbortController();
   submit.disabled = true;
-  status.textContent = bili ? '正在识别 B 站视频和分 P…' : clip || file ? '正在读取链接…' : '正在读取公开帖子，请保持面板打开…';
+  status.textContent = bili ? '正在准备 B 站视频，必要时会打开静音后台标签页…' : clip || file ? '正在读取链接…' : '正在读取公开帖子，请保持面板打开…';
   try {
     if (bili) {
       input.disabled=true;
       const [tab]=await chrome.tabs.query({active:true,lastFocusedWindow:true});
-      const reply=await chrome.runtime.sendMessage({type:'BILI_LINK_SAVE',tabId:tab?.id,page:address});
+      const reply=await chrome.runtime.sendMessage({type:'BILI_LINK_SAVE',tabId:tab?.id,page:address,background:true});
       if (generation!==version) return;
       if (!reply?.ok) throw Error(reply?.error || '哔哩哔哩视频下载失败。');
       const target=biliShare(reply.page)?.target;
@@ -82,7 +82,7 @@ async function findPost(page) {
         status.textContent='请播放这一段，再点画面上的「保存视频」。';
       } else {
         status.dataset.jobId=reply.jobId;
-        status.textContent='正在下载第 '+target.part+' P。可以关闭面板，请保持视频网页打开。';
+        status.textContent='正在下载第 '+target.part+(reply.background?' P。可以关闭面板，后台标签页会在处理完成后自动关闭。':' P。可以关闭面板，请保持视频网页打开。');
       }
       return;
     }

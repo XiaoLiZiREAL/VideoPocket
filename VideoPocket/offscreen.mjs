@@ -202,6 +202,7 @@ async function assemble(job, source) {
   } finally {
     if (assembly === job) assembly = null;
     if (job.pageToken) void tellWorker({type: 'ENGINE_RANGE_END', token: job.pageToken}).catch(() => {});
+    if(job.helperToken)void tellWorker({type:'ENGINE_BILI_TAB_DONE',tabId:job.progress.tabId,token:job.helperToken}).catch(()=>{});
     if (job.progress.tabId!==tabId) notice(job.progress.tabId,'');
     notice(tabId, message || '', failed, job.progress.id, offerRecording ? job.owner : undefined, job.progress.linkScope);
   }
@@ -221,14 +222,14 @@ async function saveFileLink({url,original,kind},{signal,onProgress}) {
   return {blob:new Blob([file.blob],{type:'video/'+kind}),cleanup:file.clean,ext:kind};
 }
 
-function startAssembly({tabId, resultTabId, title, url, kind, pair, original, linkScope = false, pageToken, documentId, frameId, cctvPlayer, cctvPlaylist, liveEdges, owner}) {
+function startAssembly({tabId, resultTabId, helperToken, title, url, kind, pair, original, linkScope = false, pageToken, documentId, frameId, cctvPlayer, cctvPlaylist, liveEdges, owner}) {
   if (assembly) throw new Error('正在保存另一个视频，请等待完成或先取消。');
   if (!['dash', 'hls', 'bili','mp4','webm'].includes(kind)) throw new Error('无法识别视频格式。');
   if (!Number.isInteger(tabId) || (kind === 'bili' ? !pair : !/^https?:\/\//i.test(url))) {
     throw new Error('视频地址无效，请重新播放后重试。');
   }
-  const job = {control: new AbortController(), finish: new AbortController(), resultTabId, pageToken, cctvPlayer, cctvPlaylist, liveEdges, owner, progress: {
-    id: crypto.randomUUID(), tabId, title, kind, linkScope, startedAt:Date.now(), documentId, frameId, needsPage: !!pageToken, done: 0, total: 0, phase: 'fetching'
+  const job = {control: new AbortController(), finish: new AbortController(), resultTabId, helperToken, pageToken, cctvPlayer, cctvPlaylist, liveEdges, owner, progress: {
+    id: crypto.randomUUID(), tabId, title, kind, linkScope, startedAt:Date.now(), documentId, frameId, needsPage: !!pageToken && !helperToken, done: 0, total: 0, phase: 'fetching'
   }};
   assembly = job;
   void assemble(job, kind === 'bili' ? pair : ['mp4','webm'].includes(kind) ? {url,original,kind} : url);

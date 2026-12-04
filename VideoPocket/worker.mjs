@@ -1,3 +1,4 @@
+import {biliTabAvailable,downloadBiliInBackground,installBiliTabTracking,recoverBiliTabs,releaseBiliTab} from './bili-background.mjs';
 import {findMangoPlayback,getMedia, installDiscovery, savePageBlob, setCaptureHud} from "./discovery.mjs";
 import {matchMangoFragment} from "./hls.mjs";
 import {resolveBiliShare} from './bili-share.mjs';
@@ -433,6 +434,10 @@ async function save(tabId, url, currentMedia, sender, attemptId, report) {
             throw Object.assign(Error('分 P 已切换。'),{code:'BILI_SOURCE_CHANGED'});
           }
         }
+        if(report?.helperToken && (await getMedia(tabId,false)).protected)
+          throw Object.assign(Error('播放器已启用内容保护。'),{code:'BILI_SOURCE_CHANGED'});
+        if(item.kind==='bili' && !await biliTabAvailable(tabId,report?.helperToken))
+          throw Object.assign(Error('后台标签页的用途已变化。'),{code:'BILI_SOURCE_CHANGED'});
         started = await engine("assemble", {...source, pageToken, title: item.title, tabId, ...report, kind: item.kind, cctvPlayer: item.cctvPlayer,
           liveEdges: item.liveEdges, owner, documentId: sender?.documentId || item.documentId, frameId: sender?.frameId ?? item.frameId});
       } catch (error) {
@@ -535,17 +540,18 @@ async function handlePopup(msg) {
         const matches=tab=>tab && tab.incognito===origin.incognito && biliPage(tab.url)?.page===target.page &&
           (!tab.pendingUrl || biliPage(tab.pendingUrl)?.page===target.page);
         const pages=candidates.filter(matches).sort((a,b)=>Number(b.id===tabId)-Number(a.id===tabId) || (b.lastAccessed || 0)-(a.lastAccessed || 0));
+        let protectedPlayer=false;
         for (let attempt=0;attempt<2 && pages.length;attempt++) {
           if (attempt) await new Promise(done=>setTimeout(done,800));
           for (const page of pages) {
-            if (!matches(await chrome.tabs.get(page.id).catch(()=>null))) continue;
+            if (!matches(await chrome.tabs.get(page.id).catch(()=>null)) || !await biliTabAvailable(page.id)) continue;
             let media;
             try { media=await checkedMedia(page.id); }
             catch (error) {
               if (!matches(await chrome.tabs.get(page.id).catch(()=>null))) continue;
               throw error;
             }
-            if (media.protected) continue;
+            if (media.protected){protectedPlayer=true;continue;}
             const item=media.items.find(i=>i.kind==='bili' && i.bvid===target.bvid && i.part===target.part);
             if (!item) continue;
             try {
@@ -557,6 +563,19 @@ async function handlePopup(msg) {
               if(error.code!=='BILI_SOURCE_CHANGED') throw error;
             }
           }
+        }
+        if(!protectedPlayer && msg.background===true){
+          if((await engineState()).assembly)throw Error('正在下载另一个视频，请稍后再试。');
+          const started=await downloadBiliInBackground(origin,target,async(id,item,helperToken,owned)=>{
+            if(!item.pageTransport){
+              await ensureEngine();
+              if(!(await engine('checkPair',{pair:item.pair})).readable)return {};
+            }
+            if(!await owned())return {};
+            try{return await save(id,item.url,{items:[item]},null,null,{resultTabId:tabId,linkScope,helperToken});}
+            catch(error){if(error.code==='BILI_SOURCE_CHANGED')return {};throw error;}
+          });
+          if(started)return {ok:true,accepted:true,background:true,jobId:started.jobId,page:target.page};
         }
         return {ok:true,needsPlayback:true,page:target.page};
       } finally { starting.delete(key); }
@@ -905,6 +924,10 @@ async function handleEngine(msg) {
     return {ok:true, alive:reply?.alive === true};
   }
   if (msg.type === "ENGINE_RANGE") return readPagePart(msg);
+  if(msg.type==='ENGINE_BILI_TAB_DONE'){
+    await releaseBiliTab(msg.tabId,msg.token);
+    return {ok:true};
+  }
   if (msg.type === "ENGINE_RANGE_END") {
     const key='pageRead:'+msg.token;
     const grant=(await chrome.storage.session.get(key))[key];
@@ -936,6 +959,7 @@ chrome.runtime.onMessage.addListener((msg, sender, respond) => {
   return true;
 });
 
+installBiliTabTracking();
 chrome.tabs.onRemoved.addListener(tabId => {
   pairChecks.delete(tabId);
   chrome.storage.session.remove(noticeKey(tabId)).catch(() => {});
@@ -972,6 +996,7 @@ chrome.webNavigation.onCommitted.addListener(({tabId, frameId, documentId}) => {
 
 // Recover terminal events missed if the service worker stopped between events.
 chrome.storage.session.get(null).then(async entries => {
+  await recoverBiliTabs(entries,engineState).catch(console.error);
   const keys = Object.keys(entries);
   const grants = keys.filter(key => key.startsWith("pageRead:"));
   if (grants.length && !await engineExists()) await chrome.storage.session.remove(grants);
