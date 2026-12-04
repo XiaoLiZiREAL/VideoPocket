@@ -6,7 +6,7 @@ import {resolveBiliShare} from './bili-share.mjs';
 import {biliPage, getBiliMedia, readBiliPageRange, releaseBiliRead} from "./bili.mjs";
 import {isXPlayerFrame,widgetPoster} from "./x-player.mjs";
 import {parseXPostLink, readXCardVideo, readXPostLinkItems, readXWidgetItems, saveWidgetPopupChoice, widgetPopupChoices} from "./x-widget-source.mjs";
-import {resolveTikTokFile} from "./tiktok.mjs";
+import {resolveTikTokFile,tikTokPostLink} from "./tiktok.mjs";
 import {bindBlueskyVideo, resolveBlueskyFile, blueskyPostLink, resolveBlueskyPost} from "./bsky.mjs";
 import {saveWeiboFile} from "./weibo.mjs";
 import {getTedMedia} from "./ted.mjs";
@@ -580,6 +580,14 @@ async function handlePopup(msg) {
         }
         return {ok:true,needsPlayback:true,page:target.page};
       } finally { starting.delete(key); }
+    }
+    case "TIKTOK_LINK_SAVE": {
+      const post=tikTokPostLink(msg.page);
+      if(!post)throw Error('请输入完整的 TikTok 视频帖子链接。');
+      const tab=await chrome.tabs.get(tabId);
+      await ensureEngine();
+      const job=await engine('assemble',{kind:'mp4',title:'TikTok @'+post.creator+' - '+post.id,url:post.page,tikTokPage:post.page,tabId,linkScope:tab.incognito?'private':'normal'});
+      return {ok:true,accepted:true,jobId:job.assembly?.id};
     }
     case "REDDIT_LINK_SAVE": {
       const link=redditLink(msg.page);

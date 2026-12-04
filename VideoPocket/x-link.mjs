@@ -1,3 +1,4 @@
+import {tikTokPostLink} from './tiktok.mjs';
 import {isXShortHost,xShortLink,resolveXShortLink} from './x-short.mjs';
 import {otherVideoPage} from './page-link.mjs';
 import {lookupPage} from './page-lookup.mjs';
@@ -64,12 +65,13 @@ async function findPost(page,pickedUrl) {
   const short=!page && xShortLink(address);
   let post=parseXPostLink(address);
   const reddit=redditLink(address);
+  const tt=!page && tikTokPostLink(address);
   const clip=!page && streamablePage(address);
   const bluesky=blueskyPostLink(address);
   const bili=!page && biliShare(address);
   const file=!page && !isXShortHost(address) && mediaLink(address);
-  const webpage=!page && !short && !post && !reddit && !clip && !file && !bluesky && !bili && otherVideoPage(address);
-  if(!short && !post && !reddit && !clip && !file && !bluesky && !bili && !webpage){
+  const webpage=!page && !tt && !short && !post && !reddit && !clip && !file && !bluesky && !bili && otherVideoPage(address);
+  if(!tt && !short && !post && !reddit && !clip && !file && !bluesky && !bili && !webpage){
     status.textContent='请粘贴完整的视频网页、文件链接或分享文字。';input.focus();return;
   }
   const version = generation;
@@ -160,12 +162,13 @@ async function findPost(page,pickedUrl) {
       }
       return;
     }
-    if (clip || file || reddit) {
+    if (tt || clip || file || reddit) {
       input.disabled=true;
       try {
         const [tab]=await chrome.tabs.query({active:true,lastFocusedWindow:true});
+        if(generation!==version)return;
         if(page && tab?.id!==page.id)throw Error('当前标签页已切换，请重新打开视频口袋。');
-        const message=reddit ? {type:'REDDIT_LINK_SAVE',page:address,current:!!page} : file ? {type:'MEDIA_LINK_SAVE',url:file.url} : {type:'STREAMABLE_LINK_SAVE',page:clip};
+        const message=tt ? {type:'TIKTOK_LINK_SAVE',page:tt.page} : reddit ? {type:'REDDIT_LINK_SAVE',page:address,current:!!page} : file ? {type:'MEDIA_LINK_SAVE',url:file.url} : {type:'STREAMABLE_LINK_SAVE',page:clip};
         const reply=await chrome.runtime.sendMessage({...message,tabId:tab?.id});
         if (!reply?.ok || !reply.accepted) throw Error(reply?.error || '下载未开始，请重试。');
         if (generation===version) {

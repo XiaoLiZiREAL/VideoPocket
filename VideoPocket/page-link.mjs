@@ -14,6 +14,7 @@ export function otherVideoPage(value) {
   if(!url)return null;
   const host=url.hostname;
   const specialized=/^(?:(?:www|mobile|platform)\.)?(?:x|twitter)\.com$|^(?:[\w-]+\.)*bilibili\.com$|^b23\.tv$|^(?:www\.)?(?:streamable\.com|bsky\.app)$|^(?:(?:www|old|new|m)\.)?reddit\.com$|^(?:v\.)?redd\.it$/i;
+  if(/^(?:www\.)?tiktok\.com$/.test(host) && /^\/@[^/]+\/(?:video|photo)(?:\/|$)/.test(url.pathname))return null;
   return specialized.test(host) || ['t.co','pic.twitter.com'].includes(host)?null:url;
 }
 
