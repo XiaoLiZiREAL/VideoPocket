@@ -1,3 +1,4 @@
+import {archivePage} from './archive.mjs';
 import {commonsVideo} from './commons.mjs';
 import {douyinPost} from './douyin.mjs';
 import {parseXPostLink,blueskyPostLink,redditLink,downloadCurrentPost,startMenuLink} from './x-link.mjs';
@@ -171,9 +172,9 @@ function draw() {
       if (!item) extra.push(["录制整个标签页",recordAction]);
     }
   }
-  if (!recording && !assembly && !loading && !media.protected && pageOK && (parseXPostLink(tab.url) || blueskyPostLink(tab.url) || redditLink(tab.url) || douyinPost(tab.url) || commonsVideo(tab.url))) {
-    const platform = commonsVideo(tab.url)?'维基共享资源':douyinPost(tab.url)?'抖音':redditLink(tab.url) ? 'Reddit' : blueskyPostLink(tab.url) ? 'Bluesky' : 'X';
-    const captionPost = platform==='维基共享资源'?'下载视频原片':platform==='抖音'?'下载这条抖音视频':'下载这条 '+platform+' 帖子的视频';
+  if (!recording && !assembly && !loading && !media.protected && pageOK && (parseXPostLink(tab.url) || blueskyPostLink(tab.url) || redditLink(tab.url) || douyinPost(tab.url) || commonsVideo(tab.url) || archivePage(tab.url))) {
+    const platform = archivePage(tab.url)?'Internet Archive':commonsVideo(tab.url)?'维基共享资源':douyinPost(tab.url)?'抖音':redditLink(tab.url) ? 'Reddit' : blueskyPostLink(tab.url) ? 'Bluesky' : 'X';
+    const captionPost = platform==='Internet Archive'?'下载条目里的视频':platform==='维基共享资源'?'下载视频原片':platform==='抖音'?'下载这条抖音视频':'下载这条 '+platform+' 帖子的视频';
     if (selectedUrl) {
       extra.unshift([captionPost,() => downloadCurrentPost(tab)]);
     } else {
@@ -182,7 +183,7 @@ function draw() {
       } else if ((mode !== 'choose' || media.preferTabRecording) && action && !extra.some(([name]) => name === caption)) {
         extra.unshift([caption,action]);
       }
-      title = platform==='维基共享资源'?'维基共享资源原片':'当前 '+platform+' 帖子'; desc = platform==='维基共享资源'?'保存网站列出的原始视频文件。':platform==='抖音'?'按当前作品编号读取官方播放器的视频。':platform === 'X' ? '有多个视频时，可以选想保存的那一段。' : platform==='Reddit' ? '保存帖子的视频，并合并片源提供的声音。' : '从这条公开帖子下载作者上传的 MP4。';
+      title = platform==='Internet Archive'?'Internet Archive 影片':platform==='维基共享资源'?'维基共享资源原片':'当前 '+platform+' 帖子'; desc = platform==='Internet Archive'?'有多份文件时可选择上传原片或转码版。':platform==='维基共享资源'?'保存网站列出的原始视频文件。':platform==='抖音'?'按当前作品编号读取官方播放器的视频。':platform === 'X' ? '有多个视频时，可以选想保存的那一段。' : platform==='Reddit' ? '保存帖子的视频，并合并片源提供的声音。' : '从这条公开帖子下载作者上传的 MP4。';
       caption = captionPost; symbol = '↓'; action = () => downloadCurrentPost(tab);
     }
   }

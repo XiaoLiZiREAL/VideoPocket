@@ -1,3 +1,4 @@
+import {archivePage,getArchiveFiles,publicArchiveFile} from './archive.mjs';
 import {commonsVideo} from './commons.mjs';
 import {installLinkMenu} from './x-link-menu.mjs';
 import {douyinPost} from './douyin.mjs';
@@ -602,6 +603,20 @@ async function handlePopup(msg) {
         return {ok:result?.ok===true,accepted:result?.ok===true};
       }
       return {ok:true,needsPost:true,page:post.page};
+    }
+    case "ARCHIVE_LINK_SAVE": {
+      const page=archivePage(msg.page);if(!page)throw Error('请输入有效的公开影片条目。');
+      const signal=AbortSignal.timeout(45000);
+      const {items,auto}=await getArchiveFiles(page,signal);
+      const item=items.find(f=>f.name===msg.name && f.sha1===msg.sha1);
+      if(!item || (msg.automatic && auto?.name!==item.name))throw Error('条目文件已变化，请重新选择。');
+      const url=await publicArchiveFile(page,item,signal);
+      const tab=await chrome.tabs.get(tabId);
+      if(msg.current && (!tab.active || archivePage(tab.url)?.page!==page.page || tab.pendingUrl && archivePage(tab.pendingUrl)?.page!==page.page))
+        throw Error('条目已切换，请重新选择。');
+      const title=item.name.split('/').pop().slice(0,-item.ext.length-1);
+      const id=await browserDownload(tabId,url,title,item.ext,false,undefined,undefined,undefined,tab.incognito?'private':'normal');
+      return {ok:true,id};
     }
     case "COMMONS_LINK_SAVE": {
       const page=commonsVideo(msg.page);if(!page)throw Error('请输入完整的维基共享资源视频文件页链接。');

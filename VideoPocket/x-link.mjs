@@ -1,3 +1,4 @@
+import {archivePage,getArchiveFiles} from './archive.mjs';
 import {commonsVideo,commonsDescription} from './commons.mjs';
 import {douyinPost,douyinShort,resolveDouyinShort} from './douyin.mjs';
 import {weiboLink} from './weibo-link.mjs';
@@ -67,6 +68,7 @@ async function findPost(page,pickedUrl) {
   let address;
   try { address=page ? page.url : pickedUrl || shareAddress(input.value); }
   catch(error){status.textContent=error.message;return;}
+  const archive=archivePage(address);
   const commons=commonsVideo(address);
   if(!commons && commonsDescription(address) && mediaLink(address)){status.textContent='无法确认这个文件版本。请打开要保存的视频文件页。';return;}
   const short=!page && xShortLink(address);
@@ -80,9 +82,9 @@ async function findPost(page,pickedUrl) {
   const clip=!page && streamablePage(address);
   const bluesky=blueskyPostLink(address);
   const bili=!page && biliShare(address);
-  const file=!commons && !page && !isXShortHost(address) && !tikTokShortHost(address) && mediaLink(address);
-  const webpage=!commons && !dyShort && !dy && !wb && !page && !ttShort && !tikTokShortHost(address) && !tt && !short && !post && !reddit && !clip && !file && !bluesky && !bili && otherVideoPage(address);
-  if(!commons && !dyShort && !dy && !wb && !ttShort && !tt && !short && !post && !reddit && !clip && !file && !bluesky && !bili && !webpage){
+  const file=!archive && !commons && !page && !isXShortHost(address) && !tikTokShortHost(address) && mediaLink(address);
+  const webpage=!archive && !commons && !dyShort && !dy && !wb && !page && !ttShort && !tikTokShortHost(address) && !tt && !short && !post && !reddit && !clip && !file && !bluesky && !bili && otherVideoPage(address);
+  if(!archive && !commons && !dyShort && !dy && !wb && !ttShort && !tt && !short && !post && !reddit && !clip && !file && !bluesky && !bili && !webpage){
     status.textContent='请粘贴完整的视频网页、文件链接或分享文字。';input.focus();return;
   }
   const version = generation;
@@ -90,6 +92,35 @@ async function findPost(page,pickedUrl) {
   submit.disabled = true;
   status.textContent = bili ? '正在准备 B 站视频，必要时会打开静音后台标签页…' : clip || file ? '正在读取链接…' : '正在读取公开帖子，请保持面板打开…';
   try {
+    if(archive){
+      status.textContent='正在读取 Internet Archive 的公开文件列表…';
+      const {items,auto}=await getArchiveFiles(archive,active.signal);
+      if(generation!==version)return;
+      async function save(item,automatic=false){
+        if(generation!==version)return;
+        input.disabled=true;submit.disabled=true;
+        for(const b of choices.children)b.disabled=true;
+        try{
+          const [tab]=await chrome.tabs.query({active:true,lastFocusedWindow:true});
+          if(generation!==version)return;
+          if(page && tab?.id!==page.id)throw Error('当前标签页已切换。');
+          status.textContent='正在确认所选文件…';
+          const r=await chrome.runtime.sendMessage({type:'ARCHIVE_LINK_SAVE',tabId:tab?.id,page:archive.page,name:item.name,sha1:item.sha1,automatic,current:!!page});
+          if(!r?.ok || !Number.isInteger(r.id))throw Error(r?.error || '下载没有开始。');
+          if(generation===version)status.textContent='已开始下载，可以关闭面板。';
+        }catch(e){if(generation===version)status.textContent=e.message;}
+        finally{if(generation===version){input.disabled=false;submit.disabled=false;for(const b of choices.children)b.disabled=false;}}
+      }
+      if(auto){await save(auto,true);return;}
+      for(const item of items){
+        const b=document.createElement('button'),name=document.createElement('span'),detail=document.createElement('small');
+        b.type='button';b.className='choice';name.textContent=item.name;
+        const size=item.size<1024?item.size+' B':item.size<1024**2?Math.round(item.size/1024)+' KiB':(item.size/1024**2).toFixed(1)+' MiB';
+        detail.textContent=[item.original?'上传原片':'网站转码',item.ext.toUpperCase(),item.width && item.height?item.width+'×'+item.height:'',size].filter(Boolean).join(' · ');
+        b.append(name,detail);b.addEventListener('click',()=>void save(item));choices.append(b);
+      }
+      status.textContent=items.length?'点要下载的文件。上传原片排在前面。':'这个条目没有列出可保存的视频。';return;
+    }
     if(dyShort){
       const target=await resolveDouyinShort(dyShort,active.signal);
       if(generation!==version)return;
@@ -231,7 +262,7 @@ async function findPost(page,pickedUrl) {
 }
 export function downloadCurrentPost(tab) {
   const post = parseXPostLink(tab.url);
-  if ((!post && !commonsVideo(tab.url) && !douyinPost(tab.url) && !blueskyPostLink(tab.url) && !redditLink(tab.url)) || submit.disabled) return;
+  if ((!post && !archivePage(tab.url) && !commonsVideo(tab.url) && !douyinPost(tab.url) && !blueskyPostLink(tab.url) && !redditLink(tab.url)) || submit.disabled) return;
   return findPost({id:tab.id,url:tab.url,ordinal:post?.ordinal});
 }
 export async function startMenuLink(tab){
