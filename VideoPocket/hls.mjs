@@ -1,0 +1,432 @@
+const MiB = 1024 * 1024;
+const MAX_PLAYLIST = 4 * MiB;
+const MAX_SEGMENT = 128 * MiB;
+const MAX_OUTPUT = 4 * 1024 * MiB;
+const MAX_SEGMENTS = 50_000;
+const IDLE_TIMEOUT = 45_000;
+
+function unsupported(message) {
+  return new Error(message + '，可尝试录制当前标签页。');
+}
+
+function protectedMedia() {
+  return new DOMException('视频标有加密保护，请使用网站提供的离线功能。', 'NotAllowedError');
+}
+
+function httpUrl(value, base) {
+  try {
+    const url = new URL(value, base);
+    if (['https:', 'http:'].includes(url.protocol) && !url.username && !url.password) {
+      return url.href;
+    }
+  } catch { /* Report malformed URLs without exposing signed media links. */ }
+  throw unsupported('视频地址格式不受支持');
+}
+
+// Quoted attribute values (notably CODECS and signed URIs) can contain commas.
+function attributes(line) {
+  const result = Object.create(null);
+  const source = line.slice(line.indexOf(':') + 1);
+  const pattern = /([A-Z0-9-]+)=(?:"([^"]*)"|([^,]*))(?:,|$)/gy;
+  let next = 0;
+  while (next < source.length) {
+    const match = pattern.exec(source);
+    if (!match || Object.hasOwn(result, match[1])) throw unsupported('播放列表属性格式异常');
+    result[match[1]] = match[2] ?? match[3];
+    next = pattern.lastIndex;
+  }
+  return result;
+}
+
+function byteRange(spec, url, previous) {
+  if (!spec) return null;
+  const match = /^(\d+)(?:@(\d+))?$/.exec(spec);
+  if (!match) throw unsupported('分段字节范围格式异常');
+  const length = Number(match[1]);
+  const start = match[2] === undefined
+    ? (previous?.url === url && previous.range ? previous.range.end + 1 : NaN)
+    : Number(match[2]);
+  const end = start + length - 1;
+  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || length < 1 || length > MAX_SEGMENT) {
+    throw unsupported('分段字节范围超出支持范围');
+  }
+  return { start, end };
+}
+
+async function fetchMedia(url, request, credentialOrigin) {
+  if (new URL(url).origin === credentialOrigin) {
+    // Fetch exposes an opaque redirect in a browser. Do not carry a signed-in
+    // request to an origin chosen by the redirect or try to read Location.
+    const response = await fetch(url, {...request, credentials: 'include', redirect: 'manual'});
+    const redirected = response.type === 'opaqueredirect' || [301, 302, 303, 307, 308].includes(response.status);
+    if (!redirected) return response;
+    await response.body?.cancel();
+  }
+  return fetch(url, {...request, credentials: 'omit', redirect: 'follow'});
+}
+
+async function readBytes(url, { signal, limit, range, credentialOrigin }) {
+  signal?.throwIfAborted();
+  const controller = new AbortController();
+  const abort = () => controller.abort(signal.reason);
+  signal?.addEventListener('abort', abort, { once: true });
+  let timer;
+  const heartbeat = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => controller.abort(), IDLE_TIMEOUT);
+  };
+  heartbeat();
+  try {
+    const headers = range ? { Range: 'bytes=' + range.start + '-' + range.end } : {};
+    const response = await fetchMedia(url, {signal: controller.signal, headers}, credentialOrigin);
+    if (!response.ok || !response.body) {
+      throw unsupported('网站未返回可用的视频数据（HTTP ' + response.status + '）');
+    }
+    const finalUrl = httpUrl(response.url || url);
+    const expectedLength = range && range.end - range.start + 1;
+    let skip = 0;
+    if (range && response.status === 206) {
+      const returned = /^bytes (\d+)-(\d+)\/(\d+|\*)$/i.exec(response.headers.get('Content-Range') || '');
+      if (!returned || Number(returned[1]) !== range.start || Number(returned[2]) !== range.end) {
+        throw unsupported('网站返回的分段范围与播放列表不符');
+      }
+    } else if (range && response.status === 200) {
+      // Some servers ignore Range. Read only the requested slice, with a
+      // bounded skip so repeated reads cannot re-download huge files.
+      skip = range.start;
+      if (skip > MAX_SEGMENT) throw unsupported('该网站未提供大文件的按范围读取');
+    } else if (response.status === 206) {
+      throw unsupported('网站只返回了部分视频数据');
+    }
+    if (!range && Number(response.headers.get('Content-Length')) > limit) {
+      throw unsupported('单个视频分段或播放列表过大');
+    }
+    const reader = response.body.getReader();
+    const parts = [];
+    let size = 0;
+    for (;;) {
+      heartbeat();
+      const { done, value } = await reader.read();
+      if (done) break;
+      const offset = Math.min(skip, value.byteLength);
+      skip -= offset;
+      let chunk = value.subarray(offset);
+      if (range && response.status === 200) chunk = chunk.subarray(0, expectedLength - size);
+      size += chunk.byteLength;
+      if (size > limit || (range && size > expectedLength)) throw unsupported('视频分段大小异常');
+      if (chunk.byteLength) parts.push(chunk);
+      if (range && response.status === 200 && size === expectedLength) break;
+    }
+    if (!size || (range && size !== expectedLength)) throw unsupported('视频分段不完整');
+    const bytes = new Uint8Array(size);
+    let offset = 0;
+    for (const part of parts) {
+      bytes.set(part, offset);
+      offset += part.byteLength;
+    }
+    return { bytes, finalUrl };
+  } catch (err) {
+    signal?.throwIfAborted();
+    if (controller.signal.aborted) throw unsupported('读取视频超时');
+    if (err instanceof TypeError) throw unsupported('网络连接失败或网站限制了读取');
+    throw err;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', abort);
+    controller.abort();
+  }
+}
+
+function variants(lines, base) {
+  const media = lines.filter(line => line.startsWith('#EXT-X-MEDIA:')).map(attributes);
+  const choices = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (!lines[i].startsWith('#EXT-X-STREAM-INF:')) continue;
+    const info = attributes(lines[i]);
+    const uri = lines[i + 1];
+    if (!uri || uri.startsWith('#')) throw unsupported('清晰度列表缺少视频地址');
+    if (info.AUDIO) {
+      const group = media.filter(m => m.TYPE === 'AUDIO' && m['GROUP-ID'] === info.AUDIO);
+      if (!group.some(m => !m.URI)) continue;
+    }
+    const codecs = (info.CODECS || '').toLowerCase();
+    const hasAudio = /(?:mp4a|ac-3|ec-3|opus|flac|alac|aac|mp3)/.test(codecs);
+    const hasVideo = /(?:avc|hev|hvc|av01|vp0?9|dv[ah]|theora)/.test(codecs);
+    if (hasAudio && !hasVideo && !info.RESOLUTION) continue;
+    const resolution = /^(\d+)x(\d+)$/.exec(info.RESOLUTION || '');
+    choices.push({
+      url: httpUrl(uri, base),
+      likelySilent: hasVideo && !hasAudio && !info.AUDIO,
+      pixels: resolution ? Number(resolution[1]) * Number(resolution[2]) : 0,
+      bitrate: Number(info['AVERAGE-BANDWIDTH'] || info.BANDWIDTH) || 0
+    });
+  }
+  if (!choices.length) throw unsupported('该播放列表使用独立音轨或只含音频');
+  choices.sort((a, b) => Number(a.likelySilent) - Number(b.likelySilent) ||
+    b.pixels - a.pixels || b.bitrate - a.bitrate);
+  const declaresSilentVideo = choices.every(choice => choice.likelySilent) && !media.some(m => m.TYPE === 'AUDIO');
+  return choices.map(choice => ({url: choice.url, allowSilent: declaresSilentVideo}));
+}
+
+function sameResource(a, b) {
+  return a?.url === b?.url && a?.range?.start === b?.range?.start && a?.range?.end === b?.range?.end;
+}
+
+function mediaPlan(lines, base) {
+  if (!lines.includes('#EXT-X-ENDLIST')) throw unsupported('直播仍在进行中');
+  let init = null;
+  let pendingRange = null;
+  let pendingSegment = false;
+  const segments = [];
+  for (const line of lines) {
+    if (line === '#EXT-X-GAP' || line === '#EXT-X-I-FRAMES-ONLY' ||
+        (line === '#EXT-X-DISCONTINUITY' && segments.length)) {
+      throw unsupported('该播放列表含有缺失分段、预览帧或时间线切换');
+    }
+    if (line.startsWith('#EXT-X-MAP:')) {
+      const map = attributes(line);
+      if (!map.URI) throw unsupported('播放列表缺少初始化分段地址');
+      const url = httpUrl(map.URI, base);
+      const next = { url, range: byteRange(map.BYTERANGE, url, init) };
+      if (segments.length && !sameResource(init, next)) throw unsupported('视频中途切换了初始化分段');
+      init = next;
+    } else if (line.startsWith('#EXT-X-BYTERANGE:')) {
+      pendingRange = line.slice('#EXT-X-BYTERANGE:'.length);
+    } else if (line.startsWith('#EXTINF:')) {
+      if (pendingSegment) throw unsupported('播放列表中缺少视频分段');
+      pendingSegment = true;
+    } else if (!line.startsWith('#')) {
+      if (!pendingSegment) throw unsupported('视频分段格式不受支持');
+      const url = httpUrl(line, base);
+      const range = byteRange(pendingRange, url, segments.at(-1));
+      segments.push({ url, range });
+      if (segments.length > MAX_SEGMENTS) throw unsupported('播放列表分段过多');
+      pendingRange = null;
+      pendingSegment = false;
+    }
+  }
+  if (!segments.length || pendingSegment || pendingRange !== null) throw unsupported('播放列表中的视频分段不完整');
+  return { init, segments };
+}
+
+async function downloadPlaylist(url, options, seen = new Set(), depth = 0, allowSilent = false) {
+  const {signal} = options;
+  if (depth > 4 || seen.has(url) || seen.size >= 24) throw unsupported('清晰度播放列表层级异常');
+  seen.add(url);
+  const { bytes, finalUrl } = await readBytes(url, { signal, limit: MAX_PLAYLIST, credentialOrigin: options.credentialOrigin });
+  const lines = new TextDecoder().decode(bytes).split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  if (lines[0] !== '#EXTM3U') throw unsupported('网站返回的内容不是 HLS 播放列表');
+  if (lines.some(line => line.startsWith('#EXT-X-SESSION-KEY:') ||
+      (line.startsWith('#EXT-X-KEY:') && attributes(line).METHOD !== 'NONE'))) {
+    throw protectedMedia();
+  }
+  if (lines.some(line => line.includes('{$'))) throw unsupported('该播放列表使用动态地址变量');
+  if (!lines.some(line => line.startsWith('#EXT-X-STREAM-INF:'))) {
+    return downloadMedia(mediaPlan(lines, finalUrl), options, allowSilent);
+  }
+  let firstError;
+  for (const variant of variants(lines, finalUrl)) {
+    try {
+      return await downloadPlaylist(variant.url, options, seen, depth + 1, variant.allowSilent);
+    } catch (err) {
+      signal?.throwIfAborted();
+      if (!firstError || err.name === 'NotAllowedError') firstError = err;
+      if (seen.size >= 24) break;
+    }
+  }
+  throw firstError;
+}
+
+const protectedBoxes = new Set(['pssh', 'senc', 'encv', 'enca', 'sinf', 'tenc']);
+function* mp4Boxes(bytes) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let offset = 0;
+  while (offset + 8 <= bytes.length) {
+    let length = view.getUint32(offset);
+    let header = 8;
+    if (length === 1 && offset + 16 <= bytes.length) {
+      length = Number(view.getBigUint64(offset + 8));
+      header = 16;
+    } else if (length === 0) {
+      length = bytes.length - offset;
+    }
+    if (length < header || length > bytes.length - offset) break;
+    const name = String.fromCharCode(...bytes.subarray(offset + 4, offset + 8));
+    if (protectedBoxes.has(name)) throw protectedMedia();
+    yield {name, data: bytes.subarray(offset + header, offset + length)};
+    offset += length;
+  }
+  if (offset !== bytes.length) throw unsupported('MP4 分段数据不完整');
+}
+
+function* children(bytes, type) {
+  for (const box of mp4Boxes(bytes)) if (box.name === type) yield box.data;
+}
+
+function uint32(bytes, offset) {
+  if (offset + 4 > bytes.length) throw unsupported('MP4 音视频轨道信息不完整');
+  return new DataView(bytes.buffer, bytes.byteOffset + offset, 4).getUint32(0);
+}
+
+function requireTracks(types, allowSilent) {
+  if (!types.has('vide') && types.has('soun')) throw unsupported('这个播放地址只含声音');
+  if (!types.has('vide')) throw unsupported('未找到可确认的视频轨道');
+  if (!types.has('soun') && !allowSilent) throw unsupported('这个播放地址只含画面，声音可能由另一条地址提供');
+}
+
+const videoEntries = new Set(['avc1', 'avc3', 'hvc1', 'hev1', 'av01', 'vp09', 'mp4v']);
+const audioEntries = new Set(['mp4a', 'ac-3', 'ec-3', 'Opus', 'fLaC', 'alac']);
+function checkSampleDescriptions(mdia) {
+  for (const minf of children(mdia, 'minf')) {
+    for (const stbl of children(minf, 'stbl')) {
+      for (const stsd of children(stbl, 'stsd')) {
+        for (const {name, data} of mp4Boxes(stsd.subarray(8))) {
+          let header;
+          if (videoEntries.has(name)) header = 78;
+          if (audioEntries.has(name)) header = [28, 44, 64][(data[8] << 8) | data[9]];
+          if (header !== undefined) {
+            // Walking the defined child boxes checks for protection metadata
+            // without interpreting arbitrary codec-specific bytes as boxes.
+            for (const box of mp4Boxes(data.subarray(header))) {
+              if (box.name === 'wave') {
+                for (const _entry of mp4Boxes(box.data)) { /* inspect headers */ }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+function mp4Tracks(moov) {
+  const tracks = new Map();
+  for (const trak of children(moov, 'trak')) {
+    const header = children(trak, 'tkhd').next().value;
+    if (!header) continue;
+    const id = uint32(header, header[0] === 1 ? 20 : 12);
+    for (const mdia of children(trak, 'mdia')) {
+      checkSampleDescriptions(mdia);
+      for (const handler of children(mdia, 'hdlr')) {
+        tracks.set(id, String.fromCharCode(...handler.subarray(8, 12)));
+      }
+    }
+  }
+  return tracks;
+}
+
+function verifyMp4(bytes, init, state) {
+  let hasMediaData = false;
+  let hasFragment = false;
+  for (const {name, data} of mp4Boxes(bytes)) {
+    if (name === 'moov' && init) state.tracks = mp4Tracks(data);
+    if (name === 'mdat' && data.length) hasMediaData = true;
+    if (name !== 'moof' || init) continue;
+    hasFragment = true;
+    for (const traf of children(data, 'traf')) {
+      const header = children(traf, 'tfhd').next().value;
+      if (header && [...children(traf, 'trun')].some(run => uint32(run, 4) > 0)) {
+        state.seen.add(state.tracks.get(uint32(header, 4)));
+      }
+    }
+  }
+  if (init) requireTracks(new Set(state.tracks.values()), state.allowSilent);
+  else if (!hasFragment || !hasMediaData) throw unsupported('MP4 分段结构不受支持');
+}
+
+// HLS MPEG-TS places PES starts on packet boundaries. Standard video and
+// audio PES IDs distinguish elementary streams without assuming PID numbers.
+// A PMT resolves private-stream AC-3 / E-AC-3 / DTS carried under PES ID 0xbd.
+const standardVideo = new Set([0x01, 0x02, 0x10, 0x1b, 0x24]);
+const standardAudio = new Set([0x03, 0x04, 0x0f, 0x11]);
+const privateAudio = new Set([0x81, 0x84, 0x87, 0x8a]);
+function* pmtDescriptors(packet, start, end) {
+  for (let offset = start; offset + 2 <= end; offset += 2 + packet[offset + 1]) {
+    const size = packet[offset + 1];
+    if (offset + 2 + size > end) return;
+    if (packet[offset] === 0x09 && size >= 4) throw protectedMedia();
+    yield packet[offset];
+  }
+}
+
+function readPmt(packet, start, state) {
+  const section = start + 1 + packet[start];
+  if (section + 12 > 188 || packet[section] !== 2 || (packet[section + 1] & 0xf0) !== 0xb0) return;
+  const end = section + 3 + ((packet[section + 1] & 15) << 8 | packet[section + 2]) - 4;
+  if (end > 184 || packet[section + 6] !== 0 || packet[section + 7] !== 0) return;
+  const types = new Set();
+  let unknown = false;
+  let cursor = section + 12 + ((packet[section + 10] & 15) << 8 | packet[section + 11]);
+  if (cursor > end) return;
+  for (const _tag of pmtDescriptors(packet, section + 12, cursor)) { /* inspect program descriptors */ }
+  while (cursor + 5 <= end) {
+    const streamType = packet[cursor];
+    const pid = (packet[cursor + 1] & 31) << 8 | packet[cursor + 2];
+    const next = cursor + 5 + ((packet[cursor + 3] & 15) << 8 | packet[cursor + 4]);
+    if (next > end) return;
+    let audio = privateAudio.has(streamType);
+    for (const tag of pmtDescriptors(packet, cursor + 5, next)) {
+      if (streamType === 6 && [0x6a, 0x7a, 0x7b, 0x7c].includes(tag)) audio = true;
+    }
+    if (audio) state.privatePids.add(pid);
+    if (audio || standardAudio.has(streamType)) types.add('soun');
+    else if (standardVideo.has(streamType)) types.add('vide');
+    else if (streamType !== 0x15) unknown = true;
+    cursor = next;
+  }
+  if (cursor === end && !unknown && types.size) state.declared = types;
+}
+
+function verifyTs(bytes, state) {
+  if (bytes.length % 188 !== 0) throw unsupported('视频分段格式不受支持');
+  for (let offset = 0; offset < bytes.length; offset += 188) {
+    if (bytes[offset] !== 0x47) throw unsupported('视频分段格式不受支持');
+    if (!(bytes[offset + 3] & 0x10)) continue;
+    if (bytes[offset + 3] & 0xc0) throw protectedMedia();
+    if (!(bytes[offset + 1] & 0x40)) continue;
+    const packet = bytes.subarray(offset, offset + 188);
+    const start = packet[3] & 0x20 ? 5 + packet[4] : 4;
+    if (start + 4 > 188) continue;
+    if (packet[start] || packet[start + 1] || packet[start + 2] !== 1) {
+      readPmt(packet, start, state);
+      continue;
+    }
+    const pes = packet[start + 3];
+    const pid = (packet[1] & 31) << 8 | packet[2];
+    if (pes >= 0xe0 && pes <= 0xef) state.seen.add('vide');
+    if ((pes >= 0xc0 && pes <= 0xdf) || (pes === 0xbd && state.privatePids.has(pid))) state.seen.add('soun');
+  }
+  // Avoid downloading hours of a clearly identified single-track rendition.
+  if (state.declared && state.seen.size < 2) requireTracks(state.declared, state.allowSilent);
+}
+
+// The caller owns its object URL and must revoke it once the download finishes.
+export async function saveHls(url, options = {}) {
+  const selected = httpUrl(url);
+  return downloadPlaylist(selected, {...options, credentialOrigin: new URL(selected).origin});
+}
+
+async function downloadMedia({init, segments}, {signal, onProgress, credentialOrigin}, allowSilent) {
+  const ext = init ? 'mp4' : 'ts';
+  const blobs = [];
+  const state = {seen: new Set(), tracks: new Map(), privatePids: new Set(), allowSilent};
+  let totalBytes = 0;
+  const append = async (resource, kind) => {
+    const { bytes } = await readBytes(resource.url, {
+      signal, credentialOrigin, range: resource.range, limit: Math.min(MAX_SEGMENT, MAX_OUTPUT - totalBytes)
+    });
+    if (kind === 'ts') verifyTs(bytes, state);
+    else verifyMp4(bytes, kind === 'init', state);
+    totalBytes += bytes.length;
+    blobs.push(new Blob([bytes]));
+  };
+  onProgress?.({ done: 0, total: segments.length });
+  if (init) await append(init, 'init');
+  for (const [i, segment] of segments.entries()) {
+    await append(segment, ext);
+    onProgress?.({ done: i + 1, total: segments.length });
+  }
+  signal?.throwIfAborted();
+  requireTracks(state.seen, allowSilent);
+  return { blob: new Blob(blobs, { type: init ? 'video/mp4' : 'video/mp2t' }), ext };
+}

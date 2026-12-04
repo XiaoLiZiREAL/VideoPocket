@@ -1,0 +1,339 @@
+(() => {
+  if (globalThis.__videoPocketProbe) return;
+  globalThis.__videoPocketProbe = true;
+  const encrypted = new WeakSet();
+  const watched = new WeakSet();
+  const blobChecks = new Map();
+  let activeVideo;
+  let overlay;
+  let button;
+  let notice;
+  let feedbackTimer;
+  let pointerX;
+  let pointerY;
+  let scheduled = false;
+
+  function httpAddress(value) {
+    if (!value || value.length > 16384) return '';
+    try {
+      const url = new URL(value, document.baseURI);
+      if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return '';
+      url.hash = '';
+      return url.href;
+    } catch { return ''; }
+  }
+
+  function protectedVideo(video) {
+    return !!video.mediaKeys || encrypted.has(video);
+  }
+
+  function notifyProtected(event) {
+    if (!(event.target instanceof HTMLVideoElement)) return;
+    if (encrypted.has(event.target)) return;
+    encrypted.add(event.target);
+    try { chrome.runtime.sendMessage({type: 'PAGE_PROTECTED'}).catch(() => {}); } catch {}
+    if (activeVideo === event.target) dismiss();
+  }
+  document.addEventListener('encrypted', notifyProtected, true);
+  document.addEventListener('emptied', event => encrypted.delete(event.target), true);
+
+  function watch(video) {
+    // Media events inside an open shadow tree may not cross its boundary.
+    if (watched.has(video)) return;
+    watched.add(video);
+    video.addEventListener('encrypted', notifyProtected);
+    video.addEventListener('emptied', () => encrypted.delete(video));
+  }
+
+  function mediaSource(video) {
+    if (video.srcObject || video.error) return {url: '', type: ''};
+    const sources = Array.from(video.querySelectorAll(':scope > source[src]'));
+    // A selected blob is a stream handle. Alternative <source> tags may describe a
+    // different version, so only use a fallback before the browser has selected one.
+    const selected = video.currentSrc || video.getAttribute('src') ||
+      sources.find(s => !s.type || video.canPlayType(s.type))?.src || '';
+    let url = httpAddress(selected);
+    if (!url && selected.startsWith('blob:')) url = selected;
+    const type = sources.find(s => s.src === selected)?.type || '';
+    return {url, type};
+  }
+
+  async function blobHeader(url) {
+    // A real object-URL file can serve a bounded range. A MediaSource handle cannot.
+    // Check the range size before reading, even if a browser ignores the Range header.
+    const response = await fetch(url, {headers: {Range: 'bytes=0-63'}, signal: AbortSignal.timeout(1800)});
+    const range = /^bytes 0-(\d+)\/(\d+)$/.exec(response.headers.get('content-range') || '');
+    const length = Number(response.headers.get('content-length'));
+    if (response.status !== 206 || !range || +range[1] >= 64 || +range[2] <= +range[1] ||
+        length !== +range[1] + 1) {
+      await response.body?.cancel();
+      return null;
+    }
+    const data = new Uint8Array(await response.arrayBuffer());
+    const fourCC = offset => String.fromCharCode(...data.subarray(offset, offset + 4));
+    const mime = (response.headers.get('content-type') || '').toLowerCase().split(';')[0].trim();
+    if (mime.startsWith('audio/')) return null;
+    let ext;
+    if (fourCC(4) === 'ftyp') ext = mime === 'video/quicktime' || fourCC(8) === 'qt  ' ? 'mov' : 'mp4';
+    else if (data[0] === 0x1a && data[1] === 0x45 && data[2] === 0xdf && data[3] === 0xa3) {
+      const headerText = String.fromCharCode(...data);
+      if (mime === 'video/x-matroska' || headerText.includes('matroska')) ext = 'mkv';
+      else if (mime === 'video/webm' || headerText.includes('webm')) ext = 'webm';
+    } else if (fourCC(0) === 'OggS') ext = 'ogv';
+    else if (fourCC(0) === 'RIFF' && fourCC(8) === 'AVI ') ext = 'avi';
+    return ext ? {ext, videoMime: mime.startsWith('video/')} : null;
+  }
+
+  async function blobFormat(video, url, recheck = false) {
+    if (!url?.startsWith('blob:') || url.length > 2048 || protectedVideo(video)) return '';
+    if (recheck) blobChecks.delete(url);
+    if (!blobChecks.has(url)) {
+      if (blobChecks.size >= 64) blobChecks.delete(blobChecks.keys().next().value);
+      blobChecks.set(url, blobHeader(url).catch(() => null));
+    }
+    const header = await blobChecks.get(url);
+    return header && (header.videoMime || video.videoWidth > 0) ? header.ext : '';
+  }
+
+  async function saveBlob({url, filename}) {
+    const videos = [];
+    videosIn(document, videos);
+    const video = videos.find(v => mediaSource(v).url === url && !protectedVideo(v));
+    if (!video || !await blobFormat(video, url, true) || mediaSource(video).url !== url || protectedVideo(video)) {
+      throw new Error('视频文件地址已失效，请重新播放，或使用录制。');
+    }
+    const frame = window.frameElement;
+    if (frame?.hasAttribute('sandbox') && !frame.sandbox?.contains('allow-downloads')) {
+      throw new Error('这个嵌入播放器限制了下载，可以改用录制。');
+    }
+    // Resolve the page-owned URL in its own document, without copying its contents.
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    link.click();
+    return {ok: true, message: '已请求浏览器保存，可在下载记录中查看'};
+  }
+
+  function explicitUrl(video) {
+    if (protectedVideo(video)) return '';
+    const {url, type} = mediaSource(video);
+    const http = httpAddress(url);
+    if (!http) return '';
+    const source = new URL(http);
+    const mime = type.toLowerCase().split(';')[0].trim();
+    if (/mpegurl/.test(mime) || /\.m3u8$/i.test(source.pathname)) return http;
+    if (mime && !/^video\//.test(mime) && !['application/mp4','application/octet-stream','binary/octet-stream'].includes(mime)) return '';
+    if (/dash\+xml|mp2t|mpegts/.test(mime) || /\.(?:mpd|m4s|ts|m4a|aac|cmfv|cmfa|ismv|isma|m4f)(?:$|\/)/i.test(source.pathname)) return '';
+    for (const name of source.searchParams.keys()) {
+      if (/^(?:range|bytes?|byterange|bytestart|byteend|sq|fragment)$/i.test(name)) return '';
+    }
+    return http;
+  }
+
+  // Walk open component trees only when the toolbar requests a fresh inventory.
+  function videosIn(root, result) {
+    for (const video of root.querySelectorAll('video')) result.push(video);
+    const elements = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+    while (elements.nextNode()) {
+      const shadow = elements.currentNode.shadowRoot;
+      if (shadow) videosIn(shadow, result);
+    }
+  }
+
+  async function snapshot(since) {
+    const videos = [];
+    videosIn(document, videos);
+    videos.forEach(watch);
+    const playlists = new Map();
+    if (videos.some(v => !httpAddress(mediaSource(v).url))) {
+      for (const entry of performance.getEntriesByType('resource')) {
+        if (entry.responseStatus >= 400 || performance.timeOrigin + entry.startTime < since) continue;
+        const url = httpAddress(entry.name);
+        if (url && /\.m3u8$/i.test(new URL(url).pathname)) {
+          playlists.delete(url);
+          playlists.set(url, {url, timeStamp: performance.timeOrigin + entry.startTime});
+        }
+      }
+    }
+    let blobCount = 0;
+    const details = await Promise.all(videos.map(async video => {
+      const source = mediaSource(video);
+      const inspect = source.url.startsWith('blob:') && (blobChecks.has(source.url) || ++blobCount <= 32);
+      const ext = inspect ? await blobFormat(video, source.url) : '';
+      const rect = video.getBoundingClientRect();
+      const width = Math.max(0, Math.min(innerWidth, rect.right) - Math.max(0, rect.left));
+      const height = Math.max(0, Math.min(innerHeight, rect.bottom) - Math.max(0, rect.top));
+      return {
+        ...source, blobExt: ext && mediaSource(video).url === source.url ? ext : '',
+        title: (video.title || video.getAttribute('aria-label') || '').trim().slice(0, 160),
+        height: video.videoHeight || 0, duration: Number.isFinite(video.duration) ? video.duration : 0,
+        area: width * height, playing: !video.paused && !video.ended,
+        muted: video.muted || !video.volume, protected: protectedVideo(video)
+      };
+    }));
+    return {
+      title: document.title.trim().slice(0, 160),
+      playlists: [...playlists.values()].slice(-32),
+      videos: details
+    };
+  }
+
+  chrome.runtime.onMessage.addListener((message, sender, respond) => {
+    if (sender.id !== chrome.runtime.id) return;
+    let task;
+    if (message?.type === 'VP_SNAPSHOT') task = snapshot(message.since || 0);
+    else if (message?.type === 'VP_SAVE_BLOB') task = saveBlob(message);
+    else return;
+    task.then(respond, err => respond({ok: false, error: err.message || '读取视频失败，请再试一次。'}));
+    return true;
+  });
+
+  function dismiss() {
+    activeVideo = null;
+    if (overlay) overlay.style.setProperty('display', 'none', 'important');
+  }
+
+  function showMessage(message) {
+    clearTimeout(feedbackTimer);
+    notice.textContent = message;
+    feedbackTimer = setTimeout(() => { notice.textContent = ''; feedbackTimer = null; schedulePointer(); }, 3300);
+  }
+
+  async function clicked(event) {
+    if (!event.isTrusted || !activeVideo?.isConnected || button.disabled) return;
+    const video = activeVideo;
+    button.disabled = true;
+    try {
+      if (protectedVideo(video)) {
+        showMessage('此视频使用了播放保护');
+        return;
+      }
+      let url = explicitUrl(video);
+      if (!url) {
+        const current = mediaSource(video).url;
+        if (await blobFormat(video, current)) url = current;
+      }
+      const response = await chrome.runtime.sendMessage(url ? {type: 'PAGE_SAVE', url} : {type: 'PAGE_OPTIONS'});
+      if (video === activeVideo) {
+        showMessage(response?.message || response?.error || (response?.ok ? '已提交' : '请打开工具栏中的扩展查看'));
+      }
+    } catch { showMessage('请打开工具栏中的扩展查看'); }
+    finally { button.disabled = false; }
+  }
+
+  function createControl() {
+    overlay = document.createElement('div');
+    // Isolate button styles from the page and keep the larger player area clickable.
+    overlay.style.cssText =
+      'all:initial!important;position:fixed!important;z-index:2147483647!important;pointer-events:none!important;' +
+      'width:max-content!important;max-width:calc(100vw - 16px)!important;direction:ltr!important;';
+    const root = overlay.attachShadow({mode: 'closed'});
+    const style = document.createElement('style');
+    style.textContent =
+      ':host{color-scheme:light} button{display:flex;align-items:center;gap:6px;pointer-events:auto;' +
+      'background:#143e37;color:white;border:1px solid #ffffff55;border-radius:9px;padding:7px 11px;' +
+      'font:600 13px/18px system-ui,"Microsoft YaHei",sans-serif;cursor:pointer;box-shadow:0 2px 8px #0003}' +
+      'button:hover,button:focus-visible{background:#205e51;outline:2px solid white;outline-offset:1px}' +
+      'button:disabled{opacity:.65} .mark{font:700 16px/16px system-ui}' +
+      'output{position:absolute;right:0;top:calc(100% + 5px);width:max-content;max-width:min(240px,80vw);' +
+      'font:13px/1.5 system-ui,"Microsoft YaHei",sans-serif;color:white;background:#183631f5;' +
+      'border-radius:6px;padding:5px 9px;overflow-wrap:anywhere}output:empty{display:none}';
+    button = document.createElement('button');
+    button.type = 'button';
+    const icon = document.createElement('span');
+    icon.className = 'mark';
+    icon.setAttribute('aria-hidden', 'true');
+    icon.textContent = '↓';
+    const label = document.createElement('span');
+    button.append(icon, label);
+    notice = document.createElement('output');
+    notice.setAttribute('aria-live', 'polite');
+    root.append(style, button, notice);
+    button.addEventListener('click', clicked);
+    button.addEventListener('blur', () => { if (!feedbackTimer) dismiss(); });
+    for (const eventName of ['click','pointerdown','pointerup','dblclick']) {
+      root.addEventListener(eventName, e => e.stopPropagation());
+    }
+  }
+
+  function show(video) {
+    if (!video?.isConnected || protectedVideo(video)) { dismiss(); return; }
+    watch(video);
+    const rect = video.getBoundingClientRect();
+    const left = Math.max(0, rect.left), right = Math.min(innerWidth, rect.right);
+    const top = Math.max(0, rect.top), bottom = Math.min(innerHeight, rect.bottom);
+    if (right - left < 100 || bottom - top < 64) { dismiss(); return; }
+    const mount = document.fullscreenElement || document.documentElement;
+    if (mount instanceof HTMLVideoElement || !mount) { dismiss(); return; }
+    if (!overlay) createControl();
+    if (overlay.parentNode !== mount) mount.append(overlay);
+    if (activeVideo !== video) notice.textContent = '';
+    activeVideo = video;
+    button.lastElementChild.textContent = explicitUrl(video) ? '下载视频' :
+      (mediaSource(video).url.startsWith('blob:') ? '保存视频' : '保存选项');
+    overlay.style.setProperty('display', 'block', 'important');
+    overlay.style.setProperty('left', Math.max(left + 4, right - overlay.offsetWidth - 10) + 'px', 'important');
+    overlay.style.setProperty('top', top + 10 + 'px', 'important');
+  }
+
+  function atPoint(root, x, y) {
+    for (const hit of root.elementsFromPoint?.(x, y) || []) {
+      if (hit === overlay) return activeVideo;
+      if (hit instanceof HTMLVideoElement) return hit;
+      if (hit.shadowRoot) {
+        // Some engines include outer hosts in ShadowRoot.elementsFromPoint.
+        if (hit.getRootNode() !== root) continue;
+        const nested = atPoint(hit.shadowRoot, x, y);
+        if (nested) return nested;
+      }
+    }
+    return null;
+  }
+
+  let reposition = false;
+  function schedulePointer(forcePosition = false) {
+    reposition ||= forcePosition === true;
+    if (scheduled) return;
+    scheduled = true;
+    requestAnimationFrame(() => {
+      scheduled = false;
+      const force = reposition;
+      reposition = false;
+      if (document.activeElement === overlay || (feedbackTimer && activeVideo)) {
+        if (force || !activeVideo?.isConnected) show(activeVideo);
+        return;
+      }
+      if (pointerX == null) { dismiss(); return; }
+      const video = atPoint(document, pointerX, pointerY);
+      if (video) {
+        if (video !== activeVideo || force || !video.isConnected) show(video);
+      }
+      else dismiss();
+    });
+  }
+  document.addEventListener('pointermove', event => {
+    pointerX = event.clientX; pointerY = event.clientY;
+    schedulePointer();
+  }, {capture: true, passive: true});
+  document.addEventListener('pointerout', event => {
+    if (!event.relatedTarget) { pointerX = null; schedulePointer(); }
+  }, true);
+  document.addEventListener('focusin', event => {
+    const video = event.composedPath().find(node => node instanceof HTMLVideoElement);
+    if (video) show(video);
+    else if (event.target !== overlay && !feedbackTimer) dismiss();
+  }, true);
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && activeVideo) { dismiss(); return; }
+    if (event.key === 'Tab' && !event.shiftKey && event.target === activeVideo && overlay?.isConnected) {
+      event.preventDefault(); button.focus();
+    }
+  }, true);
+  const repositionControl = () => schedulePointer(true);
+  addEventListener('scroll', repositionControl, {capture: true, passive: true});
+  addEventListener('resize', repositionControl, {passive: true});
+  document.addEventListener('fullscreenchange', repositionControl);
+  document.addEventListener('loadedmetadata', event => {
+    if (event.target === activeVideo) repositionControl();
+  }, true);
+})();

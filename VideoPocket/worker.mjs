@@ -1,0 +1,280 @@
+import {getMedia, installDiscovery, savePageBlob} from "./discovery.mjs";
+
+installDiscovery();
+
+const popupUrl = chrome.runtime.getURL("popup.html");
+const engineUrl = chrome.runtime.getURL("offscreen.html");
+const idle = {recording: null, hls: null};
+const finishing = new Map();
+const starting = new Set();
+const badgeUpdates = new Map();
+let creating;
+
+function fail(error) {
+  return {ok: false, error: error?.message || String(error)};
+}
+
+async function engineExists() {
+  const docs = await chrome.runtime.getContexts({
+    contextTypes: ["OFFSCREEN_DOCUMENT"], documentUrls: [engineUrl]
+  });
+  return docs.length > 0;
+}
+
+async function ensureEngine() {
+  if (await engineExists()) return;
+  if (!creating) {
+    creating = chrome.offscreen.createDocument({
+      url: "offscreen.html",
+      reasons: ["USER_MEDIA", "BLOBS"],
+      justification: "录制用户选定的标签页，并将视频分段写成可保存的文件。"
+    }).finally(() => { creating = null; });
+  }
+  await creating;
+}
+
+async function engine(action, fields = {}) {
+  const result = await chrome.runtime.sendMessage({to: "engine", action, ...fields});
+  if (!result?.ok) throw new Error(result?.error || "视频处理未能启动，请再试一次。");
+  return result;
+}
+
+async function engineState() {
+  if (!await engineExists()) return idle;
+  return engine("status");
+}
+
+function syncBadge(tabId) {
+  const prior = badgeUpdates.get(tabId) || Promise.resolve();
+  const update = prior.catch(() => {}).then(async () => {
+    const {recording} = await engineState();
+    const active = recording?.tabId === tabId && recording.phase === "recording";
+    if (active) await chrome.action.setBadgeBackgroundColor({color: "#a3322e", tabId});
+    await chrome.action.setBadgeText({text: active ? "REC" : "", tabId});
+  }).catch(() => {}).finally(() => {
+    if (badgeUpdates.get(tabId) === update) badgeUpdates.delete(tabId);
+  });
+  badgeUpdates.set(tabId, update);
+  return update;
+}
+
+function filename(title, ext) {
+  let base = String(title || "网页视频").normalize("NFC")
+    .replace(/[<>:"/\\|?*\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g, " ")
+    .replace(/\s+/g, " ").trim();
+  if (ext && base.toLowerCase().endsWith("." + ext)) base = base.slice(0, -1 - ext.length);
+  base = Array.from(base).slice(0, 84).join("").replace(/^[\s.]+|[\s.]+$/g, "") || "网页视频";
+  if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i.test(base)) base = "_" + base;
+  return base + "." + ext;
+}
+
+function noticeKey(tabId) { return "notice:" + tabId; }
+function taskKey(id) { return "download:" + id; }
+
+async function notice(tabId, message, failed = false, id = null) {
+  if (!Number.isInteger(tabId)) return;
+  await chrome.storage.session.set({[noticeKey(tabId)]: {message, failed, id, time: Date.now()}});
+}
+
+async function getNotice(tabId) {
+  const key = noticeKey(tabId);
+  return (await chrome.storage.session.get(key))[key] || null;
+}
+
+async function release(url) {
+  if (url && await engineExists()) await engine("release", {url});
+}
+
+async function finishDownload(id) {
+  // A completion event may arrive during the initial "still in progress"
+  // lookup. Queue a fresh lookup so that the last event always takes effect.
+  const previous = finishing.get(id) || Promise.resolve();
+  const completion = previous.catch(() => {}).then(async () => {
+    const key = taskKey(id);
+    const task = (await chrome.storage.session.get(key))[key];
+    if (!task) return;
+    const [download] = await chrome.downloads.search({id});
+    if (download?.state === "in_progress") return;
+    if (download?.state === "interrupted" && download.canResume && download.error !== "USER_CANCELED") {
+      await notice(task.tabId, "下载已中断。可在浏览器下载记录中继续，请先保持浏览器打开。", true, id);
+      return;
+    }
+    try {
+      if (download?.state === "complete") {
+        const unexpected = !task.blob && /^(text\/html|application\/json)/i.test(download.mime || "");
+        const message = unexpected ? "网站返回了网页。请重新播放视频，或使用录制。" : "已保存到下载文件夹";
+        await notice(task.tabId, message, unexpected, id);
+      } else {
+        const message = download?.error === "USER_CANCELED" ? "下载已取消"
+          : task.blob ? "成品保存失败，请检查下载文件夹和磁盘空间后重新保存。"
+          : "下载中断，可在浏览器下载记录中重试，也可以录制。";
+        await notice(task.tabId, message, true, id);
+      }
+    } finally {
+      await release(task.blob);
+      await chrome.storage.session.remove(key);
+    }
+  }).finally(() => {
+    if (finishing.get(id) === completion) finishing.delete(id);
+  });
+  finishing.set(id, completion);
+  return completion;
+}
+
+chrome.downloads.onChanged.addListener(delta => {
+  if (delta.state || delta.canResume) finishDownload(delta.id).catch(console.error);
+});
+chrome.downloads.onErased.addListener(id => { finishDownload(id).catch(console.error); });
+
+async function browserDownload(tabId, url, title, ext, blob = false) {
+  const args = {url, conflictAction: "uniquify", saveAs: false};
+  if (/^[a-z0-9]{1,8}$/i.test(ext)) args.filename = filename(title, ext.toLowerCase());
+  const id = await chrome.downloads.download(args);
+  await notice(tabId, "正在下载，可在浏览器下载记录中查看进度", false, id);
+  await chrome.storage.session.set({[taskKey(id)]: {tabId, blob: blob ? url : null}});
+  // A small file can finish before the tracking entry is written.
+  await finishDownload(id);
+  return id;
+}
+
+async function save(tabId, url) {
+  const lock = tabId + "|" + url;
+  if (starting.has(lock)) return {ok: true, message: "下载正在启动"};
+  starting.add(lock);
+  try {
+    const media = await getMedia(tabId);
+    if (media.protected) throw new Error("播放器已启用内容保护，请使用网站提供的离线入口。");
+    const item = media.items.find(value => value.url === url);
+    if (!item) throw new Error("视频地址已变化。请播放视频后重试。");
+    if (item.kind === "blob") {
+      const result = await savePageBlob(tabId, item, filename(item.title, item.ext));
+      await notice(tabId, result.message);
+      return result;
+    }
+    if (!/^https?:\/\//i.test(item.url)) throw new Error("视频地址无效。请播放视频后重试。");
+    if (item.kind === "hls") {
+      await ensureEngine();
+      await engine("hls", {url, title: item.title, tabId});
+      return {ok: true, message: "正在处理分段视频"};
+    }
+    const id = await browserDownload(tabId, item.url, item.title, item.ext);
+    return {ok: true, id, message: "已发起下载"};
+  } finally {
+    starting.delete(lock);
+  }
+}
+
+async function record(tabId, pixelRatio) {
+  const tab = await chrome.tabs.get(tabId);
+  if (!/^https?:\/\//i.test(tab.url || "")) throw new Error("请打开视频网页，再点工具栏里的视频口袋。");
+  const media = await getMedia(tabId);
+  if (media.protected) throw new Error("播放器已启用内容保护，请使用网站提供的离线入口。");
+  await ensureEngine();
+  if ((await engine("status")).recording) throw new Error("已有标签页正在录制。");
+  let streamId;
+  try {
+    streamId = await chrome.tabCapture.getMediaStreamId({targetTabId: tabId});
+  } catch {
+    throw new Error("请点视频页面右上方工具栏里的视频口袋，再点录制。");
+  }
+  await chrome.storage.session.remove(noticeKey(tabId));
+  const ratio = Math.min(4, Math.max(1, Number(pixelRatio) || 1));
+  const width = Math.max(160, Math.round((tab.width || 1280) * ratio));
+  const height = Math.max(90, Math.round((tab.height || 720) * ratio));
+  const fit = Math.min(1, 3840 / width, 2160 / height);
+  const state = await engine("record", {
+    streamId, title: tab.title || "网页视频", tabId,
+    width: Math.max(2, 2 * Math.floor(width * fit / 2)), height: Math.max(2, 2 * Math.floor(height * fit / 2))
+  });
+  await syncBadge(tabId);
+  return state;
+}
+
+async function handlePopup(msg) {
+  const tabId = msg.tabId;
+  if (!Number.isInteger(tabId)) throw new Error("请先打开要保存的视频页面。");
+  switch (msg.type) {
+    case "MEDIA": return {ok: true, ...await getMedia(tabId)};
+    case "STATUS": {
+      const [state, latest] = await Promise.all([engineState(), getNotice(tabId)]);
+      return {ok: true, recording: state.recording, hls: state.hls, notice: latest};
+    }
+    case "SAVE": return save(tabId, msg.url);
+    case "RECORD": return record(tabId, msg.pixelRatio);
+    case "STOP": return engine("stop");
+    case "CANCEL_HLS": return engine("cancelHls");
+    case "SHOW_FILE": {
+      const latest = await getNotice(tabId);
+      if (!Number.isInteger(latest?.id)) throw new Error("请打开浏览器的下载记录查看文件。");
+      await chrome.downloads.show(latest.id);
+      return {ok: true};
+    }
+    default: throw new Error("未知操作");
+  }
+}
+
+async function handlePage(msg, sender) {
+  const tabId = sender.tab.id;
+  if (msg.type === "PAGE_SAVE") return save(tabId, msg.url);
+  if (msg.type === "PAGE_PROTECTED") {
+    const state = await engineState();
+    if (state.recording?.tabId === tabId) await engine("discard", {tabId});
+    if (state.hls?.tabId === tabId) await engine("cancelHls", {tabId});
+    return {ok: true};
+  }
+  const media = await getMedia(tabId);
+  if (media.protected) return {ok: true, message: "播放器已启用内容保护，请使用网站的离线入口。"};
+  if (!media.items.length || media.items[0].ambiguous) {
+    // Programmatically opening the popup doesn't grant tabCapture. A real
+    // browser-action invocation gives the user working recording controls.
+    return {ok: true, message: "按 Alt+Shift+V，或点浏览器工具栏里的「视频口袋」，即可选择保存方式。"};
+  }
+  try {
+    await chrome.action.openPopup({windowId: sender.tab.windowId});
+    return {ok: true, message: "已打开视频口袋"};
+  } catch {
+    return {ok: true, message: "请点浏览器工具栏里的「视频口袋」"};
+  }
+}
+
+async function handleEngine(msg) {
+  if (msg.type === "ENGINE_FILE") {
+    if (typeof msg.url !== "string" || !msg.url.startsWith("blob:" + chrome.runtime.getURL("").slice(0,-1) + "/"))
+      throw new Error("视频临时文件无效，请重试。");
+    const id = await browserDownload(msg.tabId, msg.url, msg.title, msg.ext, true);
+    return {ok: true, id};
+  }
+  if (msg.message) await notice(msg.tabId, msg.message, !!msg.failed);
+  if (Number.isInteger(msg.tabId)) await syncBadge(msg.tabId);
+  return {ok: true};
+}
+
+chrome.runtime.onMessage.addListener((msg, sender, respond) => {
+  if (!msg || msg.to === "engine" || sender.id !== chrome.runtime.id) return false;
+  let pending;
+  if (sender.url === engineUrl && msg.to === "worker") pending = handleEngine(msg);
+  else if (sender.url === popupUrl) pending = handlePopup(msg);
+  else if (sender.tab && ["PAGE_SAVE","PAGE_OPTIONS","PAGE_PROTECTED"].includes(msg.type)) pending = handlePage(msg, sender);
+  else return false;
+  pending.then(respond, error => respond(fail(error)));
+  return true;
+});
+
+chrome.tabs.onRemoved.addListener(tabId => {
+  chrome.storage.session.remove(noticeKey(tabId)).catch(() => {});
+});
+
+chrome.webNavigation.onCommitted.addListener(({tabId, frameId}) => {
+  if (frameId !== 0 || tabId < 0) return;
+  chrome.storage.session.remove(noticeKey(tabId)).catch(() => {});
+  // A new document can be an entirely different website. Finish the
+  // recording of the old page even if the browser keeps the stream alive.
+  engineState().then(state => {
+    if (state.recording?.tabId === tabId) return engine("stop", {tabId});
+  }).catch(console.error);
+});
+
+// Recover terminal events missed if the service worker stopped between events.
+chrome.storage.session.get(null).then(entries => Promise.all(Object.keys(entries)
+  .filter(key => key.startsWith("download:"))
+  .map(key => finishDownload(Number(key.slice("download:".length)))))).catch(console.error);

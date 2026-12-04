@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>视频口袋</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header>
+    <div class="brand"><img src="icons/pocket48.png" width="34" height="34" alt=""><h1>视频口袋</h1></div>
+    <button id="refresh" class="icon" title="重新查找视频" aria-label="重新查找视频"><span aria-hidden="true">↻</span></button>
+  </header>
+  <main>
+    <div class="source"><span class="dot"></span><span id="host">当前标签页</span></div>
+    <h2 id="headline">正在查找视频…</h2>
+    <p id="description"></p>
+    <div id="progress" role="progressbar" aria-label="分段处理进度" hidden><i></i></div>
+    <button id="primary" class="primary" disabled>正在查找…</button>
+    <div id="extras"></div>
+    <details id="sources" hidden>
+      <summary>本页其他视频</summary><div id="choices"></div>
+    </details>
+    <div id="notice" role="status" aria-live="polite" hidden><span></span><button id="showfile" hidden>定位文件</button></div>
+  </main>
+  <footer><span class="folder" aria-hidden="true"></span>保存位置跟随浏览器下载设置</footer>
+  <script type="module" src="popup.mjs"></script>
+</body>
+</html>

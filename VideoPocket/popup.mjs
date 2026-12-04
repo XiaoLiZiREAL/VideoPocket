@@ -1,0 +1,206 @@
+const el = id => document.getElementById(id);
+const primary = el("primary");
+let tab;
+let media = {items: []};
+let state = {};
+let localNotice;
+let busy = false;
+let loading = true;
+let pageOK = false;
+let selectedUrl;
+let refreshSequence = 0;
+
+async function send(type, extra) {
+  const result = await chrome.runtime.sendMessage({type, tabId: tab.id, ...extra});
+  if (!result?.ok) throw new Error(result?.error || "请重新打开视频口袋。");
+  return result;
+}
+
+function feedback(message, failed = false) {
+  localNotice = {message, failed, time: Date.now()};
+}
+
+function drawNotice() {
+  const remote = state.notice;
+  const latest = !remote || (localNotice?.time || 0) > remote.time ? localNotice : remote;
+  const box = el("notice");
+  box.hidden = !latest?.message;
+  box.firstElementChild.textContent = latest?.message || "";
+  box.classList.toggle("error", !!latest?.failed);
+  el("showfile").hidden = !(latest?.id != null && !latest.failed && latest.message === "已保存到下载文件夹");
+}
+
+function label(item) {
+  return item.detail || (item.kind === "hls" ? "分段视频" : (item.ext || "视频文件").toUpperCase());
+}
+
+function minutes(start) {
+  const seconds = Math.max(0, Math.floor((Date.now() - start) / 1000));
+  return Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0");
+}
+
+function draw() {
+  const item = media.items.find(it => it.url === selectedUrl) || media.items[0];
+  const recording = state.recording;
+  const hls = state.hls;
+  let mode = "idle", title, desc, action, caption, symbol;
+  const extra = [];
+  const bar = el("progress");
+  bar.hidden = true;
+  if (recording) {
+    mode = "recording";
+    title = recording.phase === "saving" ? "正在保存录制…" : "正在录制 · " + minutes(recording.startedAt || Date.now());
+    desc = recording.tabId === tab?.id ? "继续播放视频，录好后点下方按钮保存。" : "正在录制另一个标签页，可在这里结束并保存。";
+    caption = recording.phase === "saving" ? "正在保存…" : "停止并保存";
+    symbol = "■";
+    action = recording.phase === "recording" ? () => perform("STOP") : null;
+  } else if (hls) {
+    title = hls.tabId === tab?.id ? "正在合并分段视频" : "另一个标签页正在合并视频";
+    desc = (hls.title || "视频") + (hls.total ? " · " + hls.done + " / " + hls.total + " 段" : " · 正在读取播放列表");
+    if (hls.total) {
+      bar.hidden = false;
+      bar.firstElementChild.style.width = Math.min(100, hls.done / hls.total * 100) + "%";
+      bar.setAttribute("aria-valuenow", String(Math.round(hls.done / hls.total * 100)));
+    }
+    caption = hls.phase === "saving" ? "正在交给浏览器保存…" : "取消这段视频的合并";
+    action = hls.phase === "saving" ? null : () => perform("CANCEL_HLS");
+  } else if (loading) {
+    title = "正在查找视频…"; desc = ""; caption = "正在查找…";
+  } else if (!pageOK) {
+    title = "打开一个视频网页"; desc = "在播放视频的网页上点开视频口袋。"; caption = "等待视频网页";
+  } else if (media.protected) {
+    title = "播放器已启用内容保护"; desc = "可以查看网站或播放器里的离线下载入口。"; caption = "受保护的视频";
+  } else if (item?.ambiguous && !selectedUrl) {
+    mode = "choose"; title = "这个播放器有多个视频来源";
+    desc = "录制会保存从现在起正在播放的画面和声音。要直接下载文件，也可以在下方选一个来源。";
+    caption = "录制正在播放的画面"; symbol = "●";
+    action = () => perform("RECORD");
+  } else if (item) {
+    mode = "ready"; title = item.title || tab.title || "当前视频"; desc = label(item);
+    caption = item.kind === "hls" ? "下载完整视频" : "下载视频";
+    symbol = "↓"; action = () => perform("SAVE", {url: item.url});
+    extra.push(["录制当前标签页…", () => recordingChoice()]);
+  } else {
+    title = media.hasVideo ? "可以录制这段视频" : "先播放想保存的视频";
+    desc = media.hasVideo ? "录制会保存从现在起的标签页画面和声音。录好后再点一次保存。" : "播放后点右上角刷新。也可以直接录制这个标签页的画面和声音。";
+    caption = "开始录制当前标签页"; symbol = "●"; action = () => perform("RECORD");
+  }
+  if (choosingRecording && !recording && !hls && item && pageOK && !media.protected) {
+    title = "从现在开始录制"; desc = "将保存当前标签页的画面和声音。保持视频播放，录好后从这里停止并保存。";
+    caption = "开始录制当前标签页"; symbol = "●"; action = () => perform("RECORD");
+    extra.splice(0, extra.length, ["返回下载", () => {choosingRecording = false; draw();}]);
+  }
+  document.body.dataset.mode = mode;
+  el("headline").textContent = title;
+  el("headline").title = title;
+  el("description").textContent = desc;
+  primary.textContent = busy ? "正在处理…" : caption;
+  primary.disabled = busy || !action;
+  if (symbol) primary.dataset.symbol = symbol;
+  else delete primary.dataset.symbol;
+  primary.onclick = action || null;
+  // Keep the focused button in place across status polls.
+  const extras = el("extras");
+  if (extras.dataset.labels !== JSON.stringify(extra.map(x => x[0]))) {
+    extras.replaceChildren();
+    for (const [text, click] of extra) {
+      const btn = document.createElement("button");
+      btn.className = "secondary"; btn.textContent = text; btn.onclick = click;
+      extras.append(btn);
+    }
+    extras.dataset.labels = JSON.stringify(extra.map(x => x[0]));
+  }
+  el("sources").hidden = !["ready","choose"].includes(mode) || choosingRecording || media.items.length < 2;
+  el("sources").querySelector("summary").textContent = mode === "choose" ? "选择来源直接下载" : "本页其他视频";
+  drawNotice();
+}
+
+let choosingRecording = false;
+function recordingChoice() { choosingRecording = true; draw(); }
+
+function drawChoices() {
+  const choices = el("choices");
+  choices.replaceChildren();
+  const current = media.items.find(x => x.url === selectedUrl) || media.items[0];
+  for (const item of media.items) {
+    if (item === current && (!current.ambiguous || selectedUrl)) continue;
+    const btn = document.createElement("button");
+    btn.className = "choice";
+    const title = document.createElement("span");
+    title.textContent = item.title || "视频";
+    const format = document.createElement("small");
+    format.textContent = label(item);
+    btn.append(title, format);
+    btn.onclick = () => {
+      selectedUrl = item.url;
+      el("sources").open = false;
+      drawChoices(); draw();
+      primary.focus();
+    };
+    choices.append(btn);
+  }
+}
+
+async function updateState() {
+  state = await send("STATUS");
+}
+
+async function refresh() {
+  if (!tab?.id || !pageOK) { loading = false; draw(); return; }
+  const seq = ++refreshSequence;
+  el("refresh").disabled = true;
+  try {
+    const [newMedia, newState] = await Promise.all([send("MEDIA"), send("STATUS")]);
+    if (seq !== refreshSequence) return;
+    media = newMedia; state = newState;
+    drawChoices();
+  } catch (e) { feedback(e.message, true); }
+  finally {
+    if (seq === refreshSequence) {
+      loading = false; el("refresh").disabled = false; draw();
+    }
+  }
+}
+
+async function perform(type, extra) {
+  if (busy) return;
+  busy = true; localNotice = null; draw();
+  try {
+    const result = await send(type, type === "RECORD" ? {pixelRatio: window.devicePixelRatio} : extra);
+    choosingRecording = false;
+    if (type === "RECORD") localNotice = null;
+    else if (result.message && type !== "SAVE") feedback(result.message);
+    await updateState();
+    if (type === "SAVE" && !state.notice && !state.hls && result.message) feedback(result.message);
+  } catch (e) {
+    feedback(e.message, true);
+    await updateState().catch(() => {});
+  } finally {
+    busy = false; draw();
+  }
+}
+
+el("refresh").onclick = () => { selectedUrl = null; localNotice = null; refresh(); };
+el("showfile").onclick = () => perform("SHOW_FILE");
+
+try {
+  [tab] = await chrome.tabs.query({active: true, lastFocusedWindow: true});
+  pageOK = /^https?:\/\//.test(tab?.url || "");
+  if (pageOK) el("host").textContent = new URL(tab.url).hostname;
+  if (tab?.id && !pageOK) await updateState();
+  await refresh();
+  // Progressive players often publish the media URL just after playback begins.
+  let ticks = 0, polling = false;
+  setInterval(async () => {
+    if (busy || polling || !tab?.id || document.hidden) return;
+    polling = true;
+    try {
+      ticks++;
+      if (pageOK && ticks % 3 === 0 && !media.items.length && !state.recording && !state.hls) await refresh();
+      else { await updateState(); draw(); }
+    } catch (e) { feedback(e.message, true); drawNotice(); }
+    finally { polling = false; }
+  }, 900);
+} catch (e) {
+  loading = false; feedback(e.message, true); draw();
+}
