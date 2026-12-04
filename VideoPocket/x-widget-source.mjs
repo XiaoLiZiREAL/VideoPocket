@@ -23,7 +23,16 @@ export function parseXPostLink(value) {
   if (typeof value !== 'string') return null;
   const input = value.trim();
   const url = endpoint(/^(?:www\.|mobile\.)?(?:x|twitter)\.com\//i.test(input) ? 'https://' + input : input);
+  if(url && embedOrigins.has(url.origin)){
+    const pathId=/^\/widgets\/video\/(\d{1,22})\/?$/.exec(url.pathname)?.[1];
+    const ids=url.searchParams.getAll('id');
+    if(pathId && ids.length && (ids.length!==1 || ids[0]!==pathId))return null;
+    const id=widgetPost(url.href) || pathId;
+    return id?{postId:id,ordinal:null}:null;
+  }
   if (!url || !/^https:\/\/(?:(?:www|mobile)\.)?(?:x|twitter)\.com$/.test(url.origin)) return null;
+  const legacy=/^\/i\/videos\/tweet\/(\d{1,22})\/?$/.exec(url.pathname);
+  if(legacy)return {postId:legacy[1],ordinal:null};
   const link = /^\/(?:[\w]{1,15}|i\/web)\/status\/(\d{1,22})(?:\/video\/([1-4]))?\/?$/.exec(url.pathname);
   return link ? {postId:link[1], ordinal:link[2] ? Number(link[2]) : null} : null;
 }
@@ -57,13 +66,15 @@ function orderedAttachments(media, postId) {
   });
 }
 
-async function readWidgetPost(frameUrl, source, revalidate) {
+async function readWidgetPost(frameUrl, source, revalidate, cancel) {
   const {postId, url} = widgetRequest(frameUrl, source);
   const controller = new AbortController();
+  cancel?.throwIfAborted();
+  const signal=cancel?AbortSignal.any([cancel,controller.signal]):controller.signal;
   const timeout = setTimeout(() => controller.abort(), 10000);
   try {
     const response = await fetch(url, {credentials: 'omit', referrerPolicy: 'no-referrer', redirect: 'error',
-      signal: controller.signal, cache: revalidate ? 'no-cache' : 'default'});
+      signal, cache: revalidate ? 'no-cache' : 'default'});
     if (response.status !== 200 || response.redirected || (response.url && response.url !== url) || !response.body ||
         !/^application\/json(?:\s*;|$)/i.test(response.headers.get('content-type') || '') ||
         Number(response.headers.get('content-length')) > maxMetadataBytes) throw new Error();
@@ -80,6 +91,7 @@ async function readWidgetPost(frameUrl, source, revalidate) {
     const post = JSON.parse(text + decoder.decode());
     return matchesPost(post,postId) ? post : null;
   } catch {
+    cancel?.throwIfAborted();
     throw new Error('暂时未能读取 X 提供的视频信息，请稍后重试。');
   } finally {
     clearTimeout(timeout);
@@ -115,8 +127,8 @@ export async function readXWidgetItems(frameUrl, source, revalidate = false) {
 
 // Numbered links address the outer post. A plain post link can also show
 // the video published inside the directly quoted post, with its own author.
-export async function readXPostLinkItems(postId,source,ordinal,revalidate = false) {
-  const post = await readWidgetPost(publicWidgetUrl(postId),source,revalidate);
+export async function readXPostLinkItems(postId,source,ordinal,revalidate = false,cancel) {
+  const post = await readWidgetPost(publicWidgetUrl(postId),source,revalidate,cancel);
   const quoted = post?.quoted_tweet;
   const quoteId = quoted?.id_str ?? (typeof quoted?.id === 'string' || Number.isSafeInteger(quoted?.id) ? String(quoted.id) : null);
   const includeQuote = ordinal == null && quoteId !== postId && matchesPost(quoted,quoteId);

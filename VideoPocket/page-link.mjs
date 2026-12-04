@@ -1,3 +1,4 @@
+import {parseXPostLink} from './x-widget-source.mjs';
 import {mediaLink} from './media-link.mjs';
 
 export function pageAddress(value,base) {
@@ -12,7 +13,7 @@ export function otherVideoPage(value) {
   const url=pageAddress(value);
   if(!url)return null;
   const host=url.hostname;
-  const specialized=/^(?:(?:www|mobile)\.)?(?:x|twitter)\.com$|^(?:[\w-]+\.)*bilibili\.com$|^b23\.tv$|^(?:www\.)?(?:streamable\.com|bsky\.app)$|^(?:(?:www|old|new|m)\.)?reddit\.com$|^(?:v\.)?redd\.it$/i;
+  const specialized=/^(?:(?:www|mobile|platform)\.)?(?:x|twitter)\.com$|^(?:[\w-]+\.)*bilibili\.com$|^b23\.tv$|^(?:www\.)?(?:streamable\.com|bsky\.app)$|^(?:(?:www|old|new|m)\.)?reddit\.com$|^(?:v\.)?redd\.it$/i;
   return specialized.test(host)?null:url;
 }
 
@@ -134,6 +135,58 @@ export function declaredVideos(html,page,doc=document) {
           if(child.length+pending.length>2048){ambiguous=true;continue;}
           for(const node of child)pending.push(node);
         } else if(child && typeof child==='object')pending.push(child);
+      }
+    }
+  }
+  // A publisher's X embed declares one post. Ignore unrelated links, quoted
+  // text, and widgets with conflicting post identities.
+  function addPost(raw,label){
+    const url=pageAddress(raw,base.href),post=url && parseXPostLink(url.href);
+    if(!post)return;
+    const key='x-post|'+post.postId+'|'+(post.ordinal || '');
+    if(entries.has(key)){if(label)entries.get(key).title=label;return;}
+    if(entries.size>=32)throw Error('网页列出的视频太多，请打开想保存的帖子后下载。');
+    const canonical='https://x.com/i/status/'+post.postId+(post.ordinal?'/video/'+post.ordinal:'');
+    entries.set(key,{kind:'x-post',url:canonical,title:label || 'X 帖子 '+post.postId,...post});
+  }
+  for(const node of root.querySelectorAll('iframe[src],blockquote.twitter-tweet,blockquote.twitter-video')){
+    if(node.closest('noscript,[hidden],[aria-hidden="true"],[inert]'))continue;
+    if(node.tagName==='IFRAME'){
+      const url=pageAddress(node.getAttribute('src'),base.href);
+      if(url && /^https:\/\/platform\.(twitter|x)\.com$/.test(url.origin))addPost(url.href);
+    }else{
+      // Standard publish.twitter.com markup puts the date permalink directly
+      // inside the blockquote. Links in the tweet body refer to other content.
+      const ids=new Map(),author=/^\s*[—–-]\s*[^@]{0,120}\(@([a-z\d_]{1,15})\)\s*$/i;
+      function signedLink(a,signature){
+        if(!a || a.closest('[hidden],[inert],[aria-hidden="true"]'))return;
+        const handle=author.exec(signature)?.[1];
+        const url=pageAddress(a.getAttribute('href'),base.href),post=url && parseXPostLink(url.href);
+        if(handle && post && url.pathname.split('/')[1].toLowerCase()===handle.toLowerCase())
+          ids.set(post.postId+'|'+(post.ordinal || ''),url.href);
+      }
+      const last=node.lastElementChild,bodyElement=node.querySelector(':scope > p');
+      if(last?.tagName==='A' && bodyElement && node.querySelectorAll(':scope > a[href]').length===1){
+        let signature='',n=bodyElement.nextSibling;
+        for(;n && n!==last && n.nodeType===3;n=n.nextSibling)signature+=n.textContent;
+        if(n===last)signedLink(last,signature);
+      }
+      // WordPress may wrap the attribution line in its own final paragraph.
+      if(last?.tagName==='P' && last!==bodyElement && !node.querySelector(':scope > a[href]')){
+        const a=last.lastElementChild;
+        if(a?.tagName==='A' && last.querySelectorAll('a').length===1){
+          const copy=last.cloneNode(true);copy.lastElementChild.remove();
+          signedLink(a,copy.textContent);
+        }
+      }
+      if(ids.size===1){
+        const raw=[...ids.values()][0],path=new URL(raw).pathname;
+        const handle=/^\/([a-z\d_]{1,15})\/status\//i.exec(path)?.[1];
+        const body=node.querySelector(':scope > p')?.cloneNode(true);
+        for(const el of body?.querySelectorAll('a,script,style,[hidden],[aria-hidden="true"]') || [])el.remove();
+        const excerpt=body?.textContent.replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g,' ').replace(/\s+/g,' ').trim().slice(0,85);
+        const label=[handle && handle!=='i'?'@'+handle:'',excerpt].filter(Boolean).join(' · ');
+        addPost(raw,label);
       }
     }
   }

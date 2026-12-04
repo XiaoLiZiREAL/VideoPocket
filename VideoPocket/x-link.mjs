@@ -21,6 +21,7 @@ function reset() {
   ++generation;
   active?.abort();
   active = null;
+  input.disabled=false;
   choices.replaceChildren();
   delete status.dataset.jobId;
   status.textContent = '';
@@ -34,6 +35,7 @@ async function download(item, source, version, page, requestedOrdinal) {
   status.textContent = '正在获取 MP4…';
   try {
     const [tab] = await chrome.tabs.query({active:true, lastFocusedWindow:true});
+    if (generation!==version)return;
     if (page && tab?.id !== page.id) throw Error('当前标签页已切换，请重新打开视频口袋。');
     const result = await chrome.runtime.sendMessage({type:'X_LINK_SAVE', tabId:tab?.id,
       ...(page && {pageOrdinal:page.ordinal}),...(requestedOrdinal !== undefined && {requestedOrdinal}),postId:item.parentPostId || item.postId,mediaPostId:item.postId, index:item.index, mediaId:item.mediaId, poster:item.poster, source});
@@ -43,20 +45,20 @@ async function download(item, source, version, page, requestedOrdinal) {
   } catch (error) {
     if (generation === version) status.textContent = error.message;
   } finally {
-    input.disabled = false;
     if (generation === version) {
+      input.disabled = false;
       submit.disabled = false;
       for (const button of choices.children) button.disabled = false;
     }
   }
 }
 
-async function findPost(page) {
+async function findPost(page,pickedUrl) {
   if (submit.disabled) return;
   reset();
   document.getElementById(page ? 'x-current-result' : 'x-links').append(choices,status);
   let address;
-  try { address=page ? page.url : shareAddress(input.value); }
+  try { address=page ? page.url : pickedUrl || shareAddress(input.value); }
   catch(error){status.textContent=error.message;return;}
   const post=parseXPostLink(address);
   const reddit=redditLink(address);
@@ -75,10 +77,15 @@ async function findPost(page) {
   try {
     if(webpage){
       status.textContent='正在查找网页里列出的视频，请保持面板打开…';
-      const {items,auto,direct,token}=await lookupPage(webpage,active.signal);
+      const controller=active;
+      const {items,auto,direct,token}=await lookupPage(webpage,controller.signal);
       if(generation!==version)return;
       async function saveItem(item,automatic=false){
         if(generation!==version)return;
+        if(item.kind==='x-post'){
+          submit.disabled=false;
+          return findPost(null,item.url);
+        }
         input.disabled=true;submit.disabled=true;
         for(const b of choices.children)b.disabled=true;
         try{
@@ -88,7 +95,7 @@ async function findPost(page) {
             ...(token && {responseToken:token}),...(automatic && {declaredPage:webpage.href}),tabId:tab?.id});
           if(!reply?.ok || !reply.accepted)throw Error(reply?.error || '下载未开始，请重试。');
           if(generation===version){status.textContent='已开始下载，可以关闭面板。';status.dataset.jobId=reply.jobId;}
-        }catch(error){if(generation===version)status.textContent=error.message;}
+        }catch(error){if(token)controller.abort();if(generation===version)status.textContent=error.message;}
         finally{
           if(generation===version){input.disabled=false;submit.disabled=false;for(const b of choices.children)b.disabled=false;}
         }
@@ -100,6 +107,7 @@ async function findPost(page) {
           const value=url.searchParams.get(k);
           return /^\d{1,12}p?$/.test(value || '')?k+'='+value:null;
         }).filter(Boolean);
+        if(item.kind==='x-post')return 'X 帖子 '+item.postId+' · 查看视频';
         return [item.kind.toUpperCase(),url.host+url.pathname,...variant].join(' · ');
       });
       for(const [index,item] of items.entries()){
@@ -160,8 +168,10 @@ async function findPost(page) {
       } finally { input.disabled=false; }
       return;
     }
-    const source = await waitForPublicPlayer(post.postId, active.signal);
-    const items = await readXPostLinkItems(post.postId, source, post.ordinal);
+    const signal=active.signal;
+    const source = await waitForPublicPlayer(post.postId, signal);
+    signal.throwIfAborted();
+    const items = await readXPostLinkItems(post.postId, source, post.ordinal,false,signal);
     if (generation !== version) return;
     if (!items.length) throw Error('这条公开帖子没有可直接保存的 MP4。');
     const selected = post.ordinal === null ? items.find(i => i.onlyVideo)
