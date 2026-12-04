@@ -1,4 +1,4 @@
-import {parseXPostLink,blueskyPostLink,downloadCurrentPost} from './x-link.mjs';
+import {parseXPostLink,blueskyPostLink,redditLink,downloadCurrentPost} from './x-link.mjs';
 
 const el = id => document.getElementById(id);
 const primary = el("primary");
@@ -169,8 +169,8 @@ function draw() {
       if (!item) extra.push(["录制整个标签页",recordAction]);
     }
   }
-  if (!recording && !assembly && !loading && !media.protected && pageOK && (parseXPostLink(tab.url) || blueskyPostLink(tab.url))) {
-    const platform = blueskyPostLink(tab.url) ? 'Bluesky' : 'X';
+  if (!recording && !assembly && !loading && !media.protected && pageOK && (parseXPostLink(tab.url) || blueskyPostLink(tab.url) || redditLink(tab.url))) {
+    const platform = redditLink(tab.url) ? 'Reddit' : blueskyPostLink(tab.url) ? 'Bluesky' : 'X';
     const captionPost = '下载这条 '+platform+' 帖子的视频';
     if (selectedUrl) {
       extra.unshift([captionPost,() => downloadCurrentPost(tab)]);
@@ -180,7 +180,7 @@ function draw() {
       } else if ((mode !== 'choose' || media.preferTabRecording) && action && !extra.some(([name]) => name === caption)) {
         extra.unshift([caption,action]);
       }
-      title = '当前 '+platform+' 帖子'; desc = platform === 'X' ? '有多个视频时，可以选想保存的那一段。' : '从这条公开帖子下载作者上传的 MP4。';
+      title = '当前 '+platform+' 帖子'; desc = platform === 'X' ? '有多个视频时，可以选想保存的那一段。' : platform==='Reddit' ? '保存帖子的视频，并合并片源提供的声音。' : '从这条公开帖子下载作者上传的 MP4。';
       caption = captionPost; symbol = '↓'; action = () => downloadCurrentPost(tab);
     }
   }

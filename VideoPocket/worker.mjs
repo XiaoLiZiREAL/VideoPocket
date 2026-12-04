@@ -1,3 +1,4 @@
+import {redditLink,redditSource,redditPageSource} from './reddit.mjs';
 import {biliTabAvailable,downloadBiliInBackground,installBiliTabTracking,recoverBiliTabs,releaseBiliTab} from './bili-background.mjs';
 import {findMangoPlayback,getMedia, installDiscovery, savePageBlob, setCaptureHud} from "./discovery.mjs";
 import {matchMangoFragment} from "./hls.mjs";
@@ -579,6 +580,26 @@ async function handlePopup(msg) {
         }
         return {ok:true,needsPlayback:true,page:target.page};
       } finally { starting.delete(key); }
+    }
+    case "REDDIT_LINK_SAVE": {
+      const link=redditLink(msg.page);
+      if(!link)throw Error('请输入 Reddit 视频或帖子链接。');
+      const origin=await chrome.tabs.get(tabId);
+      const current=async()=>{
+        const [tab]=await chrome.tabs.query({active:true,lastFocusedWindow:true});
+        const same=url=>{const at=redditLink(url);return !!at && (link.id?at.id===link.id:at.asset===link.asset);};
+        return tab?.id===tabId && same(tab.url) && (!tab.pendingUrl || same(tab.pendingUrl));
+      };
+      if(msg.current && !await current())throw Error('帖子已切换，请重新打开视频口袋。');
+      const file=await redditSource(link,tabId);
+      await ensureEngine();
+      if(file.documentId){
+        const live=await redditPageSource(link.id,tabId);
+        if(live?.documentId!==file.documentId || live?.url!==file.url)throw Error('帖子视频已变化，请重新选择。');
+      }
+      if(msg.current && !await current())throw Error('帖子已切换，请重新打开视频口袋。');
+      const started=await engine('assemble',{...file,tabId,linkScope:origin.incognito?'private':'normal'});
+      return {ok:true,accepted:true,jobId:started.assembly?.id};
     }
     case "BSKY_LINK_SAVE": {
       const post = blueskyPostLink(msg.page);

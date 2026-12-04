@@ -1,3 +1,4 @@
+import {redditLink} from './reddit.mjs';
 import {waitForPublicPlayer} from './x-public-player.mjs';
 import {parseXPostLink, readXPostLinkItems} from './x-widget-source.mjs';
 import {streamablePage} from './streamable.mjs';
@@ -12,7 +13,7 @@ const submit = form.querySelector('button');
 const choices = document.getElementById('x-link-items');
 const status = document.getElementById('x-link-result');
 let active, generation = 0;
-export {parseXPostLink,blueskyPostLink};
+export {parseXPostLink,blueskyPostLink,redditLink};
 
 function reset() {
   ++generation;
@@ -56,11 +57,12 @@ async function findPost(page) {
   try { address=page ? page.url : shareAddress(input.value); }
   catch(error){status.textContent=error.message;return;}
   const post=parseXPostLink(address);
+  const reddit=redditLink(address);
   const clip=!page && streamablePage(address);
   const bluesky=blueskyPostLink(address);
   const bili=!page && biliShare(address);
   const file=!page && mediaLink(address);
-  if (!post && !clip && !file && !bluesky && !bili) { status.textContent = '请粘贴哔哩哔哩 BV 视频、X、Bluesky、Streamable 的帖子链接，或 MP4、WebM、M3U8、MPD 视频链接。'; input.focus(); return; }
+  if (!post && !clip && !file && !bluesky && !bili && !reddit) { status.textContent = '请粘贴哔哩哔哩 BV 视频、X、Reddit、Bluesky、Streamable 的帖子链接，或 MP4、WebM、M3U8、MPD 视频链接。'; input.focus(); return; }
   const version = generation;
   active = new AbortController();
   submit.disabled = true;
@@ -98,11 +100,12 @@ async function findPost(page) {
       }
       return;
     }
-    if (clip || file) {
+    if (clip || file || reddit) {
       input.disabled=true;
       try {
         const [tab]=await chrome.tabs.query({active:true,lastFocusedWindow:true});
-        const message=file ? {type:'MEDIA_LINK_SAVE',url:file.url} : {type:'STREAMABLE_LINK_SAVE',page:clip};
+        if(page && tab?.id!==page.id)throw Error('当前标签页已切换，请重新打开视频口袋。');
+        const message=reddit ? {type:'REDDIT_LINK_SAVE',page:address,current:!!page} : file ? {type:'MEDIA_LINK_SAVE',url:file.url} : {type:'STREAMABLE_LINK_SAVE',page:clip};
         const reply=await chrome.runtime.sendMessage({...message,tabId:tab?.id});
         if (!reply?.ok || !reply.accepted) throw Error(reply?.error || '下载未开始，请重试。');
         if (generation===version) {
@@ -138,7 +141,7 @@ async function findPost(page) {
 }
 export function downloadCurrentPost(tab) {
   const post = parseXPostLink(tab.url);
-  if ((!post && !blueskyPostLink(tab.url)) || submit.disabled) return;
+  if ((!post && !blueskyPostLink(tab.url) && !redditLink(tab.url)) || submit.disabled) return;
   return findPost({id:tab.id,url:tab.url,ordinal:post?.ordinal});
 }
 form.addEventListener('submit', event => { event.preventDefault(); void findPost(); });
