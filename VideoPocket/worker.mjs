@@ -4,7 +4,7 @@ import {getBiliMedia, readBiliPageRange} from "./bili.mjs";
 import {isXPlayerFrame} from "./x-player.mjs";
 import {parseXPostLink, publicWidgetUrl, readXWidgetItems, saveWidgetPopupChoice, widgetPopupChoices} from "./x-widget-source.mjs";
 import {resolveTikTokFile} from "./tiktok.mjs";
-import {bindBlueskyVideo, resolveBlueskyFile} from "./bsky.mjs";
+import {bindBlueskyVideo, resolveBlueskyFile, blueskyPostLink, resolveBlueskyPost} from "./bsky.mjs";
 import {saveWeiboFile} from "./weibo.mjs";
 import {getTedMedia} from "./ted.mjs";
 import {streamablePage} from "./streamable.mjs";
@@ -500,6 +500,28 @@ async function handlePopup(msg) {
   const tabId = msg.tabId;
   if (!Number.isInteger(tabId)) throw new Error("请先打开要保存的视频页面。");
   switch (msg.type) {
+    case "BSKY_LINK_SAVE": {
+      const post = blueskyPostLink(msg.page);
+      if (!post) throw Error('请输入完整的 Bluesky 帖子链接。');
+      const key = 'bsky|'+tabId+'|'+post.page;
+      if (starting.has(key)) throw Error('这条帖子正在准备下载。');
+      starting.add(key);
+      try {
+        const file = await resolveBlueskyPost(post.page);
+        await ensureEngine();
+        if (msg.current) {
+          const [tab] = await chrome.tabs.query({active:true,lastFocusedWindow:true});
+          if (tab?.id !== tabId || blueskyPostLink(tab.url)?.page !== post.page ||
+              (tab.pendingUrl && blueskyPostLink(tab.pendingUrl)?.page !== post.page)) throw Error('当前帖子已切换，请重新打开视频口袋。');
+        }
+        const started = await engine('assemble',{tabId,kind:'mp4',url:file.url,title:file.title,original:{cid:file.cid,size:file.size}});
+        await syncBadge(tabId);
+        return {ok:true,accepted:true,jobId:started.assembly?.id};
+      } catch (error) {
+        await notice(tabId,error.message || 'Bluesky 视频下载失败。',true);
+        throw error;
+      } finally { starting.delete(key); }
+    }
     case "STREAMABLE_LINK_SAVE": {
       const page=streamablePage(msg.page);
       if (!page) throw Error('请输入完整的 Streamable 视频链接。');

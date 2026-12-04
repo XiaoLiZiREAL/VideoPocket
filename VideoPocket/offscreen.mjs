@@ -3,6 +3,7 @@ import {saveDash, saveDeclaredPair, canReadDeclaredPair, matchDashEvidence} from
 import {TabRecording,createRecordingSink} from './tab-recording.mjs';
 import {readTikTokFile} from './tiktok.mjs';
 import {resolveStreamableFile} from './streamable.mjs';
+import {verifyBlueskyBlob} from './bsky.mjs';
 import {readCompleteMp4} from './mp4-file.mjs';
 import {transmuxTs} from './ts-mp4.mjs';
 import {PlayerRecordingSink} from './player-recording-sink.mjs';
@@ -198,12 +199,21 @@ async function assemble(job, source) {
   }
 }
 
-async function saveMp4Link(url,{signal,onProgress}) {
-  const file=await readCompleteMp4(url,createRecordingSink,{redirect:'follow',referrerPolicy:'no-referrer',signal},undefined,onProgress);
+async function saveMp4Link({url,original},{signal,onProgress}) {
+  // Web Crypto reads the complete file into memory for the final digest.
+  if (original && (!Number.isSafeInteger(original.size) || original.size < 32 || original.size > 100_000_000)) {
+    throw Error('原片大小超出校验范围，请在帖子中播放后保存。');
+  }
+  const request={redirect:original?'error':'follow',referrerPolicy:'no-referrer',signal};
+  const file=await readCompleteMp4(url,createRecordingSink,request,original?.size,onProgress);
+  if (original) {
+    try { await verifyBlueskyBlob(file.blob,original.cid,signal); }
+    catch (error) { await file.clean?.(); throw error; }
+  }
   return {blob:new Blob([file.blob],{type:'video/mp4'}),cleanup:file.clean,ext:'mp4'};
 }
 
-function startAssembly({tabId, title, url, kind, pair, pageToken, documentId, frameId, cctvPlayer, cctvPlaylist, liveEdges, owner}) {
+function startAssembly({tabId, title, url, kind, pair, original, pageToken, documentId, frameId, cctvPlayer, cctvPlaylist, liveEdges, owner}) {
   if (assembly) throw new Error('正在保存另一个视频，请等待完成或先取消。');
   if (!['dash', 'hls', 'bili','mp4'].includes(kind)) throw new Error('无法识别视频格式。');
   if (!Number.isInteger(tabId) || (kind === 'bili' ? !pair : !/^https?:\/\//i.test(url))) {
@@ -213,7 +223,7 @@ function startAssembly({tabId, title, url, kind, pair, pageToken, documentId, fr
     id: crypto.randomUUID(), tabId, title, kind, documentId, frameId, needsPage: !!pageToken, done: 0, total: 0, phase: 'fetching'
   }};
   assembly = job;
-  void assemble(job, kind === 'bili' ? pair : url);
+  void assemble(job, kind === 'bili' ? pair : kind === 'mp4' ? {url,original} : url);
 }
 
 async function matchManifest({kind, url, evidence, duration, compatibilityOnly, hlsGroup, liveTimeline, cctvPlayer, collectEdges}) {

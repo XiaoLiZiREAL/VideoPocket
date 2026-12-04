@@ -69,3 +69,59 @@ export async function resolveBlueskyFile(frameUrl, poster, playlistUrl) {
     return {...item, url:url.href, size};
   } catch { return null; }
 }
+
+export function blueskyPostLink(value) {
+  const url = httpsUrl(value);
+  if (url?.origin !== 'https://bsky.app') return null;
+  const match = /^\/profile\/([^/]+)\/post\/([234567abcdefghij][234567abcdefghijklmnopqrstuvwxyz]{12})\/?$/.exec(url.pathname);
+  if (!match) return null;
+  let account;
+  try { account = decodeURIComponent(match[1]).toLowerCase(); } catch { return null; }
+  const handle = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+  if (!didPattern.test(account) && !(account.length <= 253 && handle.test(account))) return null;
+  return {account, key:match[2], page:'https://bsky.app/profile/'+account+'/post/'+match[2]};
+}
+
+export async function resolveBlueskyPost(value) {
+  const link = blueskyPostLink(value);
+  if (!link) throw Error('请输入完整的 Bluesky 帖子链接。');
+  const api = new URL('https://public.api.bsky.app/xrpc/app.bsky.feed.getPostThread');
+  api.search = new URLSearchParams({uri:'at://'+link.account+'/app.bsky.feed.post/'+link.key,depth:'0',parentHeight:'0'});
+  const request = {credentials:'omit',referrerPolicy:'no-referrer',redirect:'error',signal:AbortSignal.timeout(12000)};
+  let data;
+  try { data = await readIdentity(await fetch(api,request)); }
+  catch { throw Error('暂时无法读取 Bluesky 帖子，请稍后重试。'); }
+  const post = data?.thread?.post;
+  const did = post?.author?.did;
+  if (!didPattern.test(did) || post.uri !== 'at://'+did+'/app.bsky.feed.post/'+link.key ||
+      (link.account !== did && link.account !== post.author.handle?.toLowerCase())) throw Error('未找到这个公开的 Bluesky 帖子。');
+  const embedded = post.embed?.$type === 'app.bsky.embed.recordWithMedia#view' ? post.embed.media : post.embed;
+  const declared = post.record?.embed?.$type === 'app.bsky.embed.recordWithMedia' ? post.record.embed.media : post.record?.embed;
+  const binding = bindBlueskyVideo(link.page,embedded?.thumbnail,embedded?.playlist);
+  if (embedded?.$type !== 'app.bsky.embed.video#view' || declared?.$type !== 'app.bsky.embed.video' ||
+      !binding || binding.did !== did || binding.cid !== embedded.cid || binding.cid !== declared.video?.ref?.$link ||
+      declared.video.mimeType !== 'video/mp4') throw Error('这条 Bluesky 帖子没有提供可下载的原始 MP4。');
+  const file = await resolveBlueskyFile(link.page,binding.poster,binding.playlist);
+  if (!file || file.size !== declared.video.size) throw Error('原片暂不可用，请打开帖子，播放后点画面上的保存按钮。');
+  return {...file,title:'Bluesky '+link.account+' '+link.key};
+}
+
+export async function verifyBlueskyBlob(blob,cid,signal) {
+  signal.throwIfAborted();
+  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256',await blob.arrayBuffer()));
+  signal.throwIfAborted();
+  // CIDv1, raw codec, SHA-256 multihash with a 32-byte digest.
+  const bytes = [1,0x55,0x12,32,...hash];
+  const alphabet = 'abcdefghijklmnopqrstuvwxyz234567';
+  let encoded = 'b', bits = 0, value = 0;
+  for (const byte of bytes) {
+    value = (value << 8) | byte;
+    bits += 8;
+    while (bits >= 5) {
+      bits -= 5;
+      encoded += alphabet[(value >>> bits) & 31];
+    }
+  }
+  if (bits) encoded += alphabet[(value << (5-bits)) & 31];
+  if (encoded !== cid) throw Error('下载内容与帖子中的原片不一致，请重新打开帖子后再试。');
+}

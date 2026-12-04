@@ -1,4 +1,4 @@
-import {parseXPostLink,downloadCurrentXPost} from './x-link.mjs';
+import {parseXPostLink,blueskyPostLink,downloadCurrentPost} from './x-link.mjs';
 
 const el = id => document.getElementById(id);
 const primary = el("primary");
@@ -164,18 +164,19 @@ function draw() {
       if (!item) extra.push(["录制整个标签页",recordAction]);
     }
   }
-  if (!recording && !assembly && !loading && !media.protected && pageOK && parseXPostLink(tab.url)) {
-    const captionX = '下载这条 X 帖子的视频';
+  if (!recording && !assembly && !loading && !media.protected && pageOK && (parseXPostLink(tab.url) || blueskyPostLink(tab.url))) {
+    const platform = blueskyPostLink(tab.url) ? 'Bluesky' : 'X';
+    const captionPost = '下载这条 '+platform+' 帖子的视频';
     if (selectedUrl) {
-      extra.unshift([captionX,() => downloadCurrentXPost(tab)]);
+      extra.unshift([captionPost,() => downloadCurrentPost(tab)]);
     } else {
       if (item && !item.ambiguous && mode === 'ready') {
         extra.unshift(['下载播放器里的视频',action]);
       } else if ((mode !== 'choose' || media.preferTabRecording) && action && !extra.some(([name]) => name === caption)) {
         extra.unshift([caption,action]);
       }
-      title = '当前 X 帖子'; desc = '有多个视频时，可以选想保存的那一段。';
-      caption = captionX; symbol = '↓'; action = () => downloadCurrentXPost(tab);
+      title = '当前 '+platform+' 帖子'; desc = platform === 'X' ? '有多个视频时，可以选想保存的那一段。' : '从这条公开帖子下载作者上传的 MP4。';
+      caption = captionPost; symbol = '↓'; action = () => downloadCurrentPost(tab);
     }
   }
   if (mode === "choose" && document.body.dataset.mode !== mode) el("sources").open = true;

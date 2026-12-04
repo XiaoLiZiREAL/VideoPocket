@@ -1,5 +1,6 @@
 import {parseXPostLink, publicWidgetUrl, readXWidgetItems} from './x-widget-source.mjs';
 import {streamablePage} from './streamable.mjs';
+import {blueskyPostLink} from './bsky.mjs';
 import {mp4Link} from './mp4-link.mjs';
 
 const form = document.getElementById('x-link-form');
@@ -8,7 +9,7 @@ const submit = form.querySelector('button');
 const choices = document.getElementById('x-link-items');
 const status = document.getElementById('x-link-result');
 let active, generation = 0;
-export {parseXPostLink};
+export {parseXPostLink,blueskyPostLink};
 
 function reset() {
   ++generation;
@@ -83,13 +84,26 @@ async function findPost(page) {
   const post = parseXPostLink(page ? page.url : input.value);
   document.getElementById(page ? 'x-current-result' : 'x-links').append(choices,status);
   const clip=!page && streamablePage(input.value);
+  const bluesky=blueskyPostLink(page ? page.url : input.value);
   const file=!page && mp4Link(input.value);
-  if (!post && !clip && !file) { status.textContent = '请粘贴 X 帖子、Streamable 视频或 MP4 文件的完整链接。'; input.focus(); return; }
+  if (!post && !clip && !file && !bluesky) { status.textContent = '请粘贴 X、Bluesky、Streamable 或 MP4 文件的完整链接。'; input.focus(); return; }
   const version = generation;
   active = new AbortController();
   submit.disabled = true;
   status.textContent = clip || file ? '正在读取链接…' : '正在读取公开帖子，请保持面板打开…';
   try {
+    if (bluesky) {
+      input.disabled=true;
+      const [tab] = await chrome.tabs.query({active:true,lastFocusedWindow:true});
+      if (page && tab?.id !== page.id) throw Error('当前标签页已切换，请重新打开视频口袋。');
+      const reply = await chrome.runtime.sendMessage({type:'BSKY_LINK_SAVE',tabId:tab?.id,page:bluesky.page,current:!!page});
+      if (!reply?.ok || !reply.accepted) throw Error(reply?.error || '下载未开始，请重试。');
+      if (generation===version) {
+        status.dataset.jobId=reply.jobId;
+        status.textContent='正在下载并核对原始 MP4，可以关闭面板。';
+      }
+      return;
+    }
     if (clip || file) {
       input.disabled=true;
       try {
@@ -125,13 +139,13 @@ async function findPost(page) {
   } catch (error) {
     if (generation === version) status.textContent = error.message;
   } finally {
-    if (generation === version) { active = null; submit.disabled = false; }
+    if (generation === version) { active = null; submit.disabled = false; input.disabled = false; }
   }
 }
-export function downloadCurrentXPost(tab) {
+export function downloadCurrentPost(tab) {
   const post = parseXPostLink(tab.url);
-  if (!post || submit.disabled) return;
-  return findPost({id:tab.id,url:tab.url,ordinal:post.ordinal});
+  if ((!post && !blueskyPostLink(tab.url)) || submit.disabled) return;
+  return findPost({id:tab.id,url:tab.url,ordinal:post?.ordinal});
 }
 form.addEventListener('submit', event => { event.preventDefault(); void findPost(); });
 input.addEventListener('input', reset);
