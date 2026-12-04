@@ -26,7 +26,7 @@ function feedback(message, failed = false) {
 }
 
 function drawNotice() {
-  const remote = state.assembly?.kind==='mp4' && state.notice?.jobId!==state.assembly.id ? null : state.notice;
+  const remote = (state.assembly?.linkScope || state.assembly?.kind==='mp4') && state.notice?.jobId!==state.assembly.id && !(state.notice?.time > state.assembly.startedAt) ? null : state.notice;
   const linkStatus=el("x-link-result");
   if (linkStatus.dataset.jobId && linkStatus.dataset.jobId===remote?.jobId && remote.message && state.assembly?.id!==remote.jobId) {
     linkStatus.textContent='';
@@ -37,6 +37,7 @@ function drawNotice() {
   box.hidden = !latest?.message;
   box.firstElementChild.textContent = latest?.message || "";
   box.classList.toggle("error", !!latest?.failed);
+  el("showfile").dataset.downloadId = latest?.id ?? '';
   el("showfile").hidden = !(latest?.id != null && !latest.failed && latest.message.startsWith("已保存到下载文件夹"));
 }
 
@@ -78,6 +79,10 @@ function draw() {
     symbol = "■";
     action = recording.phase === "recording" ? () => perform("STOP", {captureId: recording.captureId}) : null;
     if (assembly?.phase === "live") extra.push(["停止并保存直播", finishLive]);
+    if (assembly?.linkScope && isSegmented(assembly) && !assembly.live) {
+      desc += ' · '+(assembly.total ? '视频下载 '+assembly.done+'/'+assembly.total+' 段' : '正在读取播放列表');
+      if (assembly.phase!=='saving') extra.push(['取消视频下载',()=>perform('CANCEL_ASSEMBLY',{jobId:assembly.id})]);
+    }
     if (assembly?.kind==='mp4') {
       desc+=' '+fileProgress(assembly);
       if (assembly.phase!=='saving') extra.push(['取消 MP4 下载',()=>perform('CANCEL_ASSEMBLY',{jobId:assembly.id})]);
@@ -292,7 +297,7 @@ async function perform(type, extra) {
 }
 
 el("refresh").onclick = () => { selectedUrl = null; failedPlayerTarget = null; pictureOnlyTarget = null; failedRewindTarget = null; localNotice = null; refresh(); };
-el("showfile").onclick = () => perform("SHOW_FILE");
+el("showfile").onclick = () => perform("SHOW_FILE",{downloadId:Number(el("showfile").dataset.downloadId)});
 
 try {
   [tab] = await chrome.tabs.query({active: true, lastFocusedWindow: true});

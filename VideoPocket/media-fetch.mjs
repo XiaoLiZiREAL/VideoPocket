@@ -43,7 +43,7 @@ async function fetchMedia(url, request, credentialOrigin) {
     if (!redirected) return response;
     await response.body?.cancel();
   }
-  return fetch(url, {...request, credentials: 'omit', redirect: 'follow'});
+  return fetch(url, {...request, credentials: 'omit', redirect: 'follow', referrerPolicy:'no-referrer'});
 }
 
 export async function readBytes(url, { signal, limit, range, credentialOrigin, cache, exactPublicUrl }) {

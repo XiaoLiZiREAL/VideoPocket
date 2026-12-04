@@ -300,9 +300,9 @@ function mediaReader(signal, credentialOrigin, readPage) {
   };
 }
 
-export async function saveDash(url, {signal, onProgress} = {}) {
+export async function saveDash(url, {signal, onProgress, anonymous = false} = {}) {
   const selected = httpUrl(url);
-  const credentialOrigin = new URL(selected).origin;
+  const credentialOrigin = anonymous ? null : new URL(selected).origin;
   const {bytes, finalUrl} = await readBytes(selected, {signal, credentialOrigin, limit: 4 * MiB});
   const {candidates, seconds} = parseManifest(bytes);
   const read = mediaReader(signal, credentialOrigin);

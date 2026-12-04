@@ -26,8 +26,8 @@ function tellWorker(message) {
   return chrome.runtime.sendMessage({to: 'worker', ...message});
 }
 
-function notice(tabId, message, failed = false, jobId, owner) {
-  void tellWorker({type: 'ENGINE_NOTICE', tabId, message, failed, jobId, owner}).catch(() => {});
+function notice(tabId, message, failed = false, jobId, owner, linkScope) {
+  void tellWorker({type: 'ENGINE_NOTICE', tabId, message, failed, jobId, owner, linkScope}).catch(() => {});
 }
 
 async function release(url) {
@@ -38,7 +38,7 @@ async function release(url) {
   await file.clean?.();
 }
 
-async function handOff({blob, clean}, tabId, title, ext, jobId, warning) {
+async function handOff({blob, clean}, tabId, title, ext, jobId, warning, linkScope) {
   if (!blob?.size) {
     await clean?.();
     throw new Error('视频文件为空，请重新播放后重试。');
@@ -48,7 +48,7 @@ async function handOff({blob, clean}, tabId, title, ext, jobId, warning) {
   catch (error) { await clean?.(); throw error; }
   files.set(url, {clean});
   try {
-    const reply = await tellWorker({type: 'ENGINE_FILE', tabId, title, url, ext, jobId, warning});
+    const reply = await tellWorker({type: 'ENGINE_FILE', tabId, title, url, ext, jobId, warning, linkScope});
     if (!reply?.ok) throw new Error(reply?.error || '浏览器未接受保存请求，请检查下载设置。');
     return reply.id;
   } catch (error) {
@@ -169,6 +169,7 @@ async function assemble(job, source) {
     const file = await save(source, {
       signal,
       transmuxTs,
+      anonymous:!!job.progress.linkScope,
       cctvPlayer: job.cctvPlayer,
       cctvPlaylist: job.cctvPlaylist,
       liveEdges: job.liveEdges,
@@ -186,16 +187,20 @@ async function assemble(job, source) {
       throw new DOMException('已取消', 'AbortError');
     }
     job.progress.phase = 'saving';
-    await handOff({blob: file.blob, clean: file.cleanup}, tabId, title, file.ext, job.progress.id, file.warning);
+    await handOff({blob: file.blob, clean: file.cleanup}, tabId, title, file.ext, job.progress.id, file.warning, job.progress.linkScope);
   } catch (error) {
     failed = !signal.aborted;
     message = failed ? error.message || '视频保存失败。' : '已取消视频下载。';
+    if (job.progress.linkScope && failed) {
+      message = message.replace(/可尝试录制当前标签页|请打开视频口袋录制当前播放的画面|可使用标签页录制/g,'可打开原视频网页后尝试录制')
+        .replace('需要录制标签页','需要在原视频网页录制');
+    }
     offerRecording = failed && !job.finish.signal.aborted && job.progress.phase !== 'saving' &&
       !(error instanceof LiveStorageError) && error.name !== 'NotAllowedError' && !/受保护|加密|播放保护/.test(message);
   } finally {
     if (assembly === job) assembly = null;
     if (job.pageToken) void tellWorker({type: 'ENGINE_RANGE_END', token: job.pageToken}).catch(() => {});
-    notice(tabId, message || '', failed, job.progress.id, offerRecording ? job.owner : undefined);
+    notice(tabId, message || '', failed, job.progress.id, offerRecording ? job.owner : undefined, job.progress.linkScope);
   }
 }
 
@@ -213,14 +218,14 @@ async function saveMp4Link({url,original},{signal,onProgress}) {
   return {blob:new Blob([file.blob],{type:'video/mp4'}),cleanup:file.clean,ext:'mp4'};
 }
 
-function startAssembly({tabId, title, url, kind, pair, original, pageToken, documentId, frameId, cctvPlayer, cctvPlaylist, liveEdges, owner}) {
+function startAssembly({tabId, title, url, kind, pair, original, linkScope = false, pageToken, documentId, frameId, cctvPlayer, cctvPlaylist, liveEdges, owner}) {
   if (assembly) throw new Error('正在保存另一个视频，请等待完成或先取消。');
   if (!['dash', 'hls', 'bili','mp4'].includes(kind)) throw new Error('无法识别视频格式。');
   if (!Number.isInteger(tabId) || (kind === 'bili' ? !pair : !/^https?:\/\//i.test(url))) {
     throw new Error('视频地址无效，请重新播放后重试。');
   }
   const job = {control: new AbortController(), finish: new AbortController(), pageToken, cctvPlayer, cctvPlaylist, liveEdges, owner, progress: {
-    id: crypto.randomUUID(), tabId, title, kind, documentId, frameId, needsPage: !!pageToken, done: 0, total: 0, phase: 'fetching'
+    id: crypto.randomUUID(), tabId, title, kind, linkScope, startedAt:Date.now(), documentId, frameId, needsPage: !!pageToken, done: 0, total: 0, phase: 'fetching'
   }};
   assembly = job;
   void assemble(job, kind === 'bili' ? pair : kind === 'mp4' ? {url,original} : url);

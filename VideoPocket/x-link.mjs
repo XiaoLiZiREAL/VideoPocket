@@ -1,7 +1,7 @@
 import {parseXPostLink, publicWidgetUrl, readXPostLinkItems} from './x-widget-source.mjs';
 import {streamablePage} from './streamable.mjs';
 import {blueskyPostLink} from './bsky.mjs';
-import {mp4Link} from './mp4-link.mjs';
+import {mediaLink} from './media-link.mjs';
 
 const form = document.getElementById('x-link-form');
 const input = document.getElementById('x-link-input');
@@ -85,8 +85,8 @@ async function findPost(page) {
   document.getElementById(page ? 'x-current-result' : 'x-links').append(choices,status);
   const clip=!page && streamablePage(input.value);
   const bluesky=blueskyPostLink(page ? page.url : input.value);
-  const file=!page && mp4Link(input.value);
-  if (!post && !clip && !file && !bluesky) { status.textContent = '请粘贴 X、Bluesky、Streamable 或 MP4 文件的完整链接。'; input.focus(); return; }
+  const file=!page && mediaLink(input.value);
+  if (!post && !clip && !file && !bluesky) { status.textContent = '请粘贴 X、Bluesky、Streamable 的帖子链接，或 MP4、M3U8、MPD 视频链接。'; input.focus(); return; }
   const version = generation;
   active = new AbortController();
   submit.disabled = true;
@@ -108,7 +108,7 @@ async function findPost(page) {
       input.disabled=true;
       try {
         const [tab]=await chrome.tabs.query({active:true,lastFocusedWindow:true});
-        const message=file ? {type:'MP4_LINK_SAVE',url:file.url} : {type:'STREAMABLE_LINK_SAVE',page:clip};
+        const message=file ? {type:'MEDIA_LINK_SAVE',url:file.url} : {type:'STREAMABLE_LINK_SAVE',page:clip};
         const reply=await chrome.runtime.sendMessage({...message,tabId:tab?.id});
         if (!reply?.ok || !reply.accepted) throw Error(reply?.error || '下载未开始，请重试。');
         if (generation===version) {

@@ -584,7 +584,7 @@ export async function saveHls(url, options = {}) {
     const plan = mediaPlan(options.cctvPlaylist,selected);
     return downloadMedia(plan,{...options,exactPublicUrl:true},false);
   }
-  return downloadPlaylist(selected, {...options, credentialOrigin: new URL(selected).origin});
+  return downloadPlaylist(selected, {...options, credentialOrigin: options.anonymous ? null : new URL(selected).origin});
 }
 
 export async function checkHlsCompatibility(url, signal, cctvPlayer = false) {

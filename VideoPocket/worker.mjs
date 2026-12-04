@@ -8,7 +8,7 @@ import {bindBlueskyVideo, resolveBlueskyFile, blueskyPostLink, resolveBlueskyPos
 import {saveWeiboFile} from "./weibo.mjs";
 import {getTedMedia} from "./ted.mjs";
 import {streamablePage} from "./streamable.mjs";
-import {mp4Link} from "./mp4-link.mjs";
+import {mediaLink} from "./media-link.mjs";
 import {resolveCctvPublicSource} from "./cctv.mjs";
 import {isKnownHlsProbeUrl} from "./ts-compatibility.mjs";
 
@@ -115,14 +115,27 @@ async function readPagePart(msg) {
   return {ok: true, base64};
 }
 
-async function notice(tabId, message, failed = false, id = null, jobId) {
+async function notice(tabId, message, failed = false, id = null, jobId, linkScope) {
   if (!Number.isInteger(tabId)) return;
-  await chrome.storage.session.set({[noticeKey(tabId)]: {message, failed, id, jobId, time: Date.now()}});
+  const result = {message, failed, id, jobId, time:Date.now()};
+  const entries = {[noticeKey(tabId)]:result};
+  if (linkScope) entries['linkResult:'+linkScope] = {...result,tabId};
+  await chrome.storage.session.set(entries);
 }
 
-async function getNotice(tabId) {
+async function getNotice(tabId, tab) {
   const key = noticeKey(tabId);
-  return (await chrome.storage.session.get(key))[key] || null;
+  const local = (await chrome.storage.session.get(key))[key] || null;
+  tab ??= await chrome.tabs.get(tabId).catch(()=>null);
+  if (!tab) return local;
+  const resultKey = 'linkResult:'+(tab.incognito ? 'private' : 'normal');
+  const result = (await chrome.storage.session.get(resultKey))[resultKey];
+  // Keep page downloads local. A recently finished independent link can be
+  // found from another tab after its initiating tab has been closed.
+  if (!result || result.time <= (local?.time || 0) || Date.now()-result.time > 600_000) return local;
+  if (result.tabId === tabId) return result;
+  const origin = await chrome.tabs.get(result.tabId).catch(()=>null);
+  return origin ? local : result;
 }
 
 async function release(url) {
@@ -155,7 +168,7 @@ async function finishDownload(id) {
       return;
     }
     if (!task.rejectedType && download?.state === "interrupted" && download.canResume && download.error !== "USER_CANCELED") {
-      await notice(task.tabId, "下载已中断。可在浏览器下载记录中继续，请先保持浏览器打开。", true, id, task.jobId);
+      await notice(task.tabId, "下载已中断。可在浏览器下载记录中继续，请先保持浏览器打开。", true, id, task.jobId, task.linkScope);
       if (task.owner && !task.offered && /^(?:NETWORK_|SERVER_)/.test(download.error || "")) {
         await chrome.storage.session.set({[key]:{...task,offered:true}});
         await offerAfterFailure(task.tabId,task.owner);
@@ -164,16 +177,16 @@ async function finishDownload(id) {
     }
     try {
       if (task.rejectedType || (download?.state === "complete" && wrongType)) {
-        await notice(task.tabId, "网站返回了网页，视频保存失败。", true, id, task.jobId);
+        await notice(task.tabId, "网站返回了网页，视频保存失败。", true, id, task.jobId, task.linkScope);
         await offerAfterFailure(task.tabId,task.owner);
       } else if (download?.state === "complete") {
         const message = "已保存到下载文件夹";
-        await notice(task.tabId, task.warning ? message + "。" + task.warning : message, false, id, task.jobId);
+        await notice(task.tabId, task.warning ? message + "。" + task.warning : message, false, id, task.jobId, task.linkScope);
       } else {
         const message = download?.error === "USER_CANCELED" ? "下载已取消"
           : task.blob ? "成品保存失败，请检查下载文件夹和磁盘空间后重新保存。"
           : "下载中断，可在浏览器下载记录中重试，也可以录制。";
-        await notice(task.tabId, message, true, id, task.jobId);
+        await notice(task.tabId, message, true, id, task.jobId, task.linkScope);
         if (!task.offered && /^(?:NETWORK_|SERVER_)/.test(download?.error || "")) await offerAfterFailure(task.tabId,task.owner);
       }
     } finally {
@@ -192,12 +205,12 @@ chrome.downloads.onChanged.addListener(delta => {
 });
 chrome.downloads.onErased.addListener(id => { finishDownload(id).catch(console.error); });
 
-async function browserDownload(tabId, url, title, ext, blob = false, jobId, warning, owner) {
+async function browserDownload(tabId, url, title, ext, blob = false, jobId, warning, owner, linkScope) {
   const args = {url, conflictAction: "uniquify", saveAs: false};
   if (/^[a-z0-9]{1,8}$/i.test(ext)) args.filename = filename(title, ext.toLowerCase());
   const id = await chrome.downloads.download(args);
-  await notice(tabId, "正在下载，可在浏览器下载记录中查看进度", false, id, jobId);
-  await chrome.storage.session.set({[taskKey(id)]: {tabId, blob: blob ? url : null, jobId, warning, owner}});
+  await notice(tabId, "正在下载，可在浏览器下载记录中查看进度", false, id, jobId, linkScope);
+  await chrome.storage.session.set({[taskKey(id)]: {tabId, blob: blob ? url : null, jobId, warning, owner, linkScope}});
   // A small file can finish before the tracking entry is written.
   await finishDownload(id);
   return id;
@@ -537,11 +550,12 @@ async function handlePopup(msg) {
         throw error;
       } finally { starting.delete(key); }
     }
-    case "MP4_LINK_SAVE": {
-      const file=mp4Link(msg.url);
-      if (!file) throw Error('请输入完整的 MP4 文件链接。');
+    case "MEDIA_LINK_SAVE": {
+      const file=mediaLink(msg.url);
+      if (!file) throw Error('请输入完整的视频文件或播放列表链接。');
       await ensureEngine();
-      const started=await engine('assemble',{...file,tabId,kind:'mp4'});
+      const tab=await chrome.tabs.get(tabId);
+      const started=await engine('assemble',{...file,tabId,linkScope:tab.incognito ? 'private' : 'normal'});
       await syncBadge(tabId);
       return {ok:true,accepted:true,jobId:started.assembly?.id};
     }
@@ -584,8 +598,10 @@ async function handlePopup(msg) {
       return popupMedia(media);
     }
     case "STATUS": {
-      const [state, latest] = await Promise.all([engineState(), getNotice(tabId)]);
-      return {ok: true, recording: state.recording, assembly: state.assembly, notice: latest};
+      const [state, tab] = await Promise.all([engineState(),chrome.tabs.get(tabId)]);
+      const job=state.assembly;
+      const scope=tab.incognito ? 'private' : 'normal';
+      return {ok:true,recording:state.recording,assembly:job?.linkScope && job.linkScope!==scope ? null : job,notice:await getNotice(tabId,tab)};
     }
     case "SAVE": return typeof msg.url === 'string' && msg.url.startsWith('vp-x-widget:')
       ? saveWidgetPopupChoice(tabId, msg.url) : save(tabId, msg.url);
@@ -614,12 +630,21 @@ async function handlePopup(msg) {
       if (stopped?.ok) return {ok:true};
       return endClosedPlayer(recording);
     }
-    case "FINISH_LIVE": return engine("finishLive", {tabId: msg.ownerTabId, jobId: msg.jobId});
+    case "FINISH_LIVE":
     case "CANCEL_HLS":
-    case "CANCEL_ASSEMBLY": return engine("cancelAssembly", {jobId: msg.jobId});
+    case "CANCEL_ASSEMBLY": {
+      const {assembly:job}=await engineState();
+      if (!job || (msg.jobId && msg.jobId !== job.id)) return {ok:true};
+      if (job.linkScope) {
+        const tab=await chrome.tabs.get(tabId);
+        if (job.linkScope !== (tab.incognito ? 'private' : 'normal')) throw Error('请在开始下载的浏览模式下操作。');
+      }
+      if (msg.type==='FINISH_LIVE') return engine('finishLive',{tabId:msg.ownerTabId,jobId:job.id});
+      return engine('cancelAssembly',{jobId:job.id});
+    }
     case "SHOW_FILE": {
       const latest = await getNotice(tabId);
-      if (!Number.isInteger(latest?.id)) throw new Error("请打开浏览器的下载记录查看文件。");
+      if (!Number.isInteger(latest?.id) || (msg.downloadId != null && msg.downloadId !== latest.id)) throw new Error("请打开浏览器的下载记录查看文件。");
       await chrome.downloads.show(latest.id);
       return {ok: true};
     }
@@ -729,7 +754,7 @@ async function handlePage(msg, sender) {
           {documentId:rec.documentId}).catch(() => {});
       }
     }
-    if (state.assembly?.tabId === tabId && state.assembly.kind !== 'mp4') await engine("cancelAssembly", {tabId,jobId:state.assembly.id});
+    if (state.assembly?.tabId === tabId && state.assembly.kind !== 'mp4' && !state.assembly.linkScope) await engine("cancelAssembly", {tabId,jobId:state.assembly.id});
     return {ok: true};
   }
   const clicked = msg.type === "PAGE_SAVE_CURRENT" ? {playerSrc: msg.playerSrc,
@@ -812,10 +837,10 @@ async function handleEngine(msg) {
   if (msg.type === "ENGINE_FILE") {
     if (typeof msg.url !== "string" || !msg.url.startsWith("blob:" + chrome.runtime.getURL("").slice(0,-1) + "/"))
       throw new Error("视频临时文件无效，请重试。");
-    const id = await browserDownload(msg.tabId, msg.url, msg.title, msg.ext, true, msg.jobId, msg.warning);
+    const id = await browserDownload(msg.tabId, msg.url, msg.title, msg.ext, true, msg.jobId, msg.warning, undefined, msg.linkScope);
     return {ok: true, id};
   }
-  if (msg.message) await notice(msg.tabId, msg.message, !!msg.failed, null, msg.jobId);
+  if (msg.message) await notice(msg.tabId, msg.message, !!msg.failed, null, msg.jobId, msg.linkScope);
   if (msg.failed && msg.owner) await offerAfterFailure(msg.tabId,msg.owner);
   if (Number.isInteger(msg.tabId)) await syncBadge(msg.tabId);
   return {ok: true};
@@ -838,7 +863,7 @@ chrome.tabs.onRemoved.addListener(tabId => {
   chrome.storage.session.remove(noticeKey(tabId)).catch(() => {});
   engineState().then(({assembly: job, recording}) => {
     if (recording?.mode === "player" && recording.tabId === tabId) endClosedPlayer(recording).catch(() => {});
-    if (job?.tabId === tabId && job.kind === "hls") return engine("finishLive", {tabId, jobId: job.id, sourceClosed:true});
+    if (job?.tabId === tabId && job.kind === "hls" && !job.linkScope) return engine("finishLive", {tabId, jobId: job.id, sourceClosed:true});
   }).catch(() => {});
 });
 
@@ -851,7 +876,7 @@ chrome.webNavigation.onCommitted.addListener(({tabId, frameId, documentId}) => {
   // Stop on a new top-level page or when its selected embedded player is replaced.
   engineState().then(state => {
     const job = state.assembly;
-    if (job?.tabId === tabId && job.kind === "hls" && job.documentId !== documentId &&
+    if (job?.tabId === tabId && job.kind === "hls" && !job.linkScope && job.documentId !== documentId &&
         (frameId === 0 || job.frameId === frameId)) {
       engine("finishLive", {tabId, jobId: job.id, sourceClosed:true}).catch(() => {});
     }
