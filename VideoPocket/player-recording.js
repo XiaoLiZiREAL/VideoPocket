@@ -58,7 +58,11 @@
       (!isCurrent || isCurrent());
     let stream;
     try { stream = video.captureStream(); }
-    catch { throw new Error('浏览器限制了单独录制这个播放器。' + fallback); }
+    catch (cause) {
+      const error = new Error('浏览器限制了单独录制这个播放器。' + fallback);
+      if (cause?.name === 'SecurityError') error.code = 'PLAYER_CAPTURE_DENIED';
+      throw error;
+    }
 
     const releaseTracks = () => stream.getTracks().forEach(track => track.stop());
     const videos = stream.getVideoTracks(), audios = stream.getAudioTracks();

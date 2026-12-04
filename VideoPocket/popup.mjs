@@ -92,6 +92,12 @@ function draw() {
     title = "打开一个视频网页"; desc = "在播放视频的网页上点开视频口袋。"; caption = "等待视频网页";
   } else if (media.protected && !item) {
     title = "播放器已启用内容保护"; desc = "可以查看网站或播放器里的离线下载入口。"; caption = "受保护的视频";
+  } else if (media.preferTabRecording && !media.protected && !selectedUrl) {
+    title = "录制整个标签页";
+    desc = "会保存这个标签页的画面和声音，从当前进度开始。" + (media.recordTarget ? "视频播完自动保存。" : "开始录制后播放视频，录好点「停止并保存」。");
+    caption = "录制整个标签页"; symbol = "●"; action = recordAction;
+    if (item && !item.ambiguous) extra.push(["重试下载视频",() => perform("SAVE",{url:item.url})]);
+    if (media.items.length > 1 || item?.ambiguous) mode = "choose";
   } else if (item?.ambiguous && !selectedUrl) {
     mode = "choose"; title = media.items.length > 1 ? "这个播放器有多个视频来源" : "选一下保存方式";
     if (media.protected) {

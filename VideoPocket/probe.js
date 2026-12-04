@@ -24,6 +24,7 @@
   let hudQuery;
   let pageJob;
   const recordingOffers = new WeakMap();
+  const captureDenied = new WeakMap();
   const downloadAttempts = new WeakMap();
   const pendingClicks = new WeakSet();
   let playerCapture;
@@ -184,9 +185,10 @@
     }
   }
 
-  async function visiblePlayers(videos) {
+  async function visiblePlayers(videos, includeRecovery = false) {
     const visible = new Set();
-    const candidates = videos.filter(v => !v.paused && !v.ended && v.videoWidth > 0 && !v.error);
+    const candidates = videos.filter(v => v.videoWidth > 0 && !v.error &&
+      ((!v.paused && !v.ended) || (includeRecovery && needsTabRecording(v))));
     if (!candidates.length || document.hidden || !('isVisible' in IntersectionObserverEntry.prototype)) return visible;
     // With the implicit root Chromium clips through embedding frames up to the
     // top-level viewport. Its visibility check also accounts for transparent ancestors.
@@ -243,7 +245,7 @@
     const videos = [];
     videosIn(document, videos);
     videos.forEach(watch);
-    const visible = checkRecording ? await visiblePlayers(videos) : new Set();
+    const visible = checkRecording ? await visiblePlayers(videos,true) : new Set();
     let blobCount = 0;
     const details = await Promise.all(videos.map(async video => {
       const source = mediaSource(video);
@@ -265,7 +267,8 @@
         !movingTimeline(video) && width >= 100 && height >= 64;
       if (canWatchEnd && !recordKeys.has(video)) recordKeys.set(video, nextRecordKey++);
       let playerRecordKey = null;
-      if (visiblePlayback && !protectedVideo(video) && globalThis.videoPocketPlayerRecording?.canOffer(video)) {
+      const denied = sameVideo(video,captureDenied.get(video));
+      if (visiblePlayback && !denied && !protectedVideo(video) && globalThis.videoPocketPlayerRecording?.canOffer(video)) {
         let target = playerTargets.get(video);
         if (!target || !sameVideo(video,target.stamp)) {
           target = {key:nextRecordKey++, stamp:sourceStamp(video)};
@@ -274,7 +277,8 @@
         playerRecordKey = target.key;
       }
       return {
-        visiblePlayback, liveTimeline, playerRecordKey, playerCanRewind:!!playerRecordKey && canRecordFromStart(video),
+        visiblePlayback, liveTimeline, playerRecordKey, preferTabRecording:visible.has(video) && needsTabRecording(video),
+        playerCanRewind:!!playerRecordKey && canRecordFromStart(video),
         recordKey: canWatchEnd ? recordKeys.get(video) : null,
         poster: /^https:\/\/pbs\.twimg\.com\/(?:amplify_video|ext_tw_video)_thumb\//.test(video.poster) ? video.poster.split(/[?#]/,1)[0] : '',
         ...source, blobExt: ext && mediaSource(video).url === source.url ? ext : '', mseLike,
@@ -460,9 +464,14 @@
     return Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2,'0')).join('');
   }
 
+  function needsTabRecording(video) {
+    const attempt = downloadAttempts.get(video);
+    return attempt?.failed === true && sameVideo(video,attempt.stamp) && sameVideo(video,captureDenied.get(video));
+  }
+
   function offerRecording(video, stamp, failed = false) {
     if (playerCapture || protectedVideo(video) || !sameVideo(video,stamp)) return false;
-    const canRecord = globalThis.videoPocketPlayerRecording?.canOffer(video);
+    const canRecord = !sameVideo(video,captureDenied.get(video)) && globalThis.videoPocketPlayerRecording?.canOffer(video);
     if (canRecord && !sameVideo(video,recordingOffers.get(video))) recordingOffers.set(video,stamp);
     if (activeVideo === video && (failed || canRecord)) {
       show(video);
@@ -484,7 +493,7 @@
 
   async function startPlayerCapture(video, stamp = recordingOffers.get(video), videoOnly = false, fromStart = false) {
     const recorder = globalThis.videoPocketPlayerRecording;
-    if (!sameVideo(video,stamp) || !recorder?.canOffer(video) || playerCapture) {
+    if (!sameVideo(video,stamp) || sameVideo(video,captureDenied.get(video)) || !recorder?.canOffer(video) || playerCapture) {
       throw new Error('请重新选择正在播放的视频。');
     }
     if (videoOnly && (!recordingOffers.get(video)?.videoOnly || !sameVideo(video,recordingOffers.get(video)))) {
@@ -537,7 +546,9 @@
       else if (capture.stopRequested) capture.session.stop();
     } catch (error) {
       if (playerCapture === capture) playerCapture = null;
-      if (error.code === 'PLAYER_VIDEO_ONLY_AVAILABLE' && sameVideo(video,stamp) && !protectedVideo(video)) {
+      if (error.code === 'PLAYER_CAPTURE_DENIED' && sameVideo(video,stamp)) {
+        captureDenied.set(video,stamp);
+      } else if (error.code === 'PLAYER_VIDEO_ONLY_AVAILABLE' && sameVideo(video,stamp) && !protectedVideo(video)) {
         recordingOffers.set(video,{...stamp,videoOnly:true});
       } else if (error.code === 'PLAYER_AUDIO_AVAILABLE' && sameVideo(video,stamp) && !protectedVideo(video)) {
         recordingOffers.set(video,{...stamp,videoOnly:false});
@@ -606,6 +617,10 @@
     try {
       if (protectedVideo(video)) {
         showMessage('此视频使用了播放保护');
+        return;
+      }
+      if (needsTabRecording(video)) {
+        showMessage('点浏览器工具栏里的「视频口袋」，再点「录制整个标签页」。');
         return;
       }
       if (playerCapture?.video === video) {
@@ -736,6 +751,7 @@
     rewindButton.hidden = !!playerCapture || !sameVideo(video,offer) || offer.noRewind || !canRecordFromStart(video);
     rewindButton.textContent = offer?.videoOnly ? '从头只录画面' : '从头录制';
     if (sameVideo(video,offer)) label = offer.videoOnly ? '只录画面' : '录制这条视频';
+    if (needsTabRecording(video)) label = '去工具栏录制';
     if (playerCapture?.video === video) label = playerCapture.stopRequested ? '正在保存…' : '停止并保存';
     button.lastElementChild.textContent = label;
     overlay.style.setProperty('display', 'block', 'important');

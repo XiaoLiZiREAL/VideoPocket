@@ -282,10 +282,14 @@ export async function getMedia(tabId, checkRecording = false, clicked) {
   ));
   const playing = snapshots.flatMap((snapshot, index) =>
     (snapshot?.videos || []).filter(v => v.visiblePlayback).map(video => ({video, frame: frames[index]})));
+  if (!playing.length && snapshots.flatMap(s => s?.videos || []).filter(v => v.preferTabRecording).length === 1) {
+    result.preferTabRecording = true;
+  }
   if (playing.length === 1 && playing[0].frame.documentId) {
     const {video, frame} = playing[0];
     const owner = {documentId:frame.documentId, frameId:frame.frameId};
     if (video.recordKey) result.recordTarget = {...owner,key:video.recordKey};
+    if (video.preferTabRecording) result.preferTabRecording = true;
     if (video.playerRecordKey) result.playerRecordTarget = {...owner,key:video.playerRecordKey,...(video.playerCanRewind ? {canRewind:true} : {})};
   }
   for (const [i, snapshot] of snapshots.entries()) {

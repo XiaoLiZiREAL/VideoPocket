@@ -284,6 +284,7 @@ function popupMedia(media) {
   const items = media.items.map(({kind, url, title, ext, detail, ambiguous, live}) =>
     ({kind, url, title, ext, detail, live: !!live, ambiguous: !!ambiguous}));
   return {ok: true, protected: media.protected, hasVideo: media.hasVideo, recordTarget: media.recordTarget,
+    preferTabRecording:media.preferTabRecording === true,
     playerRecordTarget:media.playerRecordTarget, incompatibleSource: !!media.incompatibleSource, items};
 }
 
