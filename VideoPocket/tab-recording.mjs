@@ -14,7 +14,7 @@ async function recordingDirectory() {
   return directory;
 }
 
-async function createSink() {
+export async function createRecordingSink() {
   let dir, name;
   try {
     directoryReady ??= recordingDirectory();
@@ -97,7 +97,7 @@ export class TabRecording {
         this.source.connect(this.audio.destination);
         if (this.audio.state === 'suspended') void this.audio.resume().catch(() => {});
       }
-      this.sink = await createSink();
+      this.sink = await createRecordingSink();
       if (this.stopRequested) {
         this.discarded = true;
         await this.finish();

@@ -1,0 +1,181 @@
+(() => {
+  if (globalThis.videoPocketPlayerRecording) return;
+
+  const queueLimit = 12 * 1024 * 1024;
+  const fallback = '请点工具栏里的「视频口袋」录制当前标签页。';
+
+  function canOffer(video) {
+    if (!(video instanceof HTMLVideoElement) || !video.isConnected || video.mediaKeys ||
+        !video.videoWidth || video.readyState < 2 || video.paused || video.ended || video.error ||
+        typeof video.captureStream !== 'function' || typeof MediaRecorder !== 'function') return false;
+    // captureStream on a media-stream-backed element can expose the original
+    // input tracks. Only own and stop tracks produced by the media decoder.
+    if (video.srcObject?.getTracks) return false;
+    if (!video.currentSrc) return !!video.srcObject;
+    try {
+      const address = new URL(video.currentSrc);
+      return address.origin === location.origin || (['http:', 'https:'].includes(address.protocol) && video.crossOrigin !== null);
+    } catch { return false; }
+  }
+
+  async function start(video, {protectedVideo, isCurrent, onReady, onChunk, onFinish}) {
+    const protectedNow = () => !!video.mediaKeys || protectedVideo(video);
+    if (protectedNow()) throw new Error('这个播放器已启用播放保护。');
+    if (!canOffer(video)) throw new Error('浏览器无法单独录制当前播放器。' + fallback);
+    const source = video.currentSrc, sourceObject = video.srcObject;
+    const sameSource = () => video.isConnected && video.currentSrc === source && video.srcObject === sourceObject &&
+      (!isCurrent || isCurrent());
+    let stream;
+    try { stream = video.captureStream(); }
+    catch { throw new Error('浏览器限制了单独录制这个播放器。' + fallback); }
+
+    const releaseTracks = () => stream.getTracks().forEach(track => track.stop());
+    const videos = stream.getVideoTracks(), audios = stream.getAudioTracks();
+    const usable = t => t.readyState === 'live' && t.enabled && !t.muted;
+    if (videos.length !== 1 || audios.length !== 1 || ![...videos,...audios].every(usable)) {
+      releaseTracks();
+      throw new Error('播放器没有提供可录制的画面和声音。' + fallback);
+    }
+    let recorder;
+    for (const mimeType of ['video/webm;codecs=vp8,opus', 'video/webm;codecs=vp9,opus']) {
+      if (!MediaRecorder.isTypeSupported(mimeType)) continue;
+      const videoBitsPerSecond = Math.max(2e6, Math.min(24e6, video.videoWidth * video.videoHeight * 3.5));
+      try { recorder = new MediaRecorder(stream,{mimeType,videoBitsPerSecond}); break; }
+      catch { /* Try another available web encoder. */ }
+    }
+    if (!recorder) {
+      releaseTracks();
+      throw new Error('浏览器暂时无法编码这个播放器的画面。' + fallback);
+    }
+
+    const events = new AbortController();
+    const listen = (target,type,fn) => target.addEventListener(type,fn,{signal:events.signal});
+    let timer, started = 0, stoppedAt = 0, pausedAt = 0, pausedMs = 0, lastData = 0;
+    let reserved = false, stopped = false, finishing = false, discard = false, dropTail = false, writeFailed = false;
+    let queued = 0, savedMs = 0, note = '', writes = Promise.resolve();
+    let settle;
+    const done = new Promise(resolve => { settle = resolve; });
+    const noOutput = () => video.muted || video.volume === 0
+      ? '播放器没有输出录制数据。请打开视频声音后重新录制。'
+      : '播放器没有输出可保存的画面和声音。' + fallback;
+
+    function elapsed() {
+      return started ? Math.max(0,(stoppedAt || pausedAt || performance.now()) - started - pausedMs) : 0;
+    }
+
+    async function finish() {
+      if (finishing || !reserved) return;
+      finishing = true;
+      clearInterval(timer);
+      releaseTracks();
+      await writes;
+      if (protectedNow()) discard = true;
+      const empty = savedMs <= 0;
+      // When a source switches or storage stalls, the sink owns exactly the
+      // prefix through the last acknowledged dataavailable event.
+      const result = {elapsedMs: dropTail ? savedMs : elapsed(), discard:discard || empty,
+        note:note || (empty ? noOutput() : '')};
+      try { await onFinish(result); }
+      catch (error) { result.error = error.message || '录制文件未能保存。'; }
+      finally { events.abort(); settle(result); }
+    }
+
+    function stop({discardFile=false, incomplete=false, reason=''} = {}) {
+      discard ||= discardFile;
+      dropTail ||= incomplete;
+      if (reason) note = reason;
+      if (!stopped) {
+        stopped = true;
+        stoppedAt = pausedAt || performance.now();
+        if (recorder.state !== 'inactive') recorder.stop();
+        else if (reserved) void finish();
+      }
+      return done;
+    }
+
+    const protection = () => stop({discardFile:true,reason:'播放器已启用播放保护，录制已结束。'});
+    const switched = () => stop({incomplete:true,reason:'播放器已切换，已结束这次录制。'});
+    const lostTrack = () => {
+      if (!stopped && !video.ended) stop({incomplete:true,reason:'播放器的画面或声音已中断。'});
+    };
+    listen(video,'encrypted',protection);
+    listen(video,'waitingforkey',protection);
+    listen(video,'emptied',switched);
+    listen(video,'loadstart',switched);
+    listen(video,'ended',() => stop());
+    listen(globalThis,'pagehide',() => stop({incomplete:true,reason:'视频页已关闭，录制提前结束。'}));
+    // Chromium queues the initial addtrack events even though getTracks()
+    // already returned those same tracks before MediaRecorder started.
+    const initialTracks = new Set([...videos,...audios]);
+    const tracksChanged = () => {
+      const current = stream.getTracks();
+      if (current.length !== initialTracks.size || current.some(t => !initialTracks.has(t))) lostTrack();
+    };
+    listen(stream,'addtrack',tracksChanged);
+    listen(stream,'removetrack',tracksChanged);
+    for (const track of [...videos,...audios]) {
+      listen(track,'ended',lostTrack);
+      listen(track,'mute',() => { if (track.muted && !video.paused && !video.seeking) lostTrack(); });
+    }
+    listen(video,'pause',() => {
+      if (recorder.state === 'recording' && !video.ended && !stopped) {
+        recorder.pause(); pausedAt = performance.now();
+      }
+    });
+    listen(video,'playing',() => {
+      if (recorder.state === 'paused' && !stopped) {
+        pausedMs += performance.now()-pausedAt; pausedAt = 0; lastData = performance.now(); recorder.resume();
+      }
+    });
+    listen(recorder,'error',() => stop({reason:'浏览器编码提前结束。'}));
+    listen(recorder,'stop',() => {
+      if (!stopped) {stopped = true; stoppedAt = pausedAt || performance.now();}
+      void finish();
+    });
+    listen(recorder,'dataavailable',({data}) => {
+      if (discard || dropTail || !data.size) return;
+      if (protectedNow()) { protection(); return; }
+      if (!sameSource()) { switched(); return; }
+      lastData = performance.now();
+      if (queued + data.size > queueLimit) {
+        stop({incomplete:true,reason:'写入速度跟不上播放，录制提前结束。'});
+        return;
+      }
+      const end = elapsed();
+      queued += data.size;
+      writes = writes.then(async () => {
+        if (discard || writeFailed) return;
+        await onChunk(data,end);
+        savedMs = end;
+      }).catch(() => {
+        writeFailed = true;
+        stop({incomplete:true,reason:'录制写入中断，请检查可用空间。'});
+      }).finally(() => { queued -= data.size; });
+    });
+    try {
+      await onReady();
+      reserved = true;
+      if (stopped || protectedNow() || !sameSource() || video.paused || video.ended) {
+        throw new Error('播放器状态已变化，请在要保存的视频上重新点击。');
+      }
+      started = lastData = performance.now();
+      recorder.start(500);
+      timer = setInterval(() => {
+        if (protectedNow()) { protection(); return; }
+        if (!sameSource()) { switched(); return; }
+        if (stopped || video.paused || video.seeking) return;
+        if (![...videos,...audios].every(usable)) { lostTrack(); return; }
+        if (performance.now() - lastData > 5000) {
+          stop({reason:noOutput()});
+        }
+      },350);
+      return {stop:() => stop(), discard:() => stop({discardFile:true}), done};
+    } catch (error) {
+      discard = true;
+      if (reserved) await finish();
+      else {events.abort(); releaseTracks();}
+      throw error;
+    }
+  }
+  globalThis.videoPocketPlayerRecording = Object.freeze({canOffer,start});
+})();

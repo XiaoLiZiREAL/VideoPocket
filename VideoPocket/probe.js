@@ -5,6 +5,7 @@
   const watched = new WeakSet();
   const loadTimes = new WeakMap();
   const recordKeys = new WeakMap();
+  const playerTargets = new WeakMap();
   const timelines = new WeakMap();
   let nextRecordKey = 1;
   let clearEndWatch;
@@ -21,6 +22,8 @@
   let hudHidden = false;
   let hudQuery;
   let pageJob;
+  const recordingOffers = new WeakMap();
+  let playerCapture;
 
   function httpAddress(value) {
     if (!value || value.length > 16384) return '';
@@ -40,7 +43,8 @@
     if (!(event.target instanceof HTMLVideoElement)) return;
     if (encrypted.has(event.target)) return;
     encrypted.add(event.target);
-    try { chrome.runtime.sendMessage({type: 'PAGE_PROTECTED'}).catch(() => {}); } catch {}
+    const captureId = playerCapture?.video === event.target ? playerCapture.id : undefined;
+    try { chrome.runtime.sendMessage({type:'PAGE_PROTECTED', captureId}).catch(() => {}); } catch {}
     if (activeVideo === event.target) dismiss();
   }
   document.addEventListener('encrypted', notifyProtected, true);
@@ -257,8 +261,17 @@
       const canWatchEnd = visiblePlayback && !video.loop && !protectedVideo(video) &&
         !movingTimeline(video) && width >= 100 && height >= 64;
       if (canWatchEnd && !recordKeys.has(video)) recordKeys.set(video, nextRecordKey++);
+      let playerRecordKey = null;
+      if (visiblePlayback && !protectedVideo(video) && globalThis.videoPocketPlayerRecording?.canOffer(video)) {
+        let target = playerTargets.get(video);
+        if (!target || !sameVideo(video,target.stamp)) {
+          target = {key:nextRecordKey++, stamp:sourceStamp(video)};
+          playerTargets.set(video,target);
+        }
+        playerRecordKey = target.key;
+      }
       return {
-        visiblePlayback, liveTimeline, recordKey: canWatchEnd ? recordKeys.get(video) : null,
+        visiblePlayback, liveTimeline, playerRecordKey, recordKey: canWatchEnd ? recordKeys.get(video) : null,
         poster: /^https:\/\/pbs\.twimg\.com\/(?:amplify_video|ext_tw_video)_thumb\//.test(video.poster) ? video.poster.split(/[?#]/,1)[0] : '',
         ...source, blobExt: ext && mediaSource(video).url === source.url ? ext : '', mseLike,
         sourceStarted: loadTimes.get(video) || 0,
@@ -340,6 +353,33 @@
 
   chrome.runtime.onMessage.addListener((message, sender, respond) => {
     if (sender.id !== chrome.runtime.id) return;
+    if (message?.type === 'VP_START_PLAYER') {
+      const videos = [];
+      videosIn(document,videos);
+      const video = videos.find(v => playerTargets.get(v)?.key === message.key);
+      if (!video) { respond({ok:false,error:'播放器已切换，请刷新后再录制。'}); return; }
+      startPlayerCapture(video,playerTargets.get(video).stamp).then(() => respond({ok:true}),
+        error => respond({ok:false,error:error.message}));
+      return true;
+    }
+    if (message?.type === 'VP_PLAYER_ALIVE') {
+      const capture = playerCapture;
+      respond({alive:!!capture && capture.id === message.captureId && sameVideo(capture.video,capture.stamp) &&
+        !protectedVideo(capture.video)});
+      return;
+    }
+    if (message?.type === 'VP_STOP_PLAYER') {
+      if (!playerCapture || playerCapture.id !== message.captureId) { respond({ok:false}); return; }
+      const capture = playerCapture;
+      capture.stopRequested = true;
+      capture.discardRequested ||= message.discard === true;
+      if (capture.session) {
+        if (capture.discardRequested) capture.session.discard();
+        else capture.session.stop();
+      }
+      respond({ok:true});
+      return;
+    }
     if (message?.type === 'VP_CONFIRM_PLAYER') {
       const videos = [];
       videosIn(document, videos);
@@ -383,6 +423,77 @@
     clearTimeout(feedbackTimer);
     notice.textContent = message;
     feedbackTimer = setTimeout(() => { notice.textContent = ''; feedbackTimer = null; schedulePointer(); }, 3300);
+  }
+
+  function sourceStamp(video) {
+    return {url:mediaSource(video).url, stream:video.srcObject, poster:video.poster, since:loadTimes.get(video)};
+  }
+
+  function sameVideo(video, stamp) {
+    return !!stamp && video.isConnected && mediaSource(video).url === stamp.url &&
+      video.srcObject === stamp.stream && video.poster === stamp.poster && loadTimes.get(video) === stamp.since;
+  }
+
+  async function recordingMessage(message) {
+    const result = await chrome.runtime.sendMessage(message);
+    if (!result?.ok) throw new Error(result?.error || '录制连接已断开，请重新播放后再试。');
+    return result;
+  }
+
+  async function startPlayerCapture(video, stamp = recordingOffers.get(video)) {
+    const recorder = globalThis.videoPocketPlayerRecording;
+    if (!sameVideo(video,stamp) || !recorder?.canOffer(video) || playerCapture) {
+      throw new Error('请重新选择正在播放的视频。');
+    }
+    recordingOffers.delete(video);
+    const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2,'0')).join('');
+    const capture = {id, video, stamp};
+    playerCapture = capture;
+    let nextIndex = 0;
+    try {
+      capture.session = await recorder.start(video, {
+        protectedVideo:() => protectedVideo(video),
+        isCurrent:() => sameVideo(video,stamp),
+        async onReady() {
+          if (!sameVideo(video,stamp) || protectedVideo(video)) throw new Error('视频已切换，请重新选择。');
+          await recordingMessage({type:'PAGE_PLAYER_BEGIN', captureId:capture.id, title:playerTitle(video) || document.title});
+        },
+        async onChunk(blob, elapsedMs) {
+          const pieceSize = 192 * 1024;
+          for (let offset = 0; offset < blob.size; offset += pieceSize) {
+            const bytes = new Uint8Array(await blob.slice(offset,offset+pieceSize).arrayBuffer());
+            let binary = '';
+            for (let i=0; i<bytes.length; i+=16384) binary += String.fromCharCode(...bytes.subarray(i,i+16384));
+            await recordingMessage({type:'PAGE_PLAYER_CHUNK', captureId:capture.id, index:nextIndex++,
+              base64:btoa(binary), endOfBlob:offset+bytes.length===blob.size, elapsedMs});
+          }
+        },
+        async onFinish({elapsedMs, discard, note}) {
+          let message;
+          try {
+            const result = await recordingMessage({type:'PAGE_PLAYER_END', captureId:capture.id, elapsedMs, discard, note});
+            message = note || (discard || !result.playerFinalized ? '录制已结束，可在视频口袋里查看结果。' : '录制已交给浏览器保存');
+          } catch (error) { message = error.message; }
+          finally {
+            if (playerCapture === capture) playerCapture = null;
+            if (activeVideo === video && !hudHidden) { show(video); showMessage(message); }
+          }
+        }
+      });
+      if (playerCapture === capture) {
+        void recordingMessage({type:'PAGE_PLAYER_STARTED', captureId:capture.id}).catch(() => {});
+      }
+      if (capture.discardRequested) capture.session.discard();
+      else if (capture.stopRequested) capture.session.stop();
+    } catch (error) {
+      if (playerCapture === capture) playerCapture = null;
+      if (activeVideo === video) show(video);
+      throw error;
+    }
+    if (activeVideo === video && playerCapture === capture) {
+      show(video);
+      showMessage('只录这条视频，从现在开始。想提前结束，点「停止并保存」。');
+    }
   }
 
   function jobLabel(video) {
@@ -430,10 +541,21 @@
     const video = activeVideo;
     const source = mediaSource(video).url;
     const stream = video.srcObject;
+    const stamp = sourceStamp(video);
     button.disabled = true;
     try {
       if (protectedVideo(video)) {
         showMessage('此视频使用了播放保护');
+        return;
+      }
+      if (playerCapture?.video === video) {
+        playerCapture.stopRequested = true;
+        playerCapture.session?.stop();
+        show(video);
+        return;
+      }
+      if (sameVideo(video,recordingOffers.get(video))) {
+        await startPlayerCapture(video);
         return;
       }
       if (jobLabel(video)) {
@@ -455,9 +577,16 @@
         {type: 'PAGE_SAVE_CURRENT', playerSrc: mediaSource(video).url});
       if (response?.jobId) trackJob(response.jobId, video, source, stream);
       if (video === activeVideo) {
+        if (response?.offerPlayerRecording && !playerCapture && sameVideo(video,stamp) && !protectedVideo(video) &&
+            globalThis.videoPocketPlayerRecording?.canOffer(video)) {
+          recordingOffers.set(video,stamp);
+          show(video);
+          showMessage('点「录制这条视频」，从现在开始保存。');
+          return;
+        }
         showMessage(response?.message || response?.error || (response?.ok ? '已提交' : '请打开工具栏中的扩展查看'));
       }
-    } catch { showMessage('请打开工具栏中的扩展查看'); }
+    } catch (error) { showMessage(error?.message || '请打开工具栏中的扩展查看'); }
     finally { button.disabled = false; }
   }
 
@@ -523,7 +652,10 @@
     if (overlay.parentNode !== mount) mount.append(overlay);
     if (activeVideo !== video) notice.textContent = '';
     activeVideo = video;
-    button.lastElementChild.textContent = jobLabel(video) || (explicitUrl(video) ? '下载视频' : '保存视频');
+    let label = jobLabel(video) || (explicitUrl(video) ? '下载视频' : '保存视频');
+    if (sameVideo(video,recordingOffers.get(video))) label = '录制这条视频';
+    if (playerCapture?.video === video) label = playerCapture.stopRequested ? '正在保存…' : '停止并保存';
+    button.lastElementChild.textContent = label;
     overlay.style.setProperty('display', 'block', 'important');
     overlay.style.setProperty('left', Math.max(left + 4, right - overlay.offsetWidth - 10) + 'px', 'important');
     overlay.style.setProperty('top', top + 10 + 'px', 'important');

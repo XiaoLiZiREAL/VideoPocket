@@ -55,7 +55,7 @@ function syncBadge(tabId) {
     const {recording, assembly} = await engineState();
     const active = recording?.tabId === tabId && recording.phase === "recording";
     const merging = assembly?.tabId === tabId;
-    await setCaptureHud(tabId, captureStarts.has(tabId) || recording?.tabId === tabId);
+    await setCaptureHud(tabId, captureStarts.has(tabId) || (recording?.tabId === tabId && recording.mode !== "player"));
     if (active || merging) await chrome.action.setBadgeBackgroundColor({color: active ? "#a3322e" : "#28554b", tabId});
     await chrome.action.setBadgeText({text: active ? "REC" : merging ? (assembly.live ? "LIVE" : "↓") : "", tabId});
   }).catch(() => {}).finally(() => {
@@ -262,7 +262,7 @@ function popupMedia(media) {
   const items = media.items.map(({kind, url, title, ext, detail, ambiguous, live}) =>
     ({kind, url, title, ext, detail, live: !!live, ambiguous: !!ambiguous}));
   return {ok: true, protected: media.protected, hasVideo: media.hasVideo, recordTarget: media.recordTarget,
-    incompatibleSource: !!media.incompatibleSource, items};
+    playerRecordTarget:media.playerRecordTarget, incompatibleSource: !!media.incompatibleSource, items};
 }
 
 async function save(tabId, url, currentMedia, sender) {
@@ -359,8 +359,27 @@ async function handlePopup(msg) {
       return {ok: true, recording: state.recording, assembly: state.assembly, notice: latest};
     }
     case "SAVE": return save(tabId, msg.url);
+    case "RECORD_PLAYER": {
+      const media = await getMedia(tabId,true);
+      const target = media.playerRecordTarget;
+      if (media.protected || !target || target.key !== msg.target?.key || target.documentId !== msg.target?.documentId) {
+        throw new Error("播放器已变化，请重新播放后刷新视频口袋。");
+      }
+      const result = await chrome.tabs.sendMessage(tabId, {type:"VP_START_PLAYER", key:target.key},
+        {documentId:target.documentId}).catch(() => null);
+      if (!result?.ok) throw new Error(result?.error || "播放器已关闭，请重新播放后再试。");
+      return {ok:true};
+    }
     case "RECORD": return record(tabId, msg.pixelRatio, msg.target);
-    case "STOP": return engine("stop", {captureId: msg.captureId});
+    case "STOP": {
+      const {recording} = await engineState();
+      if (!recording || recording.captureId !== msg.captureId) return {ok:true};
+      if (recording.mode !== "player") return engine("stop", {captureId: msg.captureId});
+      const stopped = await chrome.tabs.sendMessage(recording.tabId,
+        {type:"VP_STOP_PLAYER", captureId:recording.captureId}, {documentId:recording.documentId}).catch(() => null);
+      if (stopped?.ok) return {ok:true};
+      return endClosedPlayer(recording);
+    }
     case "FINISH_LIVE": return engine("finishLive", {tabId: msg.ownerTabId, jobId: msg.jobId});
     case "CANCEL_HLS":
     case "CANCEL_ASSEMBLY": return engine("cancelAssembly", {jobId: msg.jobId});
@@ -374,8 +393,42 @@ async function handlePopup(msg) {
   }
 }
 
+function endClosedPlayer(recording) {
+  return engine("playerEnd", {tabId:recording.tabId, documentId:recording.documentId,
+    captureId:recording.captureId, note:"播放器已关闭，已保存完整收到的部分。"});
+}
+
+async function handlePlayerRecording(msg, sender) {
+  const {documentId, frameId, tab} = sender;
+  if (!documentId || !Number.isInteger(frameId) || !/^[a-f0-9]{32}$/.test(msg.captureId || "")) {
+    throw new Error("播放器已切换，请重新录制。");
+  }
+  const owner = {captureId:msg.captureId, tabId:tab.id, documentId, frameId};
+  if (msg.type === "PAGE_PLAYER_BEGIN") {
+    await ensureEngine();
+    const started = await engine("playerBegin", {...owner, title:String(msg.title || tab.title || "网页视频").slice(0,160)});
+    await chrome.storage.session.remove(noticeKey(tab.id));
+    return started;
+  }
+  if (msg.type === "PAGE_PLAYER_STARTED") {
+    const result = await engine("playerStarted",owner);
+    void syncBadge(tab.id);
+    return result;
+  }
+  if (msg.type === "PAGE_PLAYER_CHUNK") {
+    if (!Number.isSafeInteger(msg.index) || msg.index < 0 || typeof msg.base64 !== "string" || msg.base64.length > 262144) {
+      throw new Error("录制分段无效，请重新开始。");
+    }
+    return engine("playerChunk", {...owner, index:msg.index, base64:msg.base64,
+      endOfBlob:msg.endOfBlob === true, elapsedMs:msg.elapsedMs});
+  }
+  return engine("playerEnd", {...owner, elapsedMs:msg.elapsedMs, discard:msg.discard === true,
+    note:typeof msg.note === "string" ? msg.note.slice(0,160) : undefined});
+}
+
 async function handlePage(msg, sender) {
   const tabId = sender.tab.id;
+  if (msg.type.startsWith("PAGE_PLAYER_")) return handlePlayerRecording(msg,sender);
   if (msg.type === "PAGE_JOB" || msg.type === "PAGE_FINISH_LIVE") {
     if (typeof msg.jobId !== "string" || !msg.jobId) return {ok:false, error:"这次保存已结束"};
     const {assembly} = await engineState();
@@ -399,7 +452,15 @@ async function handlePage(msg, sender) {
   if (msg.type === "PAGE_SAVE") return save(tabId, msg.url, undefined, sender);
   if (msg.type === "PAGE_PROTECTED") {
     const state = await engineState();
-    if (state.recording?.tabId === tabId) await engine("discard", {tabId});
+    if (state.recording?.tabId === tabId) {
+      const rec = state.recording;
+      if (rec.mode !== "player") await engine("discard", {tabId});
+      else if (rec.documentId === sender.documentId && rec.captureId === msg.captureId) {
+        await engine("playerEnd", {tabId, documentId:rec.documentId, captureId:rec.captureId, discard:true});
+        chrome.tabs.sendMessage(tabId, {type:"VP_STOP_PLAYER", captureId:rec.captureId, discard:true},
+          {documentId:rec.documentId}).catch(() => {});
+      }
+    }
     if (state.assembly?.tabId === tabId) await engine("cancelAssembly", {tabId});
     return {ok: true};
   }
@@ -441,6 +502,9 @@ async function handlePage(msg, sender) {
     }
   }
   if (media.protected && !media.items.length) return {ok: true, message: "播放器已启用内容保护，请使用网站的离线入口。"};
+  if (clicked && !media.protected && (!media.items.length || media.items[0].ambiguous)) {
+    return {ok:true, offerPlayerRecording:true, message:"点工具栏里的「视频口袋」，可以录制当前标签页。"};
+  }
   if (media.incompatibleSource && !media.items.length) {
     return {ok: true, message: "这条视频需要录制。点浏览器工具栏里的「视频口袋」，再点录制。"};
   }
@@ -458,6 +522,11 @@ async function handlePage(msg, sender) {
 }
 
 async function handleEngine(msg) {
+  if (msg.type === "ENGINE_PLAYER_ALIVE") {
+    const reply = await chrome.tabs.sendMessage(msg.tabId, {type:"VP_PLAYER_ALIVE", captureId:msg.captureId},
+      {documentId:msg.documentId}).catch(() => null);
+    return {ok:true, alive:reply?.alive === true};
+  }
   if (msg.type === "ENGINE_RANGE") return readPagePart(msg);
   if (msg.type === "ENGINE_RANGE_END") {
     await chrome.storage.session.remove("pageRead:" + msg.token);
@@ -479,7 +548,8 @@ chrome.runtime.onMessage.addListener((msg, sender, respond) => {
   let pending;
   if (sender.url === engineUrl && msg.to === "worker") pending = handleEngine(msg);
   else if (sender.url === popupUrl) pending = handlePopup(msg);
-  else if (sender.tab && ["PAGE_SAVE","PAGE_SAVE_CURRENT","PAGE_OPTIONS","PAGE_PROTECTED","PAGE_RECORD_END","PAGE_JOB","PAGE_FINISH_LIVE"].includes(msg.type)) pending = handlePage(msg, sender);
+  else if (sender.tab && ["PAGE_SAVE","PAGE_SAVE_CURRENT","PAGE_OPTIONS","PAGE_PROTECTED","PAGE_RECORD_END","PAGE_JOB","PAGE_FINISH_LIVE",
+    "PAGE_PLAYER_BEGIN","PAGE_PLAYER_STARTED","PAGE_PLAYER_CHUNK","PAGE_PLAYER_END"].includes(msg.type)) pending = handlePage(msg, sender);
   else return false;
   pending.then(respond, error => respond(fail(error)));
   return true;
@@ -488,7 +558,8 @@ chrome.runtime.onMessage.addListener((msg, sender, respond) => {
 chrome.tabs.onRemoved.addListener(tabId => {
   pairChecks.delete(tabId);
   chrome.storage.session.remove(noticeKey(tabId)).catch(() => {});
-  engineState().then(({assembly: job}) => {
+  engineState().then(({assembly: job, recording}) => {
+    if (recording?.mode === "player" && recording.tabId === tabId) endClosedPlayer(recording).catch(() => {});
     if (job?.tabId === tabId && job.kind === "hls") return engine("finishLive", {tabId, jobId: job.id, sourceClosed:true});
   }).catch(() => {});
 });
@@ -508,6 +579,10 @@ chrome.webNavigation.onCommitted.addListener(({tabId, frameId, documentId}) => {
     }
     const rec = state.recording;
     if (rec?.tabId !== tabId) return;
+    if (rec.mode === "player") {
+      if (rec.documentId !== documentId && (frameId === 0 || rec.frameId === frameId)) return endClosedPlayer(rec);
+      return;
+    }
     if (frameId === 0 || (rec.target?.frameId === frameId && rec.target.documentId !== documentId)) {
       return engine("stop", {tabId, captureId: rec.captureId});
     }

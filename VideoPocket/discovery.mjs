@@ -181,7 +181,7 @@ async function snapshot(tabId, frame, since, checkRecording) {
   try {
     await chrome.scripting.executeScript({
       target: {tabId, ...(frame.documentId ? {documentIds: [frame.documentId]} : {frameIds: [frame.frameId]})},
-      files: ['probe.js']
+      files: ['player-recording.js','probe.js']
     });
     return await read();
   } catch { return null; }
@@ -282,9 +282,11 @@ export async function getMedia(tabId, checkRecording = false, clicked) {
   ));
   const playing = snapshots.flatMap((snapshot, index) =>
     (snapshot?.videos || []).filter(v => v.visiblePlayback).map(video => ({video, frame: frames[index]})));
-  if (playing.length === 1 && playing[0].video.recordKey && playing[0].frame.documentId) {
+  if (playing.length === 1 && playing[0].frame.documentId) {
     const {video, frame} = playing[0];
-    result.recordTarget = {key: video.recordKey, documentId: frame.documentId, frameId: frame.frameId};
+    const owner = {documentId:frame.documentId, frameId:frame.frameId};
+    if (video.recordKey) result.recordTarget = {...owner,key:video.recordKey};
+    if (video.playerRecordKey) result.playerRecordTarget = {...owner,key:video.playerRecordKey};
   }
   for (const [i, snapshot] of snapshots.entries()) {
     if (!snapshot?.videos?.length) continue;

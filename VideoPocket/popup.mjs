@@ -8,6 +8,7 @@ let busy = false;
 let loading = true;
 let pageOK = false;
 let selectedUrl;
+let failedPlayerTarget;
 let refreshSequence = 0;
 
 async function send(type, extra) {
@@ -56,8 +57,10 @@ function draw() {
     mode = "recording";
     title = recording.phase === "saving" ? "正在保存录制…" : "正在录制 · " + minutes(recording.startedAt || Date.now());
     desc = recording.tabId !== tab?.id ? "正在录制另一个标签页，可在这里结束并保存。"
+      : recording.mode === "player" ? "正在录制选中的视频。可以在这里或视频画面上停止并保存。"
       : recording.target ? "已从当前进度开始录制。播完自动保存，也可以提前停止。" : "继续播放视频，录好后点下方按钮保存。";
     caption = recording.phase === "saving" ? "正在保存…" : "停止并保存";
+    if (recording.phase === "starting") { title = "正在启动录制"; caption = "正在启动…"; }
     symbol = "■";
     action = recording.phase === "recording" ? () => perform("STOP", {captureId: recording.captureId}) : null;
     if (assembly?.phase === "live") extra.push(["停止并保存直播", finishLive]);
@@ -109,6 +112,17 @@ function draw() {
       : media.hasVideo ? "录制会保存从现在起的标签页画面和声音。录好后再点一次保存。" : "播放后点右上角刷新。也可以直接录制这个标签页的画面和声音。";
     if (media.incompatibleSource) desc = "这条视频需要在网页播放器里播放。" + desc;
     caption = media.recordTarget ? recordLabel : "开始录制当前标签页"; symbol = "●"; action = recordAction;
+  }
+  if (!recording && !assembly && !loading && !media.protected && pageOK && media.playerRecordTarget &&
+      (!item || (item.ambiguous && !selectedUrl))) {
+    const target = media.playerRecordTarget;
+    if (target.key !== failedPlayerTarget?.key || target.documentId !== failedPlayerTarget?.documentId) {
+      title = "可以单独录制这条视频";
+      desc = "只保存播放器的画面和声音，从当前进度开始。";
+      caption = "录制这条视频"; symbol = "●";
+      action = () => perform("RECORD_PLAYER",{target});
+      extra.push(["录制整个标签页",recordAction]);
+    }
   }
   document.body.dataset.mode = mode;
   el("headline").textContent = title;
@@ -191,6 +205,7 @@ async function perform(type, extra) {
     await updateState();
     if (type === "SAVE" && !state.notice && !state.assembly && result.message) feedback(result.message);
   } catch (e) {
+    if (type === "RECORD_PLAYER") failedPlayerTarget = extra.target;
     feedback(e.message, true);
     await updateState().catch(() => {});
   } finally {
@@ -198,7 +213,7 @@ async function perform(type, extra) {
   }
 }
 
-el("refresh").onclick = () => { selectedUrl = null; localNotice = null; refresh(); };
+el("refresh").onclick = () => { selectedUrl = null; failedPlayerTarget = null; localNotice = null; refresh(); };
 el("showfile").onclick = () => perform("SHOW_FILE");
 
 try {

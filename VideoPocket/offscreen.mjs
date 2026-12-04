@@ -1,6 +1,7 @@
 import {saveHls, matchHlsEvidence, matchHlsGroup, checkHlsCompatibility} from './hls.mjs';
 import {saveDash, saveDeclaredPair, canReadDeclaredPair, matchDashEvidence} from './dash.mjs';
 import {TabRecording} from './tab-recording.mjs';
+import {PlayerRecordingSink} from './player-recording-sink.mjs';
 
 let recordingJob = null;
 let assembly = null;
@@ -54,10 +55,12 @@ async function finishRecording(job, result) {
     if (result.error) throw new Error(result.error);
     if (result.discarded || job.capture.discarded) {
       await result.clean?.();
-      message = '已结束录制。';
+      message = result.note || '已结束录制。';
     } else {
       if (result.note) notice(job.tabId, result.note);
-      await handOff(result, job.tabId, job.title, 'webm');
+      await handOff(result, job.tabId, job.title, 'webm',
+        job.capture instanceof PlayerRecordingSink ? job.captureId : undefined,
+        job.capture instanceof PlayerRecordingSink ? result.note : undefined);
     }
   } catch (cause) {
     error = cause.message || '录制文件保存失败。';
@@ -78,6 +81,38 @@ async function startRecording({tabId, title, streamId, width, height, captureId,
   recordingJob = job;
   job.finished = capture.done.then(result => finishRecording(job, result));
   await capture.start(streamId, {width, height});
+}
+
+function isPlayerOwner(job, message) {
+  return job?.capture instanceof PlayerRecordingSink && job.tabId === message.tabId &&
+    job.captureId === message.captureId && job.capture.documentId === message.documentId;
+}
+
+async function startPlayer(message) {
+  const {tabId, title, documentId, frameId, captureId} = message;
+  if (!captureId || !documentId || !Number.isInteger(tabId) || !Number.isInteger(frameId)) {
+    throw new Error('播放器已变化，请重新选择。');
+  }
+  if (isPlayerOwner(recordingJob, message)) { await recordingJob.capture.ready; return; }
+  if (recordingJob) throw new Error('已有录制正在进行，请先结束当前录制。');
+  const confirmAlive = async () => {
+    const reply = await tellWorker({type:'ENGINE_PLAYER_ALIVE', tabId, documentId, frameId, captureId});
+    return reply?.ok && reply.alive === true;
+  };
+  const capture = new PlayerRecordingSink({tabId,title,documentId,frameId,confirmAlive});
+  const job = {tabId,title,captureId,capture,target:{documentId,frameId}};
+  recordingJob = job;
+  job.finished = capture.done.then(result => finishRecording(job, result));
+  await capture.start();
+}
+
+async function endPlayer(message) {
+  const job = recordingJob;
+  if (!isPlayerOwner(job, message)) return false;
+  job.capture.end(message);
+  const {error} = await job.finished;
+  if (error) throw new Error(error);
+  return true;
 }
 
 async function stopRecording({tabId, captureId, documentId}, discard) {
@@ -196,6 +231,15 @@ async function handle(message) {
   switch (message.action) {
     case 'status': break;
     case 'record': await startRecording(message); break;
+    case 'playerBegin': await startPlayer(message); break;
+    case 'playerStarted':
+      if (isPlayerOwner(recordingJob,message)) recordingJob.capture.markStarted();
+      break;
+    case 'playerChunk':
+      if (!isPlayerOwner(recordingJob, message)) throw new Error('播放器录制已结束，请重新开始。');
+      await recordingJob.capture.append(message);
+      break;
+    case 'playerEnd': return {playerFinalized:await endPlayer(message)};
     case 'stop': await stopRecording(message, false); break;
     case 'discard': await stopRecording(message, true); break;
     case 'assemble': startAssembly(message); break;
@@ -233,7 +277,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     return true;
   }
   handle(message).then(
-    () => respond({ok: true, ...status()}),
+    result => respond({ok: true, ...status(), ...result}),
     error => respond({ok: false, error: error.message || '保存操作失败。', ...status()})
   );
   return true;
