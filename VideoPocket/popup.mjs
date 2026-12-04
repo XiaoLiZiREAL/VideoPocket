@@ -1,3 +1,5 @@
+import {parseXPostLink,downloadCurrentXPost} from './x-link.mjs';
+
 const el = id => document.getElementById(id);
 const primary = el("primary");
 let tab;
@@ -140,6 +142,20 @@ function draw() {
         extra.push([videoOnly ? "从头只录画面" : "从头录制",() => perform("RECORD_PLAYER",{target,videoOnly,fromStart:true})]);
       }
       if (!item) extra.push(["录制整个标签页",recordAction]);
+    }
+  }
+  if (!recording && !assembly && !loading && !media.protected && pageOK && parseXPostLink(tab.url)) {
+    const captionX = '下载这条 X 帖子的视频';
+    if (selectedUrl) {
+      extra.unshift([captionX,() => downloadCurrentXPost(tab)]);
+    } else {
+      if (item && !item.ambiguous && mode === 'ready') {
+        extra.unshift(['下载播放器里的视频',action]);
+      } else if ((mode !== 'choose' || media.preferTabRecording) && action && !extra.some(([name]) => name === caption)) {
+        extra.unshift([caption,action]);
+      }
+      title = '当前 X 帖子'; desc = '有多个视频时，可以选想保存的那一段。';
+      caption = captionX; symbol = '↓'; action = () => downloadCurrentXPost(tab);
     }
   }
   if (mode === "choose" && document.body.dataset.mode !== mode) el("sources").open = true;

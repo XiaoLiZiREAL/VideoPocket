@@ -6,6 +6,7 @@ const submit = form.querySelector('button');
 const choices = document.getElementById('x-link-items');
 const status = document.getElementById('x-link-result');
 let active, generation = 0;
+export {parseXPostLink};
 
 function reset() {
   ++generation;
@@ -49,15 +50,16 @@ function waitForPublicPlayer(postId, signal) {
   });
 }
 
-async function download(item, source, version) {
+async function download(item, source, version, page) {
   submit.disabled = true;
   input.disabled = true;
   for (const button of choices.children) button.disabled = true;
   status.textContent = '正在获取 MP4…';
   try {
     const [tab] = await chrome.tabs.query({active:true, lastFocusedWindow:true});
+    if (page && tab?.id !== page.id) throw Error('当前标签页已切换，请重新打开视频口袋。');
     const result = await chrome.runtime.sendMessage({type:'X_LINK_SAVE', tabId:tab?.id,
-      postId:item.postId, index:item.index, mediaId:item.mediaId, poster:item.poster, source});
+      ...(page && {pageOrdinal:page.ordinal}),postId:item.postId, index:item.index, mediaId:item.mediaId, poster:item.poster, source});
     if (!result?.ok || !Number.isInteger(result.id)) throw Error(result?.error || '下载未开始，请重试。');
     if (generation === version) status.textContent = '第 ' + (item.index + 1) + ' 段已开始下载，可按 Ctrl+J 查看。';
   } catch (error) {
@@ -71,11 +73,11 @@ async function download(item, source, version) {
   }
 }
 
-form.addEventListener('submit', async event => {
-  event.preventDefault();
+async function findPost(page) {
   if (submit.disabled) return;
   reset();
-  const post = parseXPostLink(input.value);
+  const post = parseXPostLink(page ? page.url : input.value);
+  document.getElementById(page ? 'x-current-result' : 'x-links').append(choices,status);
   if (!post) { status.textContent = '请粘贴包含 /status/ 的 X 帖子链接。'; input.focus(); return; }
   const version = generation;
   active = new AbortController();
@@ -88,7 +90,7 @@ form.addEventListener('submit', async event => {
     if (!items.length) throw Error('这条公开帖子没有可直接保存的 MP4。');
     const selected = post.ordinal === null ? items.find(i => i.onlyVideo)
       : items.find(i => i.videoOrder && i.index + 1 === post.ordinal);
-    if (selected) { await download(selected, source, version); return; }
+    if (selected) { await download(selected, source, version, page); return; }
     if (post.ordinal !== null && items.every(i => i.videoOrder)) throw Error('这条帖子没有提供这个序号的视频。');
     for (const item of items) {
       const button = document.createElement('button');
@@ -96,7 +98,7 @@ form.addEventListener('submit', async event => {
       const label = document.createElement('span'), detail = document.createElement('small');
       label.textContent = item.label; detail.textContent = item.detail;
       button.append(label, detail);
-      button.addEventListener('click', () => { if (version === generation && !submit.disabled) void download(item,source,version); });
+      button.addEventListener('click', () => { if (version === generation && !submit.disabled) void download(item,source,version,page); });
       choices.append(button);
     }
     status.textContent = '点想保存的那一段即可下载。';
@@ -105,6 +107,12 @@ form.addEventListener('submit', async event => {
   } finally {
     if (generation === version) { active = null; submit.disabled = false; }
   }
-});
+}
+export function downloadCurrentXPost(tab) {
+  const post = parseXPostLink(tab.url);
+  if (!post || submit.disabled) return;
+  return findPost({id:tab.id,url:tab.url,ordinal:post.ordinal});
+}
+form.addEventListener('submit', event => { event.preventDefault(); void findPost(); });
 input.addEventListener('input', reset);
 window.addEventListener('pagehide', reset);
