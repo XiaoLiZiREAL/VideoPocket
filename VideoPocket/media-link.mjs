@@ -1,4 +1,4 @@
-const formats = new Map([['mp4','mp4'],['m4v','mp4'],['m3u8','hls'],['mpd','dash']]);
+const formats = new Map([['mp4','mp4'],['m4v','mp4'],['webm','webm'],['m3u8','hls'],['mpd','dash']]);
 
 export function mediaLink(value) {
   if (typeof value !== 'string' || value.length > 16384) return null;

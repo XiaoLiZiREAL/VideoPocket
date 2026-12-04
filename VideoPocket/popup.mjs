@@ -83,9 +83,9 @@ function draw() {
       desc += ' · '+(assembly.total ? '视频下载 '+assembly.done+'/'+assembly.total+' 段' : '正在读取播放列表');
       if (assembly.phase!=='saving') extra.push(['取消视频下载',()=>perform('CANCEL_ASSEMBLY',{jobId:assembly.id})]);
     }
-    if (assembly?.kind==='mp4') {
+    if (['mp4','webm'].includes(assembly?.kind)) {
       desc+=' '+fileProgress(assembly);
-      if (assembly.phase!=='saving') extra.push(['取消 MP4 下载',()=>perform('CANCEL_ASSEMBLY',{jobId:assembly.id})]);
+      if (assembly.phase!=='saving') extra.push(['取消 '+assembly.kind.toUpperCase()+' 下载',()=>perform('CANCEL_ASSEMBLY',{jobId:assembly.id})]);
     }
   } else if (assembly?.live) {
     const seconds = Math.max(0, Math.floor(assembly.seconds || 0));
@@ -96,9 +96,9 @@ function draw() {
     symbol = "■";
     action = assembly.phase === "live" ? finishLive : null;
   } else if (assembly) {
-    const file=assembly.kind==='mp4';
+    const file=['mp4','webm'].includes(assembly.kind);
     if (file) {
-      title=assembly.tabId===tab?.id?'正在下载 MP4':'另一个标签页正在下载 MP4';
+      title=(assembly.tabId===tab?.id?'正在下载 ':'另一个标签页正在下载 ')+assembly.kind.toUpperCase();
       desc=fileProgress(assembly);
     } else {
       title = assembly.tabId === tab?.id ? "正在合并分段视频" : "另一个标签页正在合并视频";

@@ -1,3 +1,4 @@
+import {verifyWebm} from './webm-file.mjs';
 import {mp4Tracks} from './hls.mjs';
 import {mp4SampleLayout} from './mp4-samples.mjs';
 
@@ -43,6 +44,10 @@ async function verifyVideo(file,signal) {
 }
 
 export async function readCompleteMp4(url,makeSink,request,size,onProgress) {
+  return readVideoFile(url,makeSink,request,size,onProgress,'mp4');
+}
+
+export async function readVideoFile(url,makeSink,request,size,onProgress,kind) {
   const sink = await makeSink();
   const controller = new AbortController();
   let timer;
@@ -61,7 +66,7 @@ export async function readCompleteMp4(url,makeSink,request,size,onProgress) {
     const limit=sink.memory ? 96*1024*1024 : (size ?? 4*1024**3);
     if (size>limit) throw Error('该视频需要浏览器的临时磁盘空间。');
     if (!response.body || !(response.status === 200 || (request.headers?.Range && response.status === 206 &&
-        response.headers.get('Content-Range') === 'bytes 0-'+(size-1)+'/'+size))) throw Error('网站未提供完整的 MP4 文件。');
+        response.headers.get('Content-Range') === 'bytes 0-'+(size-1)+'/'+size))) throw Error('网站未提供完整的 '+kind.toUpperCase()+' 文件。');
     const reader = response.body.getReader();
     const header = new Uint8Array(8);
     let count=0;
@@ -72,7 +77,10 @@ export async function readCompleteMp4(url,makeSink,request,size,onProgress) {
       if (done) break;
       if (count+value.length > (size ?? limit)) throw Error('视频文件大小与网站信息不符。');
       if (count < header.length) header.set(value.subarray(0,header.length-count),count);
-      if (count < 8 && count+value.length >= 8 && String.fromCharCode(...header.subarray(4)) !== 'ftyp') throw Error('网站返回的文件不是 MP4。');
+      if (count < 8 && count+value.length >= 8) {
+        const valid=kind==='webm' ? new DataView(header.buffer).getUint32(0)===0x1a45dfa3 : String.fromCharCode(...header.subarray(4))==='ftyp';
+        if(!valid)throw Error('网站返回的文件不是 '+kind.toUpperCase()+'。');
+      }
       count += value.length;
       await sink.write(new Blob([value]));
       onProgress?.({done:count,total:size});
@@ -80,7 +88,7 @@ export async function readCompleteMp4(url,makeSink,request,size,onProgress) {
     if (size !== undefined && count !== size) throw Error('视频下载不完整，请再试一次。');
     signal.throwIfAborted();
     const file = await sink.finish();
-    try { await verifyVideo(file.blob,signal); }
+    try { await (kind==='webm'?verifyWebm:verifyVideo)(file.blob,signal); }
     catch (error) { await file.clean?.(); throw error; }
     return file;
   } catch (error) {

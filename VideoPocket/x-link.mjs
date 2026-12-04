@@ -92,7 +92,7 @@ async function findPost(page) {
   const bluesky=blueskyPostLink(address);
   const bili=!page && biliShare(address);
   const file=!page && mediaLink(address);
-  if (!post && !clip && !file && !bluesky && !bili) { status.textContent = '请粘贴哔哩哔哩 BV 视频、X、Bluesky、Streamable 的帖子链接，或 MP4、M3U8、MPD 视频链接。'; input.focus(); return; }
+  if (!post && !clip && !file && !bluesky && !bili) { status.textContent = '请粘贴哔哩哔哩 BV 视频、X、Bluesky、Streamable 的帖子链接，或 MP4、WebM、M3U8、MPD 视频链接。'; input.focus(); return; }
   const version = generation;
   active = new AbortController();
   submit.disabled = true;

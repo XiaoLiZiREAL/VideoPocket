@@ -4,7 +4,7 @@ import {TabRecording,createRecordingSink} from './tab-recording.mjs';
 import {readTikTokFile} from './tiktok.mjs';
 import {resolveStreamableFile} from './streamable.mjs';
 import {verifyBlueskyBlob} from './bsky.mjs';
-import {readCompleteMp4} from './mp4-file.mjs';
+import {readCompleteMp4,readVideoFile} from './mp4-file.mjs';
 import {transmuxTs} from './ts-mp4.mjs';
 import {PlayerRecordingSink} from './player-recording-sink.mjs';
 import {LiveStorageError} from './live-hls.mjs';
@@ -166,7 +166,7 @@ async function assemble(job, source) {
   const tabId=job.resultTabId ?? job.progress.tabId;
   let message, failed = false, offerRecording = false;
   try {
-    const save = {dash: saveDash, hls: saveHls, bili: saveDeclaredPair, mp4:saveMp4Link}[job.progress.kind];
+    const save = {dash: saveDash, hls: saveHls, bili: saveDeclaredPair, mp4:saveFileLink, webm:saveFileLink}[job.progress.kind];
     const file = await save(source, {
       signal,
       transmuxTs,
@@ -206,23 +206,23 @@ async function assemble(job, source) {
   }
 }
 
-async function saveMp4Link({url,original},{signal,onProgress}) {
+async function saveFileLink({url,original,kind},{signal,onProgress}) {
   // Web Crypto reads the complete file into memory for the final digest.
   if (original && (!Number.isSafeInteger(original.size) || original.size < 32 || original.size > 100_000_000)) {
     throw Error('原片大小超出校验范围，请在帖子中播放后保存。');
   }
   const request={redirect:original?'error':'follow',referrerPolicy:'no-referrer',signal};
-  const file=await readCompleteMp4(url,createRecordingSink,request,original?.size,onProgress);
+  const file=await readVideoFile(url,createRecordingSink,request,original?.size,onProgress,kind);
   if (original) {
     try { await verifyBlueskyBlob(file.blob,original.cid,signal); }
     catch (error) { await file.clean?.(); throw error; }
   }
-  return {blob:new Blob([file.blob],{type:'video/mp4'}),cleanup:file.clean,ext:'mp4'};
+  return {blob:new Blob([file.blob],{type:'video/'+kind}),cleanup:file.clean,ext:kind};
 }
 
 function startAssembly({tabId, resultTabId, title, url, kind, pair, original, linkScope = false, pageToken, documentId, frameId, cctvPlayer, cctvPlaylist, liveEdges, owner}) {
   if (assembly) throw new Error('正在保存另一个视频，请等待完成或先取消。');
-  if (!['dash', 'hls', 'bili','mp4'].includes(kind)) throw new Error('无法识别视频格式。');
+  if (!['dash', 'hls', 'bili','mp4','webm'].includes(kind)) throw new Error('无法识别视频格式。');
   if (!Number.isInteger(tabId) || (kind === 'bili' ? !pair : !/^https?:\/\//i.test(url))) {
     throw new Error('视频地址无效，请重新播放后重试。');
   }
@@ -230,7 +230,7 @@ function startAssembly({tabId, resultTabId, title, url, kind, pair, original, li
     id: crypto.randomUUID(), tabId, title, kind, linkScope, startedAt:Date.now(), documentId, frameId, needsPage: !!pageToken, done: 0, total: 0, phase: 'fetching'
   }};
   assembly = job;
-  void assemble(job, kind === 'bili' ? pair : kind === 'mp4' ? {url,original} : url);
+  void assemble(job, kind === 'bili' ? pair : ['mp4','webm'].includes(kind) ? {url,original,kind} : url);
 }
 
 async function matchManifest({kind, url, evidence, duration, compatibilityOnly, hlsGroup, liveTimeline, cctvPlayer, collectEdges}) {
