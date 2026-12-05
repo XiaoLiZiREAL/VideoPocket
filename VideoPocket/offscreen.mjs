@@ -225,7 +225,7 @@ async function saveRedditSelection(url,options){
     return {...file,warning:'无法从 Reddit 清单确认音轨，已保存所选的原文件，可能没有声音。'};
   }
 }
-async function saveFileLink({url,original,kind,exactFile,pending,tikTokPage,douyinPage,commonsPage,xQuality},options) {
+async function saveFileLink({url,original,kind,exactFile,pending,tikTokPage,douyinPage,commonsPage,peer,xQuality},options) {
   const {signal,onProgress}=options;
   if(original?.playlist){
     return saveBlueskyWithFallback(
@@ -247,7 +247,7 @@ async function saveFileLink({url,original,kind,exactFile,pending,tikTokPage,douy
   }
   const commons=commonsPage?await resolveCommons(commonsPage,signal):null;
   const request={redirect:original || commons || exactFile?'error':'follow',referrerPolicy:'no-referrer',signal};
-  const file=douyinPage ? await saveDouyinPost(douyinPage,createRecordingSink,signal,onProgress) : tikTokPage ? await saveTikTokShare(tikTokPage,createRecordingSink,signal,onProgress) : await readVideoFile(commons?.url || url,createRecordingSink,request,commons?.size ?? original?.size,onProgress,kind,pending,commons);
+  const file=douyinPage ? await saveDouyinPost(douyinPage,createRecordingSink,signal,onProgress) : tikTokPage ? await saveTikTokShare(tikTokPage,createRecordingSink,signal,onProgress) : await readVideoFile(commons?.url || url,createRecordingSink,request,commons?.size ?? original?.size ?? peer?.size,onProgress,kind,pending,commons,peer?.audio);
   if (original) {
     try { await verifyBlueskyBlob(file.blob,original.cid,signal); }
     catch (error) { await file.clean?.(); throw error; }
@@ -255,7 +255,7 @@ async function saveFileLink({url,original,kind,exactFile,pending,tikTokPage,douy
   return {blob:file.blob.slice(0,file.blob.size,kind==='ogv'?'video/ogg':kind==='mov'?'video/quicktime':'video/'+kind),cleanup:file.clean,ext:kind,warning};
 }
 
-function startAssembly({tabId, resultTabId, helperToken, title, url, kind, pair, original, exactFile, tikTokPage, douyinPage, commonsPage, xQuality, redditTrack, responseToken, linkScope = false, pageToken, documentId, frameId, cctvPlayer, cctvPlaylist, liveEdges, owner}) {
+function startAssembly({tabId, resultTabId, helperToken, title, url, kind, pair, original, exactFile, tikTokPage, douyinPage, commonsPage, peer, xQuality, redditTrack, responseToken, linkScope = false, pageToken, documentId, frameId, cctvPlayer, cctvPlaylist, liveEdges, owner}) {
   if (assembly) throw new Error('正在保存另一个视频，请等待完成或先取消。');
   if (!isFileKind(kind) && !['dash','hls','bili'].includes(kind)) throw new Error('无法识别视频格式。');
   if (!Number.isInteger(tabId) || (kind === 'bili' ? !pair : !/^https?:\/\//i.test(url))) {
@@ -266,7 +266,7 @@ function startAssembly({tabId, resultTabId, helperToken, title, url, kind, pair,
   }};
   const pending=responseToken?takeResponse(responseToken,url,kind):null;
   assembly = job;
-  void assemble(job, kind === 'bili' ? pair : isFileKind(kind) ? {url,original,kind,exactFile,pending,tikTokPage,douyinPage,commonsPage,xQuality} : url);
+  void assemble(job, kind === 'bili' ? pair : isFileKind(kind) ? {url,original,kind,exactFile,pending,tikTokPage,douyinPage,commonsPage,peer,xQuality} : url);
 }
 
 async function matchManifest({kind, url, evidence, duration, compatibilityOnly, hlsGroup, liveTimeline, cctvPlayer, collectEdges}) {

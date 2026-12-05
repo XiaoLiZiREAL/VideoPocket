@@ -157,7 +157,7 @@ async function findPost(page,pickedUrl,showArchiveFiles=false,menuTab,resultBox)
     if(webpage){
       status.textContent='正在查找网页里列出的视频，请保持面板打开…';
       const controller=active;
-      const {items,auto,direct,token,truncated,mastodon}=await lookupPage(webpage,controller.signal);
+      const {items,auto,direct,token,truncated,mastodon,peerTube}=await lookupPage(webpage,controller.signal);
       if(generation!==version)return;
       async function saveItem(item,automatic=false){
         if(generation!==version)return;
@@ -170,7 +170,7 @@ async function findPost(page,pickedUrl,showArchiveFiles=false,menuTab,resultBox)
         try{
           const [tab]=await chrome.tabs.query({active:true,lastFocusedWindow:true});
           if(generation!==version)return;
-          const reply=await chrome.runtime.sendMessage(mastodon?{type:'MASTODON_LINK_SAVE',tabId:tab?.id,proof:mastodon,id:item.mastodonId,
+          const reply=await chrome.runtime.sendMessage(peerTube?{type:'PEERTUBE_LINK_SAVE',tabId:tab?.id,proof:peerTube,url:item.url,size:item.size,audio:item.audio}:mastodon?{type:'MASTODON_LINK_SAVE',tabId:tab?.id,proof:mastodon,id:item.mastodonId,
             ordinal:item.ordinal,url:item.url,automatic}:{type:'MEDIA_LINK_SAVE',url:item.url,title:item.title,declaredType:item.mime,
             ...(token && {responseToken:token}),...(automatic && {declaredPage:webpage.href}),tabId:tab?.id});
           if(!reply?.ok || !reply.accepted)throw Error(reply?.error || '下载未开始，请重试。');

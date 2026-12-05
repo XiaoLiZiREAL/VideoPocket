@@ -5,6 +5,7 @@ import {streamableEmbed} from './streamable.mjs';
 import {archiveEmbed} from './archive.mjs';
 import {giphyGif} from './giphy.mjs';
 import {schemaVideoSources,microdataVideos} from './schema-video.mjs';
+import {peerPage,peerProof,readPeer} from './peertube.mjs';
 import {wikipediaOriginal} from './commons.mjs';
 import {mastodonPost,mastodonEvidence,readMastodon} from './mastodon.mjs';
 
@@ -367,6 +368,12 @@ export async function readPageVideos(page,cancel,keepResponse,playerOnly=false) 
     const charset=/charset\s*=\s*["']?([\w-]+)/i.exec(response.headers.get('content-type'))?.[1];
     let decoder;try{decoder=new TextDecoder(charset || 'utf-8');}catch{decoder=new TextDecoder();}
     const html=decoder.decode(bytes);
+    if(peerPage(page.href)){
+      const t=document.createElement('template');t.innerHTML=html;
+      const unique=(selector,attr)=>{const s=new Set([...t.content.querySelectorAll(selector)].map(e=>e.getAttribute(attr)));return s.size===1?[...s][0]:null;};
+      const proof=peerProof(page.href,unique('link[rel~="canonical"]','href'),unique('meta[property="og:video:url"],meta[property="og:video:secure_url"]','content'));
+      if(proof)return {items:[await readPeer(proof,parent)],auto:true,peerTube:proof};
+    }
     if(mastodonPost(page.href)){
       const t=document.createElement('template');t.innerHTML=html;
       const one=(selector,key)=>{

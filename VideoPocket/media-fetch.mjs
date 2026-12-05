@@ -46,7 +46,7 @@ async function fetchMedia(url, request, credentialOrigin) {
   return fetch(url, {...request, credentials: 'omit', redirect: 'follow', referrerPolicy:'no-referrer'});
 }
 
-export async function readBytes(url, { signal, limit, range, credentialOrigin, cache, exactPublicUrl }) {
+export async function readBytes(url, { signal, limit, range, credentialOrigin, cache, exactPublicUrl, requireJson }) {
   signal?.throwIfAborted();
   const controller = new AbortController();
   const abort = () => controller.abort(signal.reason);
@@ -63,6 +63,7 @@ export async function readBytes(url, { signal, limit, range, credentialOrigin, c
     const response = exactPublicUrl
       ? await fetch(url, {...request, credentials:'omit', redirect:'error', referrerPolicy:'no-referrer'})
       : await fetchMedia(url, request, credentialOrigin);
+    if(requireJson && (response.status!==200 || !/^application\/json(?:\s*;|$)/i.test(response.headers.get('content-type') || '')))throw unsupported('网站未提供完整的视频信息');
     if (!response.ok || !response.body) {
       throw unsupported('网站未返回可用的视频数据（HTTP ' + response.status + '）');
     }

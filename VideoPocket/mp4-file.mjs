@@ -3,7 +3,7 @@ import {verifyOriginalOgv} from './commons.mjs';
 import {mp4Tracks} from './hls.mjs';
 import {mp4SampleLayout} from './mp4-samples.mjs';
 
-async function verifyVideo(file,signal,kind) {
+async function verifyVideo(file,signal,kind,expectedAudio) {
   let media=false, video=false, offset=0, boxes=0;
   const payloads=[],fragments=[];
   let movie;
@@ -34,7 +34,9 @@ async function verifyVideo(file,signal,kind) {
       const moov = new Uint8Array(await file.slice(offset+header,offset+length).arrayBuffer());
       if (movie) break;
       movie=moov;
-      video = [...mp4Tracks(moov,kind==='mov').values()].includes('vide');
+      const tracks=[...mp4Tracks(moov,kind==='mov').values()];
+      video=tracks.includes('vide');
+      if(typeof expectedAudio==='boolean' && tracks.includes('soun')!==expectedAudio)throw Error('MP4 音轨与发布方的信息不一致。');
     }
     offset += length;
   }
@@ -52,7 +54,7 @@ export async function readCompleteMp4(url,makeSink,request,size,onProgress) {
   return readVideoFile(url,makeSink,request,size,onProgress,'mp4');
 }
 
-export async function readVideoFile(url,makeSink,request,size,onProgress,kind,pending,commonsInfo) {
+export async function readVideoFile(url,makeSink,request,size,onProgress,kind,pending,commonsInfo,expectedAudio) {
   let sink;
   const controller = new AbortController();
   let timer;
@@ -102,7 +104,7 @@ export async function readVideoFile(url,makeSink,request,size,onProgress,kind,pe
     signal.throwIfAborted();
     const file = await sink.finish();
     try { if(kind==='ogv')await verifyOriginalOgv(file.blob,commonsInfo,signal);
-      else await (kind==='webm'?verifyWebm:verifyVideo)(file.blob,signal,kind); }
+      else await (kind==='webm'?verifyWebm:verifyVideo)(file.blob,signal,kind,expectedAudio); }
     catch (error) { await file.clean?.(); throw error; }
     return file;
   } catch (error) {

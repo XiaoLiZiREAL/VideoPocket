@@ -4,6 +4,7 @@ import {hasTemporaryFiles} from './temporary-files.mjs';
 import {archivePage,getArchiveFiles,publicArchiveFile} from './archive.mjs';
 import {commonsVideo} from './commons.mjs';
 import {readMastodon,selectedMastodon} from './mastodon.mjs';
+import {readPeer} from './peertube.mjs';
 import {inspectXQuality} from './hls.mjs';
 import {installLinkMenu} from './x-link-menu.mjs';
 import {douyinPost} from './douyin.mjs';
@@ -750,6 +751,13 @@ async function handlePopup(msg) {
       } finally { starting.delete(key); }
     }
     case "PUBLIC_PAGE_ENGINE": await ensureEngine();return {ok:true};
+    case "PEERTUBE_LINK_SAVE": {
+      const f=await readPeer(msg.proof);
+      if(f.url!==msg.url || f.size!==msg.size || f.audio!==msg.audio)throw Error('视频文件已变化，请重新粘贴链接。');
+      await ensureEngine();const tab=await chrome.tabs.get(tabId);
+      const r=await engine('assemble',{kind:'mp4',url:f.url,title:f.title,tabId,exactFile:true,peer:{size:f.size,audio:f.audio},linkScope:tab.incognito?'private':'normal'});
+      await syncBadge(tabId);return {ok:true,accepted:true,jobId:r.assembly?.id};
+    }
     case "MASTODON_LINK_SAVE": {
       const item=selectedMastodon(await readMastodon(msg.proof),msg);
       await ensureEngine();const tab=await chrome.tabs.get(tabId);
