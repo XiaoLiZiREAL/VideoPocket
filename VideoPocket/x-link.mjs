@@ -319,9 +319,31 @@ export function downloadCurrentPost(tab) {
 export async function startMenuLink(tab){
   const version=generation;
   if(await chrome.tabs.getCurrent())return;
-  const address=await consumeMenuLink(tab);
-  if(!address || generation!==version || submit.disabled || input.value)return;
+  const entry=await consumeMenuLink(tab);
+  if(!entry || generation!==version || submit.disabled || input.value)return;
+  const address=entry.player?entry.address:entry;
   document.getElementById('x-links').open=true;input.value=address;
+  if(entry.player){
+    reset();const id=generation,controller=new AbortController();active=controller;
+    document.getElementById('x-links').append(choices,status);
+    submit.disabled=true;input.disabled=true;status.textContent='正在读取这个播放器的视频…';
+    try{
+      let item=mediaLink(address),token;
+      if(!item){
+        const result=await lookupPage(new URL(address),controller.signal,true);
+        if(!result.direct || result.items.length!==1 || result.items[0].url!==address)throw Error('播放器的视频地址已变化。');
+        item=result.items[0];token=result.token;
+      }
+      if(generation!==id)return;
+      const [now]=await chrome.tabs.query({active:true,lastFocusedWindow:true});
+      if(now?.id!==tab.id || now.url!==tab.url || (now.pendingUrl && now.pendingUrl!==now.url))throw Error('当前网页已切换，请在视频上重新右键下载。');
+      const reply=await chrome.runtime.sendMessage({type:'MEDIA_LINK_SAVE',tabId:tab.id,url:item.url,title:item.title,declaredType:item.mime,...(token && {responseToken:token})});
+      if(!reply?.accepted)throw Error(reply?.error || '下载未开始，请重试。');
+      if(generation===id){status.textContent='已开始下载，可以关闭面板。';status.dataset.jobId=reply.jobId;}
+    }catch(error){controller.abort();if(generation===id)status.textContent=error.message;}
+    finally{if(generation===id){input.disabled=false;submit.disabled=false;}}
+    return;
+  }
   return findPost(null,address,false,tab);
 }
 form.addEventListener('submit', event => { event.preventDefault(); void findPost(); });

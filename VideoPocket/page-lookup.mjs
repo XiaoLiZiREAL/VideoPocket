@@ -1,8 +1,8 @@
-import {otherVideoPage,readPageVideos} from './page-link.mjs';
+import {otherVideoPage,pageAddress,readPageVideos} from './page-link.mjs';
 
 // Keep the first GET in the offscreen document so closing the popup after
 // acceptance cannot lose a one-use response or start a second download.
-export async function lookupPage(page,signal){
+export async function lookupPage(page,signal,playerOnly=false){
   const [tab]=await chrome.tabs.query({active:true,lastFocusedWindow:true});
   const ready=await chrome.runtime.sendMessage({type:'PUBLIC_PAGE_ENGINE',tabId:tab?.id});
   signal.throwIfAborted();
@@ -20,7 +20,7 @@ export async function lookupPage(page,signal){
       if(!reply.token){signal.removeEventListener('abort',abort);close();}
       if(reply.error)reject(Error(reply.error));else resolve(reply);
     });
-    port.postMessage({page:page.href});
+    port.postMessage({page:page.href,playerOnly});
   });
 }
 
@@ -39,7 +39,8 @@ export function listenForPages(){
     port.onMessage.addListener(async msg=>{
       if(started)return;started=true;
       try{
-        const page=otherVideoPage(msg.page);
+        const playerOnly=msg.playerOnly===true;
+        const page=playerOnly?pageAddress(msg.page):otherVideoPage(msg.page);
         if(!page)throw Error('网页链接无效。');
         const result=await readPageVideos(page,control.signal,(file,response,controller)=>{
           control.signal.throwIfAborted();
@@ -49,7 +50,7 @@ export function listenForPages(){
           }});
           timer=setTimeout(()=>{drop();port.disconnect();},30000);
           return token;
-        });
+        },playerOnly);
         control.signal.throwIfAborted();
         port.postMessage(result);
       }catch(error){drop();try{port.postMessage({error:error.message});}catch{}}

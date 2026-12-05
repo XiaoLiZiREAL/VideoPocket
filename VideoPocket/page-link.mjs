@@ -289,7 +289,7 @@ export function declaredVideos(html,page,doc=document) {
   return {items,auto,...(truncated && {truncated:true})};
 }
 
-export async function readPageVideos(page,cancel,keepResponse) {
+export async function readPageVideos(page,cancel,keepResponse,playerOnly=false) {
   const controller=new AbortController();
   let handed=false,timer;
   const parent=AbortSignal.any([cancel,controller.signal]);
@@ -321,6 +321,7 @@ export async function readPageVideos(page,cancel,keepResponse) {
       }
       return {items:[file],auto:true,direct:true};
     }
+    if(playerOnly)throw Error('这个播放器没有返回可直接保存的视频文件。请播放后点画面上的「保存视频」。');
     if(response.status!==200 || !response.body || !/^text\/html(?:\s*;|$)/i.test(response.headers.get('content-type') || ''))
       throw Error('网站没有返回可读取的网页。可以打开视频后点画面上的「保存视频」。');
     const limit=3*1024*1024,parts=[];
