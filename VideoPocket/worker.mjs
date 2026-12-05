@@ -24,7 +24,7 @@ import {bindWeiboPost,saveWeiboFile} from "./weibo.mjs";
 import {getTedMedia,tedFile} from "./ted.mjs";
 import {streamablePage} from "./streamable.mjs";
 import {mediaLink,isFileKind} from "./media-link.mjs";
-import {resolveCctvPublicSource,resolveCctvShare} from "./cctv.mjs";
+import {resolveCctvPublicSource,resolveCctvShare,currentCctvArticle,sameCctvSelection} from "./cctv.mjs";
 import {isKnownHlsProbeUrl} from "./ts-compatibility.mjs";
 
 installDiscovery();
@@ -768,16 +768,24 @@ async function handlePopup(msg) {
     }
     case "PUBLIC_PAGE_ENGINE": await ensureEngine();return {ok:true};
     case "CCTV_LINK_SAVE": {
+      const confirm=async()=>{
+        if(!msg.current)return;
+        const now=await currentCctvArticle(tabId,msg.proof?.page,msg.proof?.documentId);
+        if(!sameCctvSelection(now,msg.proof) || (await getMedia(tabId,false)).protected)throw Error('当前节目已切换或播放器已启用保护，请重新打开视频口袋。');
+      };
+      await confirm();
       const f=await resolveCctvShare(msg.proof);
       if(!f)throw Error('没有确认到这期节目的完整标准播放版。请打开节目页，播放后点「保存视频」。');
       const tab=await chrome.tabs.get(tabId);
       if(f.kind==='mp4'){
+        await confirm();
         const id=await browserDownload(tabId,f.url,f.title,'mp4',false,undefined,undefined,undefined,tab.incognito?'private':'normal');
-        return {ok:true,accepted:true,id,file:true};
+        return {ok:true,accepted:true,id,file:true,message:'已开始保存央视提供的完整有声 MP4。'};
       }
       await ensureEngine();
+      await confirm();
       const started=await engine('assemble',{tabId,kind:'hls',url:f.url,cctvPlaylist:f.lines,title:f.title+' · '+f.height+'p',linkScope:tab.incognito?'private':'normal'});
-      await syncBadge(tabId);return {ok:true,accepted:true,jobId:started.assembly?.id,height:f.height};
+      await syncBadge(tabId);return {ok:true,accepted:true,jobId:started.assembly?.id,height:f.height,message:'正在保存央视提供的 '+f.height+'p 标准播放版。'};
     }
     case "TED_LINK_SAVE": {
       const f=tedFile(msg.page,msg.metadata);
@@ -853,7 +861,9 @@ async function handlePopup(msg) {
         if (media.items.length > 1) media.items = media.items.map(item => ({...item, ambiguous:true}));
         media.hasVideo = true;
       }
-      return popupMedia(media);
+      const result=popupMedia(media);
+      if(!media.protected && msg.cctvPage)result.cctv=await currentCctvArticle(tabId,msg.cctvPage);
+      return result;
     }
     case "STATUS": {
       const [state, tab] = await Promise.all([engineState(),chrome.tabs.get(tabId)]);

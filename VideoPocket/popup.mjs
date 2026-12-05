@@ -7,6 +7,7 @@ import {parseXPostLink,blueskyPostLink,redditLink,downloadCurrentPost,startMenuL
 import {otherVideoPage} from './page-link.mjs';
 import {streamablePage} from './streamable.mjs';
 import {biliEmbed} from './bili-share.mjs';
+import {cctvPage} from './cctv.mjs';
 
 const el = id => document.getElementById(id);
 const primary = el("primary");
@@ -192,6 +193,14 @@ function draw() {
       caption = captionPost; symbol = '↓'; action = () => downloadCurrentPost(tab);
     }
   }
+  else if (!recording && !assembly && !loading && !media.protected && pageOK && media.cctv && cctvPage(tab.url)===media.cctv.page) {
+    const proof=media.cctv,save=()=>perform('CCTV_LINK_SAVE',{current:true,proof}),label='下载这期央视节目';
+    if(selectedUrl)extra.unshift([label,save]);
+    else {
+      if(action && !extra.some(([name])=>name===caption))extra.push([caption,action]);
+      mode='ready';title=proof.title;desc='优先保存节目提供的完整有声 MP4。';caption=label;symbol='↓';action=save;
+    }
+  }
   else if (!recording && !assembly && !loading && !media.protected && pageOK && giphyGif(tab.url)) {
     if(action)extra.push([caption,action]);
     title='GIPHY 动图';desc='保存网站提供的 MP4，保留动图效果。';caption='下载动图 MP4';symbol='↓';action=()=>findPageFiles(tab.url);
@@ -283,7 +292,7 @@ async function refresh() {
   const seq = ++refreshSequence;
   el("refresh").disabled = true;
   try {
-    const [newMedia, newState] = await Promise.all([send("MEDIA"), send("STATUS")]);
+    const [newMedia, newState] = await Promise.all([send("MEDIA",{cctvPage:cctvPage(tab?.url) || undefined}), send("STATUS")]);
     if (seq !== refreshSequence) return;
     media = newMedia; state = newState;
     if (selectedUrl && !media.items.some(it => it.url === selectedUrl)) selectedUrl = null;

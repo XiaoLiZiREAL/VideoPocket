@@ -61,6 +61,37 @@ export function cctvArticle(page,title,scripts){
   return {page:canonical,pid,title:title.trim(),...(!old && {image:cover.href})};
 }
 
+export async function currentCctvArticle(tabId,page,expectedDocument,api=chrome){
+  const canonical=cctvPage(page);
+  if(!canonical || !Number.isInteger(tabId))return null;
+  try{
+    const [tab]=await api.tabs.query({active:true,lastFocusedWindow:true});
+    if(tab?.id!==tabId || cctvPage(tab.url)!==canonical || tab.pendingUrl && tab.pendingUrl!==tab.url)return null;
+    const frame=await api.webNavigation.getFrame({tabId,frameId:0});
+    if(!frame?.documentId || expectedDocument && frame.documentId!==expectedDocument || cctvPage(frame.url)!==canonical)return null;
+    const [row]=await api.scripting.executeScript({world:'ISOLATED',target:{tabId,documentIds:[frame.documentId]},func:()=>{
+      if([...document.querySelectorAll('video')].some(v=>v.mediaKeys))return null;
+      const lines=[];
+      for(const s of document.querySelectorAll('script:not([src])')){
+        if(s.textContent.length>512*1024)continue;
+        for(const line of s.textContent.split('\n')){
+          if(!/^\s*(?:var\s+(?:guid|commentUrl|itemid1)|(?:var\s+)?flvImgUrl)\s*=/.test(line))continue;
+          if(lines.length>=24 || line.length>2048)return null;
+          lines.push(line);
+        }
+      }
+      return {url:location.href,title:document.querySelector('title')?.textContent,lines};
+    }});
+    if(row?.documentId!==frame.documentId || row.frameId!==0 || !row.result || cctvPage(row.result.url)!==canonical)return null;
+    const proof=cctvArticle(canonical,row.result.title,row.result.lines);
+    return proof && {...proof,documentId:frame.documentId};
+  }catch{return null;}
+}
+
+export function sameCctvSelection(a,b){
+  return !!a?.documentId && !!b && ['page','pid','title','image','documentId'].every(k=>a[k]===b[k]);
+}
+
 async function readPublished(url, limit, signal, prefix = false) {
   const headers = prefix ? {Range:'bytes=0-' + (limit-1)} : {};
   const response = await fetch(url, {credentials:'omit', referrerPolicy:'no-referrer', redirect:'error', signal, headers});
