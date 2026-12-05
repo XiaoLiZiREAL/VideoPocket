@@ -1,4 +1,5 @@
 import {archivePage,getArchiveFiles} from './archive.mjs';
+import {giphyGif} from './giphy.mjs';
 import {commonsVideo,commonsDescription} from './commons.mjs';
 import {douyinPost,douyinShort,resolveDouyinShort} from './douyin.mjs';
 import {weiboLink} from './weibo-link.mjs';
@@ -97,7 +98,8 @@ async function findPost(page,pickedUrl,showArchiveFiles=false,menuTab,resultBox)
   const clip=streamablePage(address);
   const bluesky=blueskyPostLink(address);
   const bili=!page && biliShare(address);
-  const file=!archive && !commons && !page && !isXShortHost(address) && !tikTokShortHost(address) && mediaLink(address);
+  const gif=giphyGif(address);
+  const file=gif || (!archive && !commons && !page && !isXShortHost(address) && !tikTokShortHost(address) && mediaLink(address));
   const webpage=!archive && !commons && !dyShort && !dy && !wb && !page && !ttShort && !tikTokShortHost(address) && !tt && !short && !post && !reddit && !clip && !file && !bluesky && !bili && otherVideoPage(address);
   if(!archive && !commons && !dyShort && !dy && !wb && !ttShort && !tt && !short && !post && !reddit && !clip && !file && !bluesky && !bili && !webpage){
     status.textContent='请粘贴完整的视频网页、文件链接或分享文字。';input.focus();return;
@@ -158,7 +160,7 @@ async function findPost(page,pickedUrl,showArchiveFiles=false,menuTab,resultBox)
       if(generation!==version)return;
       async function saveItem(item,automatic=false){
         if(generation!==version)return;
-        if(['x-post','bili-embed','streamable','archive-embed','commons-original'].includes(item.kind)){
+        if(['x-post','bili-embed','streamable','archive-embed','commons-original','giphy'].includes(item.kind)){
           submit.disabled=false;
           return findPost(null,item.url,item.kind==='archive-embed');
         }
@@ -189,6 +191,7 @@ async function findPost(page,pickedUrl,showArchiveFiles=false,menuTab,resultBox)
           return /^\d{1,12}p?$/.test(value || '')?k+'='+value:null;
         }).filter(Boolean);
         if(item.kind==='x-post')return 'X 帖子 '+item.postId+' · 查看视频';
+        if(item.kind==='giphy')return 'GIPHY · 动图 MP4';
         if(item.kind==='streamable')return 'Streamable · MP4 · '+url.pathname.slice(1);
         if(item.kind==='commons-original')return '维基共享资源 · 上传原片 · '+commonsVideo(item.url).kind.toUpperCase();
         if(item.kind==='archive-embed')return 'Internet Archive · 完整文件 · '+url.pathname.slice(9);
@@ -262,7 +265,7 @@ async function findPost(page,pickedUrl,showArchiveFiles=false,menuTab,resultBox)
         const message=commons ? {type:'COMMONS_LINK_SAVE',page:commons.page,current:!!page} : dy ? {type:'DOUYIN_LINK_SAVE',page:dy.page,current:!!page} : wb ? {type:'WEIBO_LINK_SAVE',page:wb.page} : tt ? {type:'TIKTOK_LINK_SAVE',page:tt.page} : reddit ? {type:'REDDIT_LINK_SAVE',page:address,current:!!page} : file ? {type:'MEDIA_LINK_SAVE',url:file.url} : {type:'STREAMABLE_LINK_SAVE',page:clip,current:!!page};
         if(menuTab && (tab?.id!==menuTab.id || tab.url!==menuTab.url || tab.windowId!==menuTab.windowId ||
             (tab.pendingUrl && tab.pendingUrl!==menuTab.url)))throw Error('网页已切换，请重新右键选择链接。');
-        const reply=await chrome.runtime.sendMessage({...message,tabId:tab?.id});
+        const reply=await chrome.runtime.sendMessage({...message,tabId:tab?.id,...(gif && {giphyPage:address,title:gif.title})});
         if(wb && reply?.needsPost && generation===version){
           const open=document.createElement('a');open.href=wb.page;open.target='_blank';open.rel='noopener noreferrer';open.textContent='打开微博原帖';
           choices.append(open);status.textContent='没有找到已打开且能确认的正文视频。打开原帖后，在想保存的视频上点「保存视频」。';return;

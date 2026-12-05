@@ -3,6 +3,7 @@ import {mediaLink,isFileKind} from './media-link.mjs';
 import {biliEmbed} from './bili-share.mjs';
 import {streamableEmbed} from './streamable.mjs';
 import {archiveEmbed} from './archive.mjs';
+import {giphyGif} from './giphy.mjs';
 import {wikipediaOriginal} from './commons.mjs';
 import {mastodonPost,mastodonEvidence,readMastodon} from './mastodon.mjs';
 
@@ -262,8 +263,9 @@ export function declaredVideos(html,page,doc=document) {
   for(const frame of root.querySelectorAll('iframe[src]:not([srcdoc])')){
     if(frame.closest('noscript,[hidden],[inert],[aria-hidden="true"]'))continue;
     const raw=frame.getAttribute('src');
-    const archive=archiveEmbed(raw,base.href),clip=archive?.page || streamableEmbed(raw,base.href);
-    const kind=archive?'archive-embed':'streamable',key=kind+'|'+clip;
+    const frameUrl=pageAddress(raw,base.href),gif=frameUrl?.pathname.startsWith('/embed/') && giphyGif(frameUrl.href);
+    const archive=archiveEmbed(raw,base.href),clip=gif?.page || archive?.page || streamableEmbed(raw,base.href);
+    const kind=gif?'giphy':archive?'archive-embed':'streamable',key=kind+'|'+clip;
     if(!clip || entries.has(key))continue;
     if(entries.size>=200){truncated=true;break;}
     const safeLabel=s=>typeof s==='string' && !/https?:\/\//i.test(s) && s.trim()?s.trim().replace(/\s+/g,' ').slice(0,140):'';
@@ -276,7 +278,7 @@ export function declaredVideos(html,page,doc=document) {
       if(p && !p.closest('[hidden],[inert],[aria-hidden="true"]'))title=safeLabel(p.textContent);
       if(n.parentElement?.childElementCount!==1)break;
     }
-    entries.set(key,{kind,primary:false,url:clip,title:title || (archive?archive.name || archive.id:'Streamable '+new URL(clip).pathname.slice(1))});
+    entries.set(key,{kind,primary:false,url:clip,title:title || gif?.title || (archive?archive.name || archive.id:'Streamable '+new URL(clip).pathname.slice(1))});
   }
   for(const a of root.querySelectorAll('a[href]:not([download])')){
     if(a.closest('noscript,template,[hidden],[inert],[aria-hidden="true"]'))continue;

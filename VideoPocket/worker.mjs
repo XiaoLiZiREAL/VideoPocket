@@ -1,4 +1,5 @@
 import {xRecoveryAction,recoveryStarter} from './x-recovery.mjs';
+import {giphyGif} from './giphy.mjs';
 import {hasTemporaryFiles} from './temporary-files.mjs';
 import {archivePage,getArchiveFiles,publicArchiveFile} from './archive.mjs';
 import {commonsVideo} from './commons.mjs';
@@ -757,8 +758,9 @@ async function handlePopup(msg) {
       if (!file) throw Error('请输入完整的视频文件或播放列表链接。');
       const reddit=redditLink(file.url);
       if(reddit?.track && !msg.responseToken)return await startRedditTrack(tabId,reddit);
-      const exactFile=!!msg.declaredPage;
-      if(exactFile && (!isFileKind(file.kind) || new URL(msg.declaredPage).origin!==new URL(file.url).origin))throw Error('网页视频的来源已变化。');
+      const exactFile=!!msg.declaredPage || !!msg.giphyPage;
+      if(msg.giphyPage && giphyGif(msg.giphyPage)?.url!==file.url)throw Error('GIPHY 动图编号与文件不一致。');
+      if(msg.declaredPage && (!isFileKind(file.kind) || new URL(msg.declaredPage).origin!==new URL(file.url).origin))throw Error('网页视频的来源已变化。');
       if(typeof msg.title==='string' && msg.title.trim())file.title=msg.title.trim().slice(0,140);
       await ensureEngine();
       const tab=await chrome.tabs.get(tabId);
