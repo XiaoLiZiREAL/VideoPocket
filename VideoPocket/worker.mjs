@@ -630,12 +630,12 @@ async function handlePopup(msg) {
       if(!post)throw Error('请输入完整的微博帖子链接。');
       const origin=await chrome.tabs.get(tabId);
       const same=value=>matchesWeiboSource(post,value),sel=msg.attachment;
-      async function inspect(id,frame,canContinue){
-        if(!frame?.documentId || !same(frame.url))return null;
+      async function inspect(id,frame,canContinue,resolved=post){
+        if(!frame?.documentId || !matchesWeiboSource(resolved,frame.url))return null;
         if(sel && !sel.background && (sel.documentId!==frame.documentId || sel.tabId!==id))return null;
         const p=weiboLink(frame.url);
         const [row]=await chrome.scripting.executeScript({world:'ISOLATED',target:{tabId:id,documentIds:[frame.documentId]},func:inspectWeiboPost,
-          args:[p.author,post.code,sel?{id:sel.id,index:sel.index,asset:sel.asset,duration:sel.duration}:null,post.mid || null]}).catch(()=>[]);
+          args:[p.author,resolved.code,sel?{id:sel.id,index:sel.index,asset:sel.asset,duration:sel.duration}:null,resolved.mid || null,resolved.object || null]}).catch(()=>[]);
         if(!row?.result || row.documentId!==frame.documentId || row.frameId!==0)return null;
         if(row.result.choices && !sel)return {ok:true,choices:row.result.choices.map(c=>({...c,...(canContinue?{background:true}:{documentId:frame.documentId,tabId:id})}))};
         if(!bindWeiboPost(frame.url,row.result.url))return null;

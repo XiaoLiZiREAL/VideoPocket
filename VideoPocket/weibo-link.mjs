@@ -32,13 +32,15 @@ export function weiboLink(value){
       return code?{mid,code,page:u.origin+'/'+a[1]+'/'+a[2],desktop:'https://weibo.com/detail/'+mid}:null;
     }
     if(!desktop)return null;
+    const tv=/^\/tv\/show\/(1034:\d{12,22})\/?$/.exec(u.pathname);
+    if(tv)return {object:tv[1],page:u.origin+'/tv/show/'+tv[1]};
     const m=/^\/(\d{1,20})\/([a-zA-Z0-9]{5,22})\/?$/.exec(u.pathname);
     return m?{author:m[1],code:m[2],page:u.origin+'/'+m[1]+'/'+m[2]}:null;
   }catch{return null;}
 }
 
 // Executed in the isolated world of an existing, user-opened Weibo post.
-export async function inspectWeiboPost(author,code,selection,mid){
+export async function inspectWeiboPost(author,code,selection,mid,object){
   const same=()=>['https://www.weibo.com','https://weibo.com'].includes(location.origin) && location.pathname.replace(/\/$/,'')==='/'+author+'/'+code;
   if(!same())return null;
   const control=new AbortController(),stop=()=>control.abort();
@@ -58,6 +60,7 @@ export async function inspectWeiboPost(author,code,selection,mid){
       }catch{return null;}
     };
     const multiple=Array.isArray(mix) && mix.length>0;
+    if(object && (!multiple && info?.object_id!==object || multiple && mix.filter(e=>e?.type==='video' && e.id===object).length!==1))return null;
     if(multiple && mix.length>32)return null;
     const rows=multiple?mix.map((entry,index)=>({id:entry?.id,index,media:entry?.type==='video'?entry.data?.media_info:null})):
       [{media:info?.object_type==='video'?info.media_info:null}];
@@ -66,6 +69,7 @@ export async function inspectWeiboPost(author,code,selection,mid){
     const choices=[];
     for(const row of rows){
       const {id,index,media,declared}=row;
+      if(object && multiple && id!==object)continue;
       if(!media || (multiple && (typeof id!=='string' || !/^[\w:-]{1,100}$/.test(id) || rows.some(r=>r!==row && r.id===id))))continue;
       if(rows.some(r=>r!==row && [...declared].some(u=>r.declared.has(u))))continue;
       const players=existing.filter(v=>declared.has(asset(v.currentSrc)));
@@ -81,7 +85,7 @@ export async function inspectWeiboPost(author,code,selection,mid){
     if(selection?.source)return choices.find(i=>i.url===selection.source) || null;
     if(selection)return multiple?choices.find(i=>i.id===selection.id && i.index===selection.index &&
       (!selection.asset || rows[i.index].declared.has(selection.asset)) && (selection.duration===undefined || selection.duration===i.duration)) || null:null;
-    if(multiple)return choices.length?{choices:choices.map(({id,index,duration,url})=>({id,index,duration,asset:asset(url)}))}:null;
+    if(multiple && !object)return choices.length?{choices:choices.map(({id,index,duration,url})=>({id,index,duration,asset:asset(url)}))}:null;
     return choices[0] || null;
   }catch{return null;}finally{removeEventListener('pagehide',stop);control.abort();}
 }

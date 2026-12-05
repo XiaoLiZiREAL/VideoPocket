@@ -1,4 +1,4 @@
-import {weiboLink} from './weibo-link.mjs';
+import {weiboLink,weiboCode} from './weibo-link.mjs';
 
 const tabs=new Map(),pending=new Set();
 const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
@@ -10,11 +10,26 @@ export function helperRoute(row,url){
   if(!url || url===row.blank || url===row.start || matchesWeiboSource(row.post,url))return true;
   try{
     const u=new URL(url);
+    if(row.post.object && weiboLink(url)?.object===row.post.object)return true;
     if(row.post.mid && ['https://weibo.com','https://www.weibo.com'].includes(u.origin) && weiboLink(url)?.mid===row.post.mid)return true;
     // The normal guest navigation sometimes visits these official pages.
     // Never enter information or interact with those pages.
     return !u.username && !u.password && ['https://passport.weibo.com','https://login.sina.com.cn'].includes(u.origin);
   }catch{return false;}
+}
+// Runs in a video share document. The destination post must separately confirm
+// this object's identity before its player can be used.
+export function tvPostLink(object){
+  if(!['https://weibo.com','https://www.weibo.com'].includes(location.origin) || location.pathname.replace(/\/$/,'')!=='/tv/show/'+object)return null;
+  const pairs=new Map();
+  for(const a of document.links){
+    let u;try{u=new URL(a.href);}catch{continue;}
+    if(!['https://weibo.com','https://www.weibo.com'].includes(u.origin) || u.username || u.password)continue;
+    const m=/^\/(\d{1,20})\/([1-9]\d{11,19})\/?$/.exec(u.pathname);
+    if(m)pairs.set(m[1]+'/'+m[2],{author:m[1],mid:m[2]});
+    if(pairs.size>1)return null;
+  }
+  return pairs.values().next().value || null;
 }
 export function trackWeiboHelpers(api=chrome){
   const drop=id=>tabs.delete(id);
@@ -46,7 +61,7 @@ async function closeFinished(id,row){
   tabs.delete(id);await chrome.tabs.remove(id).catch(()=>{});
 }
 export async function withWeiboSource(origin,post,inspect){
-  const key=origin.windowId+'|'+post.code;
+  const key=origin.windowId+'|'+(post.object || post.code);
   if(pending.has(key))throw Error('正在读取这条微博，请稍候。');
   pending.add(key);
   let id,row,mayClose=true;
@@ -56,15 +71,24 @@ export async function withWeiboSource(origin,post,inspect){
     const tab=await chrome.tabs.create({active:false,windowId:origin.windowId,url:blank});id=tab.id;tabs.set(id,row);
     if(!await owned(id,row))return null;
     await chrome.tabs.update(id,{url:start,muted:true});
-    const end=Date.now()+35000;let last=0;
+    let end=Date.now()+35000,last=0;
     while(Date.now()<end && await owned(id,row)){
       const f=await chrome.webNavigation.getFrame({tabId:id,frameId:0}).catch(()=>null);
-      if(f?.documentId && matchesWeiboSource(post,f.url) && Date.now()-last>1300){
+      if(post.object && !row.post.code && f?.documentId && weiboLink(f.url)?.object===post.object){
+        const [result]=await chrome.scripting.executeScript({target:{tabId:id,documentIds:[f.documentId]},world:'ISOLATED',func:tvPostLink,args:[post.object]}).catch(()=>[]);
+        const ref=result?.result,code=weiboCode(ref?.mid);
+        if(result?.documentId===f.documentId && code && /^\d{1,20}$/.test(ref.author) && await owned(id,row)){
+          row.post={...post,author:ref.author,mid:ref.mid,code};
+          await chrome.tabs.update(id,{url:'https://weibo.com/'+ref.author+'/'+code});
+          end=Date.now()+35000;
+        }
+      }
+      if(f?.documentId && matchesWeiboSource(row.post,f.url) && Date.now()-last>1300){
         const target={tabId:id,documentIds:[f.documentId]};
         const [ready]=await chrome.scripting.executeScript({target,world:'ISOLATED',func:()=>[...document.querySelectorAll('article video')].some(v=>!v.mediaKeys && /^https:\/\/f\.video\.weibocdn\.com\//.test(v.currentSrc))}).catch(()=>[]);
         if(ready?.result && ready.documentId===f.documentId && await owned(id,row)){
           last=Date.now();
-          const reply=await inspect(id,f,()=>owned(id,row));
+          const reply=await inspect(id,f,()=>owned(id,row),row.post);
           if(reply?.blobUrl){
             // Publishing the object URL starts an asynchronous browser download.
             // Never close the owning document while that transfer is still active.
