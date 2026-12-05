@@ -16,7 +16,7 @@ import {matchMangoFragment} from "./hls.mjs";
 import {resolveBiliShare} from './bili-share.mjs';
 import {biliPage,biliTargetMatches,getBiliMedia,readBiliPageRange,releaseBiliRead} from "./bili.mjs";
 import {isXPlayerFrame,widgetPoster,xPlaybackFile,withXPlaybackFile} from "./x-player.mjs";
-import {parseXUserLink, readXCardVideo, readXPostLinkItems, readXWidgetItems, saveWidgetPopupChoice, widgetPopupChoices} from "./x-widget-source.mjs";
+import {parseXUserLink, readXCardVideo, readXNumberedCard, readXPostLinkItems, readXWidgetItems, saveWidgetPopupChoice, widgetPopupChoices} from "./x-widget-source.mjs";
 import {resolveTikTokFile,tikTokPostLink} from "./tiktok.mjs";
 import {bindBlueskyVideo, resolveBlueskyFile, blueskyPostLink, resolveBlueskyPost} from "./bsky.mjs";
 import {bindWeiboPost,saveWeiboFile} from "./weibo.mjs";
@@ -970,17 +970,18 @@ async function savePublicXCard(msg,sender,hasObservedFile=false,playingFile) {
   if(sender.frameId!==0 || !sender.documentId || !/^https:\/\/(?:(?:www|mobile)\.)?(?:x|twitter)\.com(?:\/|$)/.test(sender.url || '') ||
       !/^\d{1,22}$/.test(msg.xPost || '') || !/^[0-9a-f]{32}$/.test(msg.attemptId || ''))return;
   const poster=widgetPoster(msg.poster);
-  if(!poster)return;
+  const numbered=msg.type==='PAGE_X_FEED_COVER' && Number.isInteger(msg.ordinal) && msg.ordinal>=1 && msg.ordinal<=4;
+  if(!poster && !(numbered && msg.poster===''))return;
   const tabId=sender.tab.id;
   const confirm=()=>chrome.tabs.sendMessage(tabId,{type:msg.type==='PAGE_X_FEED_COVER'?'VP_CONFIRM_X_COVER':'VP_CONFIRM_PLAYER',xPost:msg.xPost,
-    attemptId:msg.attemptId,playerSrc:msg.playerSrc,poster:msg.poster},{documentId:sender.documentId}).catch(()=>null);
+    attemptId:msg.attemptId,playerSrc:msg.playerSrc,poster:msg.poster,ordinal:msg.ordinal},{documentId:sender.documentId}).catch(()=>null);
   const changed={ok:true,playerChanged:true,message:'帖子或视频已切换，请在想保存的画面上再点一次。'};
   if(!(await confirm())?.ok)return changed;
   let item;
   try {
     await ensureEngine();
     const {source}=await engine('publicXSource',{postId:msg.xPost,hasObservedFile});
-    item=withXPlaybackFile(await readXCardVideo(msg.xPost,source,msg.poster),playingFile);
+    item=numbered?await readXNumberedCard(msg.xPost,source,msg.ordinal,msg.poster):withXPlaybackFile(await readXCardVideo(msg.xPost,source,msg.poster),playingFile);
   } catch { /* Continue to ordinary player saving options when the public widget is unavailable. */ }
   if(!item){if(!(await confirm())?.ok)return changed;return;}
   const owner={documentId:sender.documentId,attemptId:msg.attemptId};

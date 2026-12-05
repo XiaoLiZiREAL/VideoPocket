@@ -172,6 +172,19 @@ export async function readXPostLinkItems(postId,source,ordinal,revalidate = fals
 
 // A clicked cover must belong to exactly one attachment, even when another
 // attachment sharing that image has no downloadable MP4.
+export async function readXNumberedCard(postId,source,ordinal,poster){
+  if(!Number.isInteger(ordinal) || ordinal<1 || ordinal>4)return null;
+  const items=await readXPostLinkItems(postId,source,ordinal,true);
+  const match=items.find(i=>i.videoOrder && i.postId===postId && !i.parentPostId && i.index===ordinal-1);
+  if(!match)return null;
+  if(poster){
+    const asset=widgetPoster(poster)?.asset;
+    if(!asset)return null;
+    if(asset.startsWith('tweet_video/')){if(widgetPoster(match.poster)?.asset!==asset)return null;}
+    else if(!new URL(match.url).pathname.startsWith('/'+asset+'/'))return null;
+  }
+  return match;
+}
 export async function readXCardVideo(postId,source,poster) {
   const key=widgetPoster(poster)?.key;
   if(!key)return null;
