@@ -2,6 +2,7 @@ import {xRecoveryAction,recoveryStarter} from './x-recovery.mjs';
 import {hasTemporaryFiles} from './temporary-files.mjs';
 import {archivePage,getArchiveFiles,publicArchiveFile} from './archive.mjs';
 import {commonsVideo} from './commons.mjs';
+import {readMastodon,selectedMastodon} from './mastodon.mjs';
 import {installLinkMenu} from './x-link-menu.mjs';
 import {douyinPost} from './douyin.mjs';
 import {weiboLink,inspectWeiboPost} from './weibo-link.mjs';
@@ -731,6 +732,12 @@ async function handlePopup(msg) {
       } finally { starting.delete(key); }
     }
     case "PUBLIC_PAGE_ENGINE": await ensureEngine();return {ok:true};
+    case "MASTODON_LINK_SAVE": {
+      const item=selectedMastodon(await readMastodon(msg.proof),msg);
+      await ensureEngine();const tab=await chrome.tabs.get(tabId);
+      const result=await engine('assemble',{url:item.url,title:item.title,kind:item.kind,tabId,exactFile:true,linkScope:tab.incognito?'private':'normal'});
+      await syncBadge(tabId);return {ok:true,accepted:true,jobId:result.assembly?.id};
+    }
     case "MEDIA_LINK_SAVE": {
       const file=mediaLink(msg.url,msg.declaredType);
       if (!file) throw Error('请输入完整的视频文件或播放列表链接。');

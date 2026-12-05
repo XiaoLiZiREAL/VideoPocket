@@ -4,6 +4,7 @@ import {biliEmbed} from './bili-share.mjs';
 import {streamableEmbed} from './streamable.mjs';
 import {archiveEmbed} from './archive.mjs';
 import {wikipediaOriginal} from './commons.mjs';
+import {mastodonPost,mastodonEvidence,readMastodon} from './mastodon.mjs';
 
 export function pageAddress(value,base) {
   if(typeof value!=='string' || !value.trim() || value.length>16384)return null;
@@ -338,6 +339,17 @@ export async function readPageVideos(page,cancel,keepResponse,playerOnly=false) 
     for(const part of parts){bytes.set(part,offset);offset+=part.length;}
     const charset=/charset\s*=\s*["']?([\w-]+)/i.exec(response.headers.get('content-type'))?.[1];
     let decoder;try{decoder=new TextDecoder(charset || 'utf-8');}catch{decoder=new TextDecoder();}
-    return declaredVideos(decoder.decode(bytes),page);
+    const html=decoder.decode(bytes);
+    if(mastodonPost(page.href)){
+      const t=document.createElement('template');t.innerHTML=html;
+      const one=(selector,key)=>{
+        const values=new Set([...t.content.querySelectorAll(selector)].map(el=>el.getAttribute(key)));
+        return values.size===1?[...values][0]:null;
+      };
+      const proof=mastodonEvidence(page.href,one('meta[property="og:url"]','content'),
+        one('link[rel~="alternate"][type="application/activity+json"]','href'),one('meta[property="og:video"]','content'));
+      if(proof)return await readMastodon(proof,parent);
+    }
+    return declaredVideos(html,page);
   } finally{clearTimeout(timer);if(!handed)controller.abort();}
 }

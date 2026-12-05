@@ -154,7 +154,7 @@ async function findPost(page,pickedUrl,showArchiveFiles=false,menuTab) {
     if(webpage){
       status.textContent='正在查找网页里列出的视频，请保持面板打开…';
       const controller=active;
-      const {items,auto,direct,token,truncated}=await lookupPage(webpage,controller.signal);
+      const {items,auto,direct,token,truncated,mastodon}=await lookupPage(webpage,controller.signal);
       if(generation!==version)return;
       async function saveItem(item,automatic=false){
         if(generation!==version)return;
@@ -167,7 +167,8 @@ async function findPost(page,pickedUrl,showArchiveFiles=false,menuTab) {
         try{
           const [tab]=await chrome.tabs.query({active:true,lastFocusedWindow:true});
           if(generation!==version)return;
-          const reply=await chrome.runtime.sendMessage({type:'MEDIA_LINK_SAVE',url:item.url,title:item.title,declaredType:item.mime,
+          const reply=await chrome.runtime.sendMessage(mastodon?{type:'MASTODON_LINK_SAVE',tabId:tab?.id,proof:mastodon,id:item.mastodonId,
+            ordinal:item.ordinal,url:item.url,automatic}:{type:'MEDIA_LINK_SAVE',url:item.url,title:item.title,declaredType:item.mime,
             ...(token && {responseToken:token}),...(automatic && {declaredPage:webpage.href}),tabId:tab?.id});
           if(!reply?.ok || !reply.accepted)throw Error(reply?.error || '下载未开始，请重试。');
           if(generation===version){status.textContent='已开始下载，可以关闭面板。';status.dataset.jobId=reply.jobId;}
@@ -177,8 +178,10 @@ async function findPost(page,pickedUrl,showArchiveFiles=false,menuTab) {
         }
       }
       if(auto){await saveItem(items[0],!direct || isFileKind(items[0].kind));return;}
+      if(mastodon && !items.length){status.textContent='这条 Mastodon 帖子没有可下载的视频附件。';return;}
       const labels=items.map(item=>{
         const url=new URL(item.url);
+        if(mastodon)return 'Mastodon · '+item.kind.toUpperCase()+' · '+url.host;
         const vimeo=vimeoDownload(item.url);
         if(vimeo)return 'Vimeo · MP4 · '+vimeo.quality+' · 视频 '+vimeo.id;
         const variant=['video','id','part','quality','height','width'].map(k=>{
