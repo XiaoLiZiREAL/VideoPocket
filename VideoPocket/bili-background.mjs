@@ -6,6 +6,21 @@ const key=id=>prefix+id;
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const samePage=(url,target)=>biliPage(url)?.page===target;
 
+// A slow navigation should leave time for the actual player to load. Each
+// milestone may extend the wait once, even if the tab reloads or emits events
+// repeatedly. Use elapsed time, independent of wall-clock adjustments.
+export function biliPreparation(start){
+  let phase=0,end=start+30000;
+  return {
+    waiting:now=>now<end,
+    advance(next,now){
+      if(next<=phase || (next!==1 && next!==2) || now>=end)return;
+      phase=next;
+      end=Math.min(start+55000,Math.max(end,now+(next===1?18000:15000)));
+    }
+  };
+}
+
 const relinquished=new Set();
 const helpers=new Map();
 const earlyUrls=new Map();
@@ -97,9 +112,9 @@ export async function downloadBiliInBackground(origin,target,start) {
     await chrome.storage.session.set({[key(id)]:row});
     if(source.incognito!==origin.incognito || !await stillOwned(id,row))return null;
     await chrome.tabs.update(id,{muted:true,url:target.page});
-    const deadline=Date.now()+18000;
-    let playbackRequested=false;
-    while(Date.now()<deadline) {
+    const prep=biliPreparation(performance.now());
+    let playerDocument=null;
+    while(prep.waiting(performance.now())) {
       await sleep(550);
       const current=await chrome.tabs.get(id).catch(()=>null);
       if(!compatible(current,row) || !await stillOwned(id,row))return null;
@@ -110,7 +125,8 @@ export async function downloadBiliInBackground(origin,target,start) {
       const frame=await chrome.webNavigation.getFrame({tabId:id,frameId:0}).catch(()=>null);
       if(!frame?.documentId || !samePage(frame.url,target.page))continue;
       if(!await stillOwned(id,row))return null;
-      if(!playbackRequested) {
+      prep.advance(1,performance.now());
+      if(frame.documentId!==playerDocument) {
         const [r]=await chrome.scripting.executeScript({target:{tabId:id,documentIds:[frame.documentId]},func:()=>{
           const video=document.querySelector('.bpx-player-video-wrap video');
           if(!video || video.mediaKeys)return false;
@@ -118,9 +134,10 @@ export async function downloadBiliInBackground(origin,target,start) {
           video.play().catch(()=>{});
           return true;
         }}).catch(()=>[]);
-        playbackRequested=r?.result===true;
+        if(r?.result!==true)continue;
+        playerDocument=frame.documentId;
+        prep.advance(2,performance.now());
       }
-      if(!playbackRequested)continue;
       const item=await getBiliMedia(id);
       if(!biliTargetMatches(target,item) || frame.documentId!==item.documentId)continue;
       if(!await stillOwned(id,row))return null;
