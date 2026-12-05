@@ -1,4 +1,5 @@
 import {verifyWebm} from './webm-file.mjs';
+import {verifyOriginalOgv} from './commons.mjs';
 import {mp4Tracks} from './hls.mjs';
 import {mp4SampleLayout} from './mp4-samples.mjs';
 
@@ -51,7 +52,7 @@ export async function readCompleteMp4(url,makeSink,request,size,onProgress) {
   return readVideoFile(url,makeSink,request,size,onProgress,'mp4');
 }
 
-export async function readVideoFile(url,makeSink,request,size,onProgress,kind,pending) {
+export async function readVideoFile(url,makeSink,request,size,onProgress,kind,pending,commonsInfo) {
   let sink;
   const controller = new AbortController();
   let timer;
@@ -86,7 +87,7 @@ export async function readVideoFile(url,makeSink,request,size,onProgress,kind,pe
       if (count < header.length) header.set(value.subarray(0,header.length-count),count);
       if (count < 8 && count+value.length >= 8) {
         const atom=String.fromCharCode(...header.subarray(4));
-        const valid=kind==='webm' ? new DataView(header.buffer).getUint32(0)===0x1a45dfa3 :
+        const valid=kind==='ogv'?String.fromCharCode(...header.subarray(0,4))==='OggS':kind==='webm' ? new DataView(header.buffer).getUint32(0)===0x1a45dfa3 :
           kind==='mov' ? ['ftyp','moov','wide','mdat','free','skip'].includes(atom) : atom==='ftyp';
         if(!valid)throw Error('网站返回的文件不是 '+kind.toUpperCase()+'。');
       }
@@ -97,7 +98,8 @@ export async function readVideoFile(url,makeSink,request,size,onProgress,kind,pe
     if (size !== undefined && count !== size) throw Error('视频下载不完整，请再试一次。');
     signal.throwIfAborted();
     const file = await sink.finish();
-    try { await (kind==='webm'?verifyWebm:verifyVideo)(file.blob,signal,kind); }
+    try { if(kind==='ogv')await verifyOriginalOgv(file.blob,commonsInfo,signal);
+      else await (kind==='webm'?verifyWebm:verifyVideo)(file.blob,signal,kind); }
     catch (error) { await file.clean?.(); throw error; }
     return file;
   } catch (error) {

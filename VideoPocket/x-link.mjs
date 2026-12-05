@@ -156,7 +156,7 @@ async function findPost(page,pickedUrl,showArchiveFiles=false,menuTab) {
       if(generation!==version)return;
       async function saveItem(item,automatic=false){
         if(generation!==version)return;
-        if(['x-post','bili-embed','streamable','archive-embed'].includes(item.kind)){
+        if(['x-post','bili-embed','streamable','archive-embed','commons-original'].includes(item.kind)){
           submit.disabled=false;
           return findPost(null,item.url,item.kind==='archive-embed');
         }
@@ -185,6 +185,7 @@ async function findPost(page,pickedUrl,showArchiveFiles=false,menuTab) {
         }).filter(Boolean);
         if(item.kind==='x-post')return 'X 帖子 '+item.postId+' · 查看视频';
         if(item.kind==='streamable')return 'Streamable · MP4 · '+url.pathname.slice(1);
+        if(item.kind==='commons-original')return '维基共享资源 · 上传原片 · '+commonsVideo(item.url).kind.toUpperCase();
         if(item.kind==='archive-embed')return 'Internet Archive · 完整文件 · '+url.pathname.slice(9);
         if(item.kind==='bili-embed')return 'B 站播放器 · '+(item.part?'第 '+item.part+' P':item.cid?'分集编号 '+item.cid:'第 1 P');
         return [item.kind.toUpperCase(),url.host+url.pathname,...variant].join(' · ');

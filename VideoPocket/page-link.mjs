@@ -3,6 +3,7 @@ import {mediaLink,isFileKind} from './media-link.mjs';
 import {biliEmbed} from './bili-share.mjs';
 import {streamableEmbed} from './streamable.mjs';
 import {archiveEmbed} from './archive.mjs';
+import {wikipediaOriginal} from './commons.mjs';
 
 export function pageAddress(value,base) {
   if(typeof value!=='string' || !value.trim() || value.length>16384)return null;
@@ -84,7 +85,7 @@ export function declaredVideos(html,page,doc=document) {
   const root=template.content,baseElement=root.querySelector('base[href]');
   const base=baseElement ? pageAddress(baseElement.getAttribute('href'),page.href) : page;
   if(!base)return {items:[],auto:false};
-  const entries=new Map();
+  const entries=new Map(),originals=new Map();
   let ambiguous=!!page.hash;
   function add(raw,title,primary=false,mime='') {
     const url=pageAddress(raw,base.href);
@@ -104,9 +105,17 @@ export function declaredVideos(html,page,doc=document) {
     const styled=!!video.closest('[style],[class]');
     const name=video.getAttribute('aria-label') || video.getAttribute('title');
     const sources=video.hasAttribute('src')?[video]:[...video.querySelectorAll(':scope > source[src]')];
+    const original=video.hasAttribute('data-mw-tmh') && wikipediaOriginal(page,video.getAttribute('resource'),
+      sources.map(s=>pageAddress(s.getAttribute('src'),base.href)?.href));
+    if(original)originals.set(original.page,{url:original.page,kind:'commons-original',title:original.name.replaceAll('_',' '),primary:false});
     let found=false;
     for(const source of sources){
       const supported=add(source.getAttribute('src'),name,video.hasAttribute('controls') && !secondary && !styled,source.getAttribute('type'));
+      if(original && supported && source.hasAttribute('data-transcodekey')){
+        const file=mediaLink(pageAddress(source.getAttribute('src'),base.href).href,source.getAttribute('type'));
+        const height=source.getAttribute('data-height'),item=entries.get(file.kind+'|'+file.url);
+        item.displayTitle=original.name.replaceAll('_',' ')+' · 播放版 '+(/^\d{1,5}$/.test(height)?height+'p ':'')+file.kind.toUpperCase();
+      }
       found ||=supported;
       if(!supported)ambiguous=true;
     }
@@ -271,7 +280,8 @@ export function declaredVideos(html,page,doc=document) {
        !/^(?:download(?: video)?|下载(?:视频)?|mp4|webm)$/i.test(caption))item.displayTitle=caption;
     if(!existing)entries.set(key,item);
   }
-  const items=[...entries.values()];
+  const all=[...originals.values(),...entries.values()],items=all.slice(0,200);
+  if(all.length>items.length)truncated=true;
   const first=items[0];
   const dynamic=[...root.querySelectorAll('script')].some(tag=>!['application/ld+json','application/json'].includes((tag.getAttribute('type') || '').toLowerCase()));
   const auto=items.length===1 && !dynamic && !root.querySelector('style,link[rel~="stylesheet" i]') && !ambiguous && first.primary && !root.querySelector('iframe,embed,object') &&

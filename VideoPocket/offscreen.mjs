@@ -173,7 +173,7 @@ async function assemble(job, source) {
   const tabId=job.resultTabId ?? job.progress.tabId;
   let message, failed = false, offerRecording = false;
   try {
-    const save = {dash: saveDash, hls: saveHls, bili: saveDeclaredPair, mp4:saveFileLink, mov:saveFileLink, webm:saveFileLink}[job.progress.kind];
+    const save = isFileKind(job.progress.kind)?saveFileLink:{dash: saveDash, hls: saveHls, bili: saveDeclaredPair}[job.progress.kind];
     const file = await save(source, {
       signal,
       transmuxTs,
@@ -221,12 +221,12 @@ async function saveFileLink({url,original,kind,exactFile,pending,tikTokPage,douy
   }
   const commons=commonsPage?await resolveCommons(commonsPage,signal):null;
   const request={redirect:original || commons || exactFile?'error':'follow',referrerPolicy:'no-referrer',signal};
-  const file=douyinPage ? await saveDouyinPost(douyinPage,createRecordingSink,signal,onProgress) : tikTokPage ? await saveTikTokShare(tikTokPage,createRecordingSink,signal,onProgress) : await readVideoFile(commons?.url || url,createRecordingSink,request,commons?.size ?? original?.size,onProgress,kind,pending);
+  const file=douyinPage ? await saveDouyinPost(douyinPage,createRecordingSink,signal,onProgress) : tikTokPage ? await saveTikTokShare(tikTokPage,createRecordingSink,signal,onProgress) : await readVideoFile(commons?.url || url,createRecordingSink,request,commons?.size ?? original?.size,onProgress,kind,pending,commons);
   if (original) {
     try { await verifyBlueskyBlob(file.blob,original.cid,signal); }
     catch (error) { await file.clean?.(); throw error; }
   }
-  return {blob:new Blob([file.blob],{type:kind==='mov'?'video/quicktime':'video/'+kind}),cleanup:file.clean,ext:kind};
+  return {blob:file.blob.slice(0,file.blob.size,kind==='ogv'?'video/ogg':kind==='mov'?'video/quicktime':'video/'+kind),cleanup:file.clean,ext:kind};
 }
 
 function startAssembly({tabId, resultTabId, helperToken, title, url, kind, pair, original, exactFile, tikTokPage, douyinPage, commonsPage, responseToken, linkScope = false, pageToken, documentId, frameId, cctvPlayer, cctvPlaylist, liveEdges, owner}) {
