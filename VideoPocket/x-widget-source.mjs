@@ -1,5 +1,5 @@
 import {matchesPost,xWidgetItems,widgetPoster} from './x-player.mjs';
-import {xChatPostUrl} from './x-chat-link.mjs';
+import {xChatPostUrl,officialTextPost} from './x-chat-link.mjs';
 
 const embedOrigins = new Set(['https://platform.twitter.com', 'https://platform.x.com']);
 const maxMetadataBytes = 512 * 1024;
@@ -61,7 +61,7 @@ export function canonicalXShareLink(raw){
 }
 // Only UI input uses chat aliases. Validation of publisher metadata and
 // official short-link redirects keeps its own strict X-origin parser.
-export function parseXUserLink(raw){return parseXShareLink(xChatPostUrl(raw) || raw);}
+export function parseXUserLink(raw){return parseXShareLink(xChatPostUrl(raw) || officialTextPost(raw) || raw);}
 
 function widgetRequest(frameUrl, source) {
   const postId = widgetPost(frameUrl), request = endpoint(source);

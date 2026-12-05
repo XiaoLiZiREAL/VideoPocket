@@ -1,5 +1,5 @@
 import {canonicalXShareLink} from './x-widget-source.mjs';
-import {xChatPostUrl,xChatHosts} from './x-chat-link.mjs';
+import {xChatPostUrl,xChatHosts,officialTextPost} from './x-chat-link.mjs';
 import {xShortLink} from './x-short.mjs';
 import {mediaLink} from './media-link.mjs';
 import {pageAddress} from './page-link.mjs';
@@ -20,7 +20,7 @@ const filePatterns=['mp4','m4v','webm','mov','m3u8','mpd'].flatMap(ext=>{
 });
 const key=id=>'xLinkMenu:'+id;
 export function menuAddress(raw){
-  return xChatPostUrl(raw) || canonicalXShareLink(raw) || (/^https:\/\//i.test(raw)?xShortLink(raw):null);
+  return xChatPostUrl(raw) || officialTextPost(raw) || canonicalXShareLink(raw) || (/^https:\/\//i.test(raw)?xShortLink(raw):null);
 }
 export async function openMenuLink(info,tab,api=chrome){
   const file=info.menuItemId===fileMenuId;
@@ -52,7 +52,8 @@ export function installLinkMenu(api=chrome){
     api.contextMenus.create({id:menuId,title:'下载这条 X 帖子的视频',contexts:['link'],
       documentUrlPatterns:['https://*/*','http://*/*'],
       targetUrlPatterns:['x.com','www.x.com','mobile.x.com','twitter.com','www.twitter.com','mobile.twitter.com',...xChatHosts]
-        .map(h=>'https://'+h+'/*/status/*').concat(['https://t.co/*','https://pic.x.com/*','https://pic.twitter.com/*'])});
+        .map(h=>'https://'+h+'/*/status/*').concat(['x.com','twitter.com','www.x.com','www.twitter.com','mobile.x.com','mobile.twitter.com'].flatMap(h=>
+          ['http://'+h+'/*/status/*','*://'+h+'/*/statuses/*','*://'+h+'/statuses/*']),['https://t.co/*','https://pic.x.com/*','https://pic.twitter.com/*'])});
     api.contextMenus.create({id:fileMenuId,title:'用视频口袋下载完整视频',contexts:['link'],
       documentUrlPatterns:['https://*/*','http://*/*'],targetUrlPatterns:filePatterns});
     api.contextMenus.create({id:playerMenuId,title:'下载这个播放器的视频',contexts:['video'],
