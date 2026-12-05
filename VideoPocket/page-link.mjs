@@ -4,6 +4,7 @@ import {biliEmbed} from './bili-share.mjs';
 import {streamableEmbed} from './streamable.mjs';
 import {archiveEmbed} from './archive.mjs';
 import {giphyGif} from './giphy.mjs';
+import {schemaVideoSources,microdataVideos} from './schema-video.mjs';
 import {wikipediaOriginal} from './commons.mjs';
 import {mastodonPost,mastodonEvidence,readMastodon} from './mastodon.mjs';
 
@@ -177,6 +178,7 @@ export function declaredVideos(html,page,doc=document) {
     else if(prop==='og:video:type')group.mime=value;
   }
   addGroup();
+  for(const f of microdataVideos(root))add(f.url,f.name,false,f.mime);
   for(const script of root.querySelectorAll('script[type="application/ld+json" i]')){
     if(script.closest('noscript'))continue;
     let json;
@@ -186,10 +188,9 @@ export function declaredVideos(html,page,doc=document) {
       if(i>=2048 || pending.length>2048){ambiguous=true;break;}
       const item=pending[i];
       if(!item || typeof item!=='object')continue;
-      const types=[].concat(item['@type'] || []);
-      if(types.some(t=>t==='VideoObject' || t==='https://schema.org/VideoObject' || t==='http://schema.org/VideoObject')){
-        if(!add(item.contentUrl,item.name,false,item.encodingFormat))ambiguous=true;
-      }
+      const files=schemaVideoSources(item);
+      if(files && !files.length)ambiguous=true;
+      for(const f of files || [])if(!add(f.url,f.name,false,f.mime))ambiguous=true;
       for(const key of ['@graph','mainEntity','video','associatedMedia']){
         const child=item[key];
         if(Array.isArray(child)){
