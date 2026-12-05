@@ -283,14 +283,15 @@ async function prepare(plan, read) {
   return {...plan, init: initBytes, fragments, kinds: trackKinds(initBytes)};
 }
 
-function mediaReader(signal, credentialOrigin, readPage) {
+function mediaReader(signal, credentialOrigin, readPage, allow) {
   let transferred = 0;
   return async (r, limit) => {
     signal?.throwIfAborted();
+    if(allow && !allow(r.url))throw new Error('音视频轨道没有指向同一个 Reddit 视频。');
     const budget = Math.min(limit, maxFile - transferred);
     if (budget <= 0 || (r.range && r.range.end - r.range.start + 1 > budget)) throw endUser('DASH 视频或单个分段过大');
     const data = readPage ? await readPage(r,budget) :
-      (await readBytes(r.url, {signal, credentialOrigin, range: r.range, limit: budget})).bytes;
+      (await readBytes(r.url, {signal, credentialOrigin, range: r.range, limit: budget,exactPublicUrl:!!allow})).bytes;
     signal?.throwIfAborted();
     if (!(data instanceof Uint8Array) || !data.length || data.length > budget ||
         (r.range && data.length !== r.range.end-r.range.start+1)) throw endUser('DASH 文件数据不完整');
@@ -300,14 +301,37 @@ function mediaReader(signal, credentialOrigin, readPage) {
   };
 }
 
-export async function saveDash(url, {signal, onProgress, anonymous = false} = {}) {
+export async function saveDash(url, {signal, onProgress, anonymous = false,redditTrack} = {}) {
   const selected = httpUrl(url);
   const credentialOrigin = anonymous ? null : new URL(selected).origin;
-  const {bytes, finalUrl} = await readBytes(selected, {signal, credentialOrigin, limit: 4 * MiB});
+  const track=redditTrack && new URL(redditTrack),folder=track && new URL('.',track);
+  if(track && (!/^https:\/\/v\.redd\.it\/[a-z0-9]{5,32}\/DASH_\d{2,4}\.mp4$/.test(track.href) || selected!==folder.href+'DASHPlaylist.mpd'))throw Error('Reddit 视频与播放清单不匹配。');
+  const allow=track && (raw=>{
+    const u=new URL(raw);
+    return !u.username && !u.password && !u.hash && new URL('.',u).href===folder.href && /^DASH_[\w.-]+\.mp4$/i.test(u.pathname.split('/').pop());
+  });
+  let manifest;
+  try{manifest=await readBytes(selected,{signal,credentialOrigin,limit:4*MiB,exactPublicUrl:!!track});}
+  catch(e){
+    signal?.throwIfAborted();
+    if(track && (e instanceof TypeError || /HTTP (?:404|410|5\d\d)\b/.test(e.message)))throw Object.assign(Error('Reddit 音轨清单暂不可用。'),{name:'RedditManifestUnavailable'});
+    throw e;
+  }
+  const {bytes,finalUrl}=manifest;
   const {candidates, seconds} = parseManifest(bytes);
-  const read = mediaReader(signal, credentialOrigin);
+  const read = mediaReader(signal, credentialOrigin,undefined,allow);
   async function choose(kind) {
-    const list = candidates[kind];
+    let list = candidates[kind];
+    if(track && kind==='video'){
+      list=list.filter(c=>{
+        try{const spec=address(c,finalUrl,seconds);return spec.base===track.href && (!spec.init || spec.init.url===track.href);}catch{return false;}
+      });
+      if(!list.length){
+        if([...candidates.video,...candidates.audio].some(c=>c.locked))throw protectedMedia();
+        throw Object.assign(Error('Reddit 播放清单没有列出选中的画面文件。'),{name:'RedditTrackUnlisted'});
+      }
+      if(list.length!==1)throw Error('Reddit 播放清单无法唯一确认选中的画面。');
+    }
     let firstError;
     let attempts = 0;
     for (const item of list) {

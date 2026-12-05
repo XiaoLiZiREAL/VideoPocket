@@ -173,11 +173,12 @@ async function assemble(job, source) {
   const tabId=job.resultTabId ?? job.progress.tabId;
   let message, failed = false, offerRecording = false;
   try {
-    const save = isFileKind(job.progress.kind)?saveFileLink:{dash: saveDash, hls: saveHls, bili: saveDeclaredPair}[job.progress.kind];
+    const save = job.redditTrack?saveRedditSelection:isFileKind(job.progress.kind)?saveFileLink:{dash: saveDash, hls: saveHls, bili: saveDeclaredPair}[job.progress.kind];
     const file = await save(source, {
       signal,
       transmuxTs,
       anonymous:!!job.progress.linkScope,
+      redditTrack:job.redditTrack,
       cctvPlayer: job.cctvPlayer,
       cctvPlaylist: job.cctvPlaylist,
       liveEdges: job.liveEdges,
@@ -214,6 +215,15 @@ async function assemble(job, source) {
   }
 }
 
+async function saveRedditSelection(url,options){
+  try{return await saveDash(url,options);}
+  catch(error){
+    options.signal.throwIfAborted();
+    if(!['RedditManifestUnavailable','RedditTrackUnlisted'].includes(error.name))throw error;
+    const file=await saveFileLink({url:options.redditTrack,kind:'mp4',exactFile:true},options);
+    return {...file,warning:'无法从 Reddit 清单确认音轨，已保存所选的原文件，可能没有声音。'};
+  }
+}
 async function saveFileLink({url,original,kind,exactFile,pending,tikTokPage,douyinPage,commonsPage,xQuality},options) {
   const {signal,onProgress}=options;
   let warning;
@@ -239,13 +249,13 @@ async function saveFileLink({url,original,kind,exactFile,pending,tikTokPage,douy
   return {blob:file.blob.slice(0,file.blob.size,kind==='ogv'?'video/ogg':kind==='mov'?'video/quicktime':'video/'+kind),cleanup:file.clean,ext:kind,warning};
 }
 
-function startAssembly({tabId, resultTabId, helperToken, title, url, kind, pair, original, exactFile, tikTokPage, douyinPage, commonsPage, xQuality, responseToken, linkScope = false, pageToken, documentId, frameId, cctvPlayer, cctvPlaylist, liveEdges, owner}) {
+function startAssembly({tabId, resultTabId, helperToken, title, url, kind, pair, original, exactFile, tikTokPage, douyinPage, commonsPage, xQuality, redditTrack, responseToken, linkScope = false, pageToken, documentId, frameId, cctvPlayer, cctvPlaylist, liveEdges, owner}) {
   if (assembly) throw new Error('正在保存另一个视频，请等待完成或先取消。');
   if (!isFileKind(kind) && !['dash','hls','bili'].includes(kind)) throw new Error('无法识别视频格式。');
   if (!Number.isInteger(tabId) || (kind === 'bili' ? !pair : !/^https?:\/\//i.test(url))) {
     throw new Error('视频地址无效，请重新播放后重试。');
   }
-  const job = {control: new AbortController(), finish: new AbortController(), resultTabId, helperToken, pageToken, cctvPlayer, cctvPlaylist, liveEdges, owner, progress: {
+  const job = {control: new AbortController(), finish: new AbortController(), resultTabId, helperToken, pageToken, cctvPlayer, cctvPlaylist, liveEdges, owner, redditTrack, progress: {
     id: crypto.randomUUID(), tabId, title, kind, linkScope, startedAt:Date.now(), documentId, frameId, needsPage: !!pageToken && !helperToken, done: 0, total: 0, phase: 'fetching'
   }};
   const pending=responseToken?takeResponse(responseToken,url,kind):null;

@@ -12,6 +12,10 @@ function address(value) {
 export function redditLink(value) {
   const url=address(value);
   if(!url)return null;
+  const track=url.origin==='https://v.redd.it' && /^\/([a-z0-9]{5,32})\/(DASH_\d{2,4}\.mp4)$/.exec(url.pathname);
+  if(track && [...url.searchParams].every(([k,v])=>k==='source' && v==='fallback' || /^utm_\w+$/.test(k))){
+    return {asset:track[1],track:track[2]};
+  }
   const asset=url.origin==='https://v.redd.it' ? /^\/([a-z0-9]{5,32})\/?$/.exec(url.pathname)?.[1] :
     sites.has(url.origin) ? /^\/video\/([a-z0-9]{5,32})\/?$/.exec(url.pathname)?.[1] ||
       /^\/link\/[a-z0-9]{2,12}\/video\/([a-z0-9]{5,32})\/player\/?$/.exec(url.pathname)?.[1] : null;
@@ -77,6 +81,10 @@ export async function redditPageSource(id,tabId) {
 }
 
 export async function redditSource(link,tabId) {
+  if(link.track){
+    const root='https://v.redd.it/'+link.asset+'/';
+    return {...nativeSource(link.asset),redditTrack:root+link.track,title:'Reddit '+link.asset+' - '+link.track.slice(0,-4)};
+  }
   if(link.asset)return nativeSource(link.asset);
   const onPage=await redditPageSource(link.id,tabId);
   if(onPage)return onPage;

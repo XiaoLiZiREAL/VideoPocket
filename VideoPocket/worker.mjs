@@ -394,6 +394,14 @@ function popupMedia(media) {
     playerRecordTarget:media.playerRecordTarget, incompatibleSource: !!media.incompatibleSource, items};
 }
 
+async function startRedditTrack(tabId,link,details={}){
+  const source=await redditSource(link);
+  await ensureEngine();const tab=await chrome.tabs.get(tabId);
+  const started=await engine('assemble',{...source,...details,tabId,linkScope:tab.incognito?'private':'normal'});
+  await syncBadge(tabId);
+  return {ok:true,accepted:true,jobId:started.assembly?.id,message:'正在保存所选画质，并检查同一视频的音轨。'};
+}
+
 async function save(tabId, url, currentMedia, sender, attemptId, report) {
   const owner = sender?.documentId && /^[0-9a-f]{32}$/.test(attemptId || "")
     ? {documentId:sender.documentId,attemptId} : undefined;
@@ -405,6 +413,11 @@ async function save(tabId, url, currentMedia, sender, attemptId, report) {
     const item = media.items.find(value => value.url === url);
     if (!item && media.protected) throw new Error("播放器已启用内容保护，请使用网站提供的离线入口。");
     if (!item) throw new Error("视频地址已变化。请播放视频后重试。");
+    const reddit=redditLink(item.url);
+    if(reddit?.track){
+      if(media.protected)throw Error('播放器已启用内容保护，请使用网站提供的离线入口。');
+      return await startRedditTrack(tabId,reddit,{title:item.title || 'Reddit '+reddit.asset,owner,documentId:sender?.documentId || item.documentId,frameId:sender?.frameId ?? item.frameId});
+    }
     if (item.cctvPlayback) {
       const player = await chrome.tabs.sendMessage(tabId,{type:'VP_CONFIRM_PLAYER',playerSrc:item.playerSrc,
         attemptId:owner?.attemptId},{documentId:item.documentId}).catch(() => null);
@@ -677,7 +690,7 @@ async function handlePopup(msg) {
       const origin=await chrome.tabs.get(tabId);
       const current=async()=>{
         const [tab]=await chrome.tabs.query({active:true,lastFocusedWindow:true});
-        const same=url=>{const at=redditLink(url);return !!at && (link.id?at.id===link.id:at.asset===link.asset);};
+        const same=url=>{const at=redditLink(url);return !!at && (link.id?at.id===link.id:at.asset===link.asset && at.track===link.track);};
         return tab?.id===tabId && same(tab.url) && (!tab.pendingUrl || same(tab.pendingUrl));
       };
       if(msg.current && !await current())throw Error('帖子已切换，请重新打开视频口袋。');
@@ -742,6 +755,8 @@ async function handlePopup(msg) {
     case "MEDIA_LINK_SAVE": {
       const file=mediaLink(msg.url,msg.declaredType);
       if (!file) throw Error('请输入完整的视频文件或播放列表链接。');
+      const reddit=redditLink(file.url);
+      if(reddit?.track && !msg.responseToken)return await startRedditTrack(tabId,reddit);
       const exactFile=!!msg.declaredPage;
       if(exactFile && (!isFileKind(file.kind) || new URL(msg.declaredPage).origin!==new URL(file.url).origin))throw Error('网页视频的来源已变化。');
       if(typeof msg.title==='string' && msg.title.trim())file.title=msg.title.trim().slice(0,140);
