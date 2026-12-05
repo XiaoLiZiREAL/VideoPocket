@@ -11,7 +11,7 @@ import {matchMangoFragment} from "./hls.mjs";
 import {resolveBiliShare} from './bili-share.mjs';
 import {biliPage,biliTargetMatches,getBiliMedia,readBiliPageRange,releaseBiliRead} from "./bili.mjs";
 import {isXPlayerFrame,widgetPoster} from "./x-player.mjs";
-import {parseXPostLink, readXCardVideo, readXPostLinkItems, readXWidgetItems, saveWidgetPopupChoice, widgetPopupChoices} from "./x-widget-source.mjs";
+import {parseXShareLink, readXCardVideo, readXPostLinkItems, readXWidgetItems, saveWidgetPopupChoice, widgetPopupChoices} from "./x-widget-source.mjs";
 import {resolveTikTokFile,tikTokPostLink} from "./tiktok.mjs";
 import {bindBlueskyVideo, resolveBlueskyFile, blueskyPostLink, resolveBlueskyPost} from "./bsky.mjs";
 import {bindWeiboPost,saveWeiboFile} from "./weibo.mjs";
@@ -746,7 +746,8 @@ async function handlePopup(msg) {
       if (starting.has(key)) throw new Error('这段视频正在下载。');
       starting.add(key);
       try {
-        const items = await readXPostLinkItems(msg.postId,msg.source,msg.requestedOrdinal ?? msg.pageOrdinal,true);
+        if(msg.photoOrdinal!==undefined && !Number.isInteger(msg.requestedOrdinal))throw Error('请先选择这个帖子里要保存的视频。');
+        const items = await readXPostLinkItems(msg.postId,msg.source,msg.requestedOrdinal ?? msg.pageOrdinal,true,undefined,msg.photoOrdinal);
         const item = items.find(i => i.postId === (msg.mediaPostId ?? msg.postId) && i.index === msg.index && i.mediaId === msg.mediaId && i.poster === msg.poster);
         if (!item) throw new Error('可下载的视频已变化，请重新提交链接。');
         if (msg.requestedOrdinal === null && !item.onlyVideo) {
@@ -758,8 +759,9 @@ async function handlePopup(msg) {
         if ('pageOrdinal' in msg) {
           const [tab] = await chrome.tabs.query({active:true,lastFocusedWindow:true});
           const samePost = url => {
-            const post = parseXPostLink(url);
-            return post?.postId === msg.postId && post.ordinal === msg.pageOrdinal;
+            const post = parseXShareLink(url);
+            return post?.postId === msg.postId && post.ordinal === msg.pageOrdinal &&
+              (post.photo?post.ordinal:undefined)===msg.photoOrdinal;
           };
           if (tab?.id !== tabId || !samePost(tab.url) || (tab.pendingUrl && !samePost(tab.pendingUrl))) {
             throw new Error('当前 X 帖子或视频已切换，请重新打开视频口袋。');

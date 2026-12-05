@@ -42,6 +42,23 @@ export function publicWidgetUrl(postId) {
   return 'https://platform.twitter.com/embed/Tweet.html?id=' + postId + '&dnt=true&lang=zh-cn';
 }
 
+// Keep photo URLs out of the strict video parser used for attachment order.
+export function parseXShareLink(value) {
+  const video=parseXPostLink(value);
+  if(video || typeof value!=='string')return video;
+  const input=value.trim();
+  const url=endpoint(/^(?:www\.|mobile\.)?(?:x|twitter)\.com\//i.test(input)?'https://'+input:input);
+  if(!url || !/\/photo\/[1-4]\/?$/.test(url.pathname))return null;
+  url.pathname=url.pathname.replace(/\/photo\/([1-4])\/?$/,'/video/$1');
+  const post=parseXPostLink(url.href);
+  return post?.ordinal?{...post,photo:true}:null;
+}
+
+export function canonicalXShareLink(raw){
+  const post=parseXShareLink(raw);
+  return post?'https://x.com/i/status/'+post.postId+(post.ordinal?(post.photo?'/photo/':'/video/')+post.ordinal:''):null;
+}
+
 function widgetRequest(frameUrl, source) {
   const postId = widgetPost(frameUrl), request = endpoint(source);
   if (!postId || request?.origin !== 'https://cdn.syndication.twimg.com' || request.pathname !== '/tweet-result' || request.hash ||
@@ -127,8 +144,15 @@ export async function readXWidgetItems(frameUrl, source, revalidate = false) {
 
 // Numbered links address the outer post. A plain post link can also show
 // the video published inside the directly quoted post, with its own author.
-export async function readXPostLinkItems(postId,source,ordinal,revalidate = false,cancel) {
+export async function readXPostLinkItems(postId,source,ordinal,revalidate = false,cancel,photoOrdinal) {
   const post = await readWidgetPost(publicWidgetUrl(postId),source,revalidate,cancel);
+  if(photoOrdinal!==undefined){
+    const media=post?.mediaDetails;
+    if(!Number.isInteger(photoOrdinal) || photoOrdinal<1 || photoOrdinal>4 || !Array.isArray(media) ||
+      media[photoOrdinal-1]?.type!=='photo' || !orderedAttachments(media,postId))
+      throw Error('无法确认链接指向的图片位置，请使用帖子的完整链接。');
+    return describeVideos(post,postId,false).map(item=>({...item,photoOrdinal}));
+  }
   const quoted = post?.quoted_tweet;
   const quoteId = quoted?.id_str ?? (typeof quoted?.id === 'string' || Number.isSafeInteger(quoted?.id) ? String(quoted.id) : null);
   const includeQuote = ordinal == null && quoteId !== postId && matchesPost(quoted,quoteId);

@@ -9,7 +9,7 @@ import {otherVideoPage,vimeoDownload} from './page-link.mjs';
 import {lookupPage} from './page-lookup.mjs';
 import {redditLink} from './reddit.mjs';
 import {waitForPublicPlayer} from './x-public-player.mjs';
-import {parseXPostLink, readXPostLinkItems} from './x-widget-source.mjs';
+import {parseXShareLink as parseXPostLink, readXPostLinkItems} from './x-widget-source.mjs';
 import {streamablePage} from './streamable.mjs';
 import {blueskyPostLink} from './bsky.mjs';
 import {biliShare} from './bili-share.mjs';
@@ -48,7 +48,7 @@ async function download(item, source, version, page, requestedOrdinal,preferHls=
     if (generation!==version)return;
     if (page && tab?.id !== page.id) throw Error('当前标签页已切换，请重新打开视频口袋。');
     const result = await chrome.runtime.sendMessage({type:'X_LINK_SAVE', tabId:tab?.id,...(preferHls && {preferHls:true,retryOf}),
-      ...(page && {pageOrdinal:page.ordinal}),...(requestedOrdinal !== undefined && {requestedOrdinal}),postId:item.parentPostId || item.postId,mediaPostId:item.postId, index:item.index, mediaId:item.mediaId, poster:item.poster, source});
+      ...(page && {pageOrdinal:page.ordinal}),...(item.photoOrdinal && {photoOrdinal:item.photoOrdinal}),...(requestedOrdinal !== undefined && {requestedOrdinal}),postId:item.parentPostId || item.postId,mediaPostId:item.postId, index:item.index, mediaId:item.mediaId, poster:item.poster, source});
     if (!result?.ok || !(Number.isInteger(result.id) || result.jobId)) throw Error(result?.error || '下载未开始，请重试。');
     if(result.jobId){
       assembled=true;
@@ -271,12 +271,12 @@ async function findPost(page,pickedUrl,showArchiveFiles=false,menuTab) {
     const signal=active.signal;
     const source = await waitForPublicPlayer(post.postId, signal);
     signal.throwIfAborted();
-    const items = await readXPostLinkItems(post.postId, source, post.ordinal,false,signal);
+    const items = await readXPostLinkItems(post.postId, source, post.ordinal,false,signal,post.photo?post.ordinal:undefined);
     if (generation !== version) return;
-    if (!items.length) throw Error('这条公开帖子没有可直接保存的 MP4。');
+    if (!items.length) throw Error(post.photo?'这条图片帖没有可直接保存的视频。':'这条公开帖子没有可直接保存的 MP4。');
     const selected = post.ordinal === null ? items.find(i => i.onlyVideo)
       : items.find(i => i.videoOrder && i.index + 1 === post.ordinal);
-    if (selected) { await download(selected, source, version, page, post.ordinal); return; }
+    if (selected && !post.photo) { await download(selected, source, version, page, post.ordinal); return; }
     const otherPosition=post.ordinal!==null && items.every(i=>i.videoOrder);
     for (const item of items) {
       const button = document.createElement('button');
@@ -295,7 +295,7 @@ async function findPost(page,pickedUrl,showArchiveFiles=false,menuTab) {
       button.addEventListener('click', () => { if (version === generation && !submit.disabled) void download(item,source,version,page,otherPosition?item.index+1:undefined); });
       choices.append(button);
     }
-    status.textContent = otherPosition?'链接指向第 '+post.ordinal+' 项，这个位置没有可直接下载的视频。下面是同帖其他视频，点选后才会下载。':'点想保存的那一段即可下载。';
+    status.textContent = post.photo?'链接指向第 '+post.ordinal+' 项图片。下面是同帖其他视频，点选后才会下载。':otherPosition?'链接指向第 '+post.ordinal+' 项，这个位置没有可直接下载的视频。下面是同帖其他视频，点选后才会下载。':'点想保存的那一段即可下载。';
   } catch (error) {
     if (generation === version) status.textContent = error.message;
   } finally {

@@ -1,4 +1,4 @@
-import {parseXPostLink} from './x-widget-source.mjs';
+import {canonicalXShareLink} from './x-widget-source.mjs';
 import {xShortLink} from './x-short.mjs';
 import {mediaLink} from './media-link.mjs';
 
@@ -11,8 +11,7 @@ const filePatterns=['mp4','m4v','webm','mov','m3u8','mpd'].flatMap(ext=>{
 });
 const key=id=>'xLinkMenu:'+id;
 export function menuAddress(raw){
-  const post=parseXPostLink(raw);
-  return post?'https://x.com/i/status/'+post.postId+(post.ordinal?'/video/'+post.ordinal:''):(/^https:\/\//i.test(raw)?xShortLink(raw):null);
+  return canonicalXShareLink(raw) || (/^https:\/\//i.test(raw)?xShortLink(raw):null);
 }
 export async function openMenuLink(info,tab,api=chrome){
   const file=info.menuItemId===fileMenuId;

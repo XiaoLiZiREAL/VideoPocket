@@ -1,5 +1,5 @@
 import {readShortRedirect} from './short-redirect.mjs';
-import {parseXPostLink} from './x-widget-source.mjs';
+import {canonicalXShareLink} from './x-widget-source.mjs';
 
 export function isXShortHost(value){
   try{return ['t.co','pic.twitter.com','pic.x.com'].includes(new URL(value).hostname.toLowerCase());}catch{return false;}
@@ -12,8 +12,7 @@ export function xShortLink(text){
 
 function postAddress(raw){
   if(typeof raw!=='string' || !/^https:\/\//i.test(raw))return null;
-  const post=parseXPostLink(raw);
-  return post?'https://x.com/i/status/'+post.postId+(post.ordinal?'/video/'+post.ordinal:''):null;
+  return canonicalXShareLink(raw);
 }
 export function shortDestination(status,headers){
   if(![301,302,303,307,308].includes(status) || !Array.isArray(headers))return null;
