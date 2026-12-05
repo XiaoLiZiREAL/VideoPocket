@@ -20,6 +20,7 @@ import {mediaLink,isFileKind} from './media-link.mjs';
 import {consumeMenuLink} from './x-link-menu.mjs';
 import {xChoiceThumbnail} from './x-player.mjs';
 import {richShareAddress,inertClipboardLinks} from './clipboard-link.mjs';
+import {pastedXEmbed} from './x-embed-paste.mjs';
 
 const form = document.getElementById('x-link-form');
 const input = document.getElementById('x-link-input');
@@ -82,7 +83,7 @@ async function findPost(page,pickedUrl,showArchiveFiles=false,menuTab,resultBox,
   reset();
   (resultBox || document.getElementById(page ? 'x-current-result' : 'x-links')).append(choices,status);
   let address;
-  try { address=page ? page.url : pickedUrl || shareAddress(input.value); }
+  try { address=page ? page.url : pickedUrl || pastedXEmbed(input.value) || shareAddress(input.value); }
   catch(error){status.textContent=error.message;return;}
   const archive=archivePage(address);
   const commons=commonsVideo(address);
@@ -393,6 +394,7 @@ export function setupBiliParts(tab){
 form.addEventListener('submit', event => { event.preventDefault(); void findPost(); });
 input.addEventListener('input', reset);
 function pastedShare(data){
+  try{const embed=pastedXEmbed(data?.getData('text/plain'));if(embed)return embed;}catch{return null;}
   return richShareAddress(data,u=>parseXPostLink(u) || xShortLink(u) || blueskyPostLink(u) ||
     biliShare(u) || tikTokPostLink(u) || tikTokShort(u) || douyinPost(u) || douyinShort(u) ||
     redditLink(u) || streamablePage(u) || giphyGif(u) || weiboLink(u),inertClipboardLinks);

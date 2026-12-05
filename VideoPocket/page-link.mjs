@@ -17,6 +17,34 @@ export function pageAddress(value,base) {
   }catch{return null;}
 }
 
+export function xQuotePermalink(node,base){
+  // Standard publish.twitter.com markup puts the date permalink directly
+  // inside the blockquote. Links in the tweet body refer to other content.
+  const ids=new Map(),author=/^\s*[—–-]\s*[^@]{0,120}\(@([a-z\d_]{1,15})\)\s*$/i;
+  function signedLink(a,signature){
+    if(!a || a.closest('[hidden],[inert],[aria-hidden="true"]'))return;
+    const handle=author.exec(signature)?.[1];
+    const url=pageAddress(a.getAttribute('href'),base),post=url && parseXPostLink(url.href);
+    if(handle && post && url.pathname.split('/')[1].toLowerCase()===handle.toLowerCase())
+      ids.set(post.postId+'|'+(post.ordinal || ''),url.href);
+  }
+  const last=node.lastElementChild,bodyElement=node.querySelector(':scope > p');
+  if(last?.tagName==='A' && bodyElement && node.querySelectorAll(':scope > a[href]').length===1){
+    let signature='',n=bodyElement.nextSibling;
+    for(;n && n!==last && n.nodeType===3;n=n.nextSibling)signature+=n.textContent;
+    if(n===last)signedLink(last,signature);
+  }
+  // WordPress may wrap the attribution line in its own final paragraph.
+  if(last?.tagName==='P' && last!==bodyElement && !node.querySelector(':scope > a[href]')){
+    const a=last.lastElementChild;
+    if(a?.tagName==='A' && last.querySelectorAll('a').length===1){
+      const copy=last.cloneNode(true);copy.lastElementChild.remove();
+      signedLink(a,copy.textContent);
+    }
+  }
+  return ids.size===1?[...ids.values()][0]:null;
+}
+
 export function otherVideoPage(value) {
   const url=pageAddress(value);
   if(!url)return null;
@@ -224,32 +252,9 @@ export function declaredVideos(html,page,doc=document) {
       }
       if(url && /^https:\/\/platform\.(twitter|x)\.com$/.test(url.origin))addPost(url.href);
     }else{
-      // Standard publish.twitter.com markup puts the date permalink directly
-      // inside the blockquote. Links in the tweet body refer to other content.
-      const ids=new Map(),author=/^\s*[—–-]\s*[^@]{0,120}\(@([a-z\d_]{1,15})\)\s*$/i;
-      function signedLink(a,signature){
-        if(!a || a.closest('[hidden],[inert],[aria-hidden="true"]'))return;
-        const handle=author.exec(signature)?.[1];
-        const url=pageAddress(a.getAttribute('href'),base.href),post=url && parseXPostLink(url.href);
-        if(handle && post && url.pathname.split('/')[1].toLowerCase()===handle.toLowerCase())
-          ids.set(post.postId+'|'+(post.ordinal || ''),url.href);
-      }
-      const last=node.lastElementChild,bodyElement=node.querySelector(':scope > p');
-      if(last?.tagName==='A' && bodyElement && node.querySelectorAll(':scope > a[href]').length===1){
-        let signature='',n=bodyElement.nextSibling;
-        for(;n && n!==last && n.nodeType===3;n=n.nextSibling)signature+=n.textContent;
-        if(n===last)signedLink(last,signature);
-      }
-      // WordPress may wrap the attribution line in its own final paragraph.
-      if(last?.tagName==='P' && last!==bodyElement && !node.querySelector(':scope > a[href]')){
-        const a=last.lastElementChild;
-        if(a?.tagName==='A' && last.querySelectorAll('a').length===1){
-          const copy=last.cloneNode(true);copy.lastElementChild.remove();
-          signedLink(a,copy.textContent);
-        }
-      }
-      if(ids.size===1){
-        const raw=[...ids.values()][0],path=new URL(raw).pathname;
+      const raw=xQuotePermalink(node,base.href);
+      if(raw){
+        const path=new URL(raw).pathname;
         const handle=/^\/([a-z\d_]{1,15})\/status\//i.exec(path)?.[1];
         const body=node.querySelector(':scope > p')?.cloneNode(true);
         for(const el of body?.querySelectorAll('a,script,style,[hidden],[aria-hidden="true"]') || [])el.remove();
