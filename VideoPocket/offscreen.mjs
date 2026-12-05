@@ -10,7 +10,7 @@ import {TabRecording,createRecordingSink} from './tab-recording.mjs';
 import {readTikTokFile,saveTikTokShare} from './tiktok.mjs';
 import {resolveCommons} from './commons.mjs';
 import {resolveStreamableFile} from './streamable.mjs';
-import {verifyBlueskyBlob} from './bsky.mjs';
+import {verifyBlueskyBlob,saveBlueskyWithFallback} from './bsky.mjs';
 import {readCompleteMp4,readVideoFile} from './mp4-file.mjs';
 import {transmuxTs} from './ts-mp4.mjs';
 import {PlayerRecordingSink} from './player-recording-sink.mjs';
@@ -227,6 +227,11 @@ async function saveRedditSelection(url,options){
 }
 async function saveFileLink({url,original,kind,exactFile,pending,tikTokPage,douyinPage,commonsPage,xQuality},options) {
   const {signal,onProgress}=options;
+  if(original?.playlist){
+    return saveBlueskyWithFallback(
+      ()=>saveFileLink({url,kind,original:{cid:original.cid,size:original.size}},options),
+      ()=>saveHls(original.playlist,{...options,anonymous:true}),signal);
+  }
   let warning;
   if(xQuality){
     try{return await saveXHigherPair(xQuality,options);}

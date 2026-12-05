@@ -252,7 +252,7 @@ async function findPost(page,pickedUrl,showArchiveFiles=false,menuTab,resultBox)
       if (!reply?.ok || !reply.accepted) throw Error(reply?.error || '下载未开始，请重试。');
       if (generation===version) {
         status.dataset.jobId=reply.jobId;
-        status.textContent='正在下载并核对原始 MP4，可以关闭面板。';
+        status.textContent=reply.playback?'未能核对原片，正在下载同一帖子的播放版，可以关闭面板。':'正在下载并核对原始 MP4，可以关闭面板。';
       }
       return;
     }

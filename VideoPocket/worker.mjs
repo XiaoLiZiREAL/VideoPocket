@@ -719,9 +719,12 @@ async function handlePopup(msg) {
           if (tab?.id !== tabId || blueskyPostLink(tab.url)?.page !== post.page ||
               (tab.pendingUrl && blueskyPostLink(tab.pendingUrl)?.page !== post.page)) throw Error('当前帖子已切换，请重新打开视频口袋。');
         }
-        const started = await engine('assemble',{tabId,kind:'mp4',url:file.url,title:file.title,original:{cid:file.cid,size:file.size}});
+        const playback=file.kind==='hls';
+        const tab=await chrome.tabs.get(tabId);
+        const started = await engine('assemble',{tabId,kind:file.kind,url:file.url,title:file.title,
+          linkScope:tab.incognito?'private':'normal',...(!playback && {original:{cid:file.cid,size:file.size,playlist:file.playlist}})});
         await syncBadge(tabId);
-        return {ok:true,accepted:true,jobId:started.assembly?.id};
+        return {ok:true,accepted:true,jobId:started.assembly?.id,playback};
       } catch (error) {
         await notice(tabId,error.message || 'Bluesky 视频下载失败。',true);
         throw error;

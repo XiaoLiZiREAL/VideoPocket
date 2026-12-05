@@ -63,7 +63,10 @@ export async function readVideoFile(url,makeSink,request,size,onProgress,kind,pe
     const signal=request.signal ? AbortSignal.any([controller.signal,request.signal]) : controller.signal;
     signal.throwIfAborted();
     if(pending)signal.addEventListener('abort',()=>pending.controller.abort(),{once:true});
-    const response = pending?.response ?? await fetch(url,{...request,credentials:'omit',signal});
+    const response = pending?.response ?? await fetch(url,{...request,credentials:'omit',signal}).catch(error=>{
+      signal.throwIfAborted();throw Object.assign(new TypeError('未能连接视频文件。',{cause:error}),{code:'VIDEO_FILE_NETWORK'});
+    });
+    if([404,410,429,500,502,503,504].includes(response.status))throw Object.assign(Error('网站未能提供视频文件（HTTP '+response.status+'）。'),{httpStatus:response.status});
     if([401,403].includes(response.status))throw Error('网站未允许下载这个文件（HTTP '+response.status+'）。');
     const declaredSize=response.headers.get('Content-Length');
     const encoding=response.headers.get('Content-Encoding')?.trim().toLowerCase();

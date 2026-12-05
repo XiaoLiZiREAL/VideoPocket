@@ -100,10 +100,23 @@ export async function resolveBlueskyPost(value) {
   const binding = bindBlueskyVideo(link.page,embedded?.thumbnail,embedded?.playlist);
   if (embedded?.$type !== 'app.bsky.embed.video#view' || declared?.$type !== 'app.bsky.embed.video' ||
       !binding || binding.did !== did || binding.cid !== embedded.cid || binding.cid !== declared.video?.ref?.$link ||
-      declared.video.mimeType !== 'video/mp4') throw Error('这条 Bluesky 帖子没有提供可下载的原始 MP4。');
+      declared.video.mimeType !== 'video/mp4' || !Number.isSafeInteger(declared.video.size) || declared.video.size<32)
+    throw Error('这条 Bluesky 帖子没有提供可核对的视频。');
   const file = await resolveBlueskyFile(link.page,binding.poster,binding.playlist);
-  if (!file || file.size !== declared.video.size) throw Error('原片暂不可用，请打开帖子，播放后点画面上的保存按钮。');
-  return {...file,title:'Bluesky '+link.account+' '+link.key};
+  const title='Bluesky '+link.account+' '+link.key;
+  if(file && file.size!==declared.video.size)throw Error('原片大小与帖子不一致，请稍后重试。');
+  if (!file || file.size>100_000_000)return {kind:'hls',url:binding.playlist,title:title+' 播放版'};
+  return {...file,kind:'mp4',title};
+}
+
+export async function saveBlueskyWithFallback(original,playback,signal){
+  try{return await original();}
+  catch(error){
+    signal.throwIfAborted();
+    if(error?.code!=='VIDEO_FILE_NETWORK' && ![404,410,429,500,502,503,504].includes(error?.httpStatus))throw error;
+    const file=await playback();
+    return {...file,warning:'原片暂不可用，已保存同一帖子的播放版。'};
+  }
 }
 
 export async function verifyBlueskyBlob(blob,cid,signal) {
