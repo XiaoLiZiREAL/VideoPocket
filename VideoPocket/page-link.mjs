@@ -56,6 +56,14 @@ export function responseVideo(page,headers) {
   return {...file,mime:type,title:fileTitle(name) || file.title};
 }
 
+export function vimeoDownload(value){
+  if(typeof value!=='string' || !value.startsWith('https://player.vimeo.com/') || /[\s\\]/.test(value))return null;
+  const u=pageAddress(value);
+  if(!u || u.hash || u.origin!=='https://player.vimeo.com')return null;
+  const m=/^\/progressive_redirect\/download\/(\d+)\/rendition\/(\d{2,4}p)\/[^/]+\.mp4$/i.exec(u.pathname);
+  return m?{url:u.href,id:m[1],quality:m[2]}:null;
+}
+
 // Detached template contents are inert. Relative URLs are resolved explicitly
 // against the fetched document, never against the extension's popup.
 export function declaredVideos(html,page,doc=document) {
@@ -103,6 +111,23 @@ export function declaredVideos(html,page,doc=document) {
     if(name && filenameType(name) && mediaLink(url.href,filenameType(name))?.kind!==file.kind)continue;
     const primary=!link.closest('aside,footer,nav,header,details:not([open]),[role="complementary"],[role="navigation"],[style],[class]');
     add(raw,fileTitle(name) || link.getAttribute('aria-label') || link.getAttribute('title'),primary,mime);
+  }
+  if(html.includes('player.vimeo.com/progressive_redirect/download/')){
+    const ignored='script,style,noscript,template,textarea,pre,code,head,[hidden],[inert],[aria-hidden="true"]';
+    function offer(raw,node){
+      const entry=vimeoDownload(raw);
+      if(!entry || !node || node.closest(ignored))return;
+      const row=node.closest('tr'),cell=row?.cells?.[0];
+      const text=(cell && !cell.contains(node) ? cell.textContent : node.closest('a')?.textContent || '').trim();
+      const name=text && text.length<=100 && !/https?:\/\//i.test(text)?text:'Vimeo '+entry.id;
+      add(entry.url,name+' · '+entry.quality,false,'video/mp4');
+    }
+    for(const a of root.querySelectorAll('a[href]'))offer(a.getAttribute('href'),a);
+    const walker=doc.createTreeWalker(root,4);
+    while(walker.nextNode()){
+      const n=walker.currentNode;
+      if(!n.parentElement?.closest('a'))offer(n.data.trim(),n.parentElement);
+    }
   }
   const ogTitle=root.querySelector('meta[property="og:title"]')?.getAttribute('content');
   let group={urls:[],mime:''};

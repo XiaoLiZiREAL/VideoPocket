@@ -1,7 +1,8 @@
 import {archivePage} from './archive.mjs';
 import {commonsVideo} from './commons.mjs';
 import {douyinPost} from './douyin.mjs';
-import {parseXPostLink,blueskyPostLink,redditLink,downloadCurrentPost,startMenuLink} from './x-link.mjs';
+import {parseXPostLink,blueskyPostLink,redditLink,downloadCurrentPost,startMenuLink,findPageFiles} from './x-link.mjs';
+import {otherVideoPage} from './page-link.mjs';
 
 const el = id => document.getElementById(id);
 const primary = el("primary");
@@ -186,6 +187,14 @@ function draw() {
       title = platform==='Internet Archive'?'Internet Archive 影片':platform==='维基共享资源'?'维基共享资源原片':'当前 '+platform+' 帖子'; desc = platform==='Internet Archive'?'有多份文件时可选择上传原片或转码版。':platform==='维基共享资源'?'保存网站列出的原始视频文件。':platform==='抖音'?'按当前作品编号读取官方播放器的视频。':platform === 'X' ? '有多个视频时，可以选想保存的那一段。' : platform==='Reddit' ? '保存帖子的视频，并合并片源提供的声音。' : '从这条公开帖子下载作者上传的 MP4。';
       caption = captionPost; symbol = '↓'; action = () => downloadCurrentPost(tab);
     }
+  }
+  else if (!recording && !assembly && !loading && !media.protected && pageOK && otherVideoPage(tab.url)) {
+    const lookup=()=>findPageFiles(tab.url);
+    if(!item && !media.hasVideo && !media.playerRecordTarget && !media.preferTabRecording){
+      extra.push([caption,action]);
+      title='查找网页里的视频';desc='网页列有下载链接时，点一下就能查找。也可以先播放视频再刷新。';
+      caption='查找本页下载链接';symbol='↓';action=lookup;
+    } else extra.unshift(['查找本页下载链接',lookup]);
   }
   if (mode === "choose" && document.body.dataset.mode !== mode) el("sources").open = true;
   document.body.dataset.mode = mode;

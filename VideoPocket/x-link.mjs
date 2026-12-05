@@ -5,7 +5,7 @@ import {weiboLink} from './weibo-link.mjs';
 import {tikTokShort,tikTokShortHost,resolveTikTokShort} from './tiktok-short.mjs';
 import {tikTokPostLink} from './tiktok.mjs';
 import {isXShortHost,xShortLink,resolveXShortLink} from './x-short.mjs';
-import {otherVideoPage} from './page-link.mjs';
+import {otherVideoPage,vimeoDownload} from './page-link.mjs';
 import {lookupPage} from './page-lookup.mjs';
 import {redditLink} from './reddit.mjs';
 import {waitForPublicPlayer} from './x-public-player.mjs';
@@ -176,6 +176,8 @@ async function findPost(page,pickedUrl) {
       if(auto){await saveItem(items[0],!direct || ['mp4','webm'].includes(items[0].kind));return;}
       const labels=items.map(item=>{
         const url=new URL(item.url);
+        const vimeo=vimeoDownload(item.url);
+        if(vimeo)return 'Vimeo · MP4 · '+vimeo.quality+' · 视频 '+vimeo.id;
         const variant=['video','id','part','quality','height','width'].map(k=>{
           const value=url.searchParams.get(k);
           return /^\d{1,12}p?$/.test(value || '')?k+'='+value:null;
@@ -271,6 +273,12 @@ async function findPost(page,pickedUrl) {
   } finally {
     if (generation === version) { active = null; submit.disabled = false; input.disabled = false; }
   }
+}
+export function findPageFiles(address){
+  document.getElementById('x-links').open=true;
+  if(submit.disabled)return;
+  input.value=address;
+  return findPost(null,address);
 }
 export function downloadCurrentPost(tab) {
   const post = parseXPostLink(tab.url);
