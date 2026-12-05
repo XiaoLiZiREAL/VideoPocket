@@ -143,7 +143,10 @@ function describeVideos(post, postId, onlyVideo, fromPost=false) {
 
 export async function readXWidgetItems(frameUrl, source, revalidate = false) {
   const post = await readWidgetPost(frameUrl,source,revalidate);
-  return describeVideos(post,widgetPost(frameUrl),countVideos(post) === 1);
+  const items=describeVideos(post,widgetPost(frameUrl),countVideos(post) === 1);
+  if(!post?.quoted_tweet && post?.mediaDetails?.length===1 && items.length===1)
+    items[0].soleAttachment=true;
+  return items;
 }
 
 // Numbered links address the outer post. A plain post link can also show

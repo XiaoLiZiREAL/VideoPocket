@@ -990,7 +990,7 @@ async function handleXWidget(msg, sender) {
   if (!documentId || !Number.isInteger(frameId) || !Number.isInteger(tab?.id)) throw new Error('这张 X 视频卡片已关闭。');
   if (msg.type === 'PAGE_X_WIDGET_LIST') {
     const items = await readXWidgetItems(sender.url, msg.source);
-    return {ok:true, items:items.map(({index,mediaId,poster,label,detail}) => ({index,mediaId,poster,label,detail}))};
+    return {ok:true, items:items.map(({index,mediaId,poster,label,detail,soleAttachment}) => ({index,mediaId,poster,label,detail,...(soleAttachment && {soleAttachment:true})}))};
   }
   if (!Number.isSafeInteger(msg.index) || msg.index < 0 || !/^[0-9a-f]{32}$/.test(msg.attemptId || '') ||
       typeof msg.mediaId !== 'string' || typeof msg.poster !== 'string') throw new Error('请再点一次想下载的视频。');
@@ -1000,7 +1000,7 @@ async function handleXWidget(msg, sender) {
   try {
     const items = await readXWidgetItems(sender.url, msg.source, true);
     const item = items.find(i => i.index === msg.index && i.mediaId === msg.mediaId && i.poster === msg.poster);
-    if (!item) throw new Error('这段视频已变化，请刷新页面后重试。');
+    if (!item || (msg.soleAttachment && !item.soleAttachment)) throw new Error('这段视频已变化，请刷新页面后重试。');
     const confirm = async () => {
       const current=await chrome.tabs.sendMessage(tab.id,{type:'VP_X_WIDGET_CONFIRM',index:item.index,mediaId:item.mediaId,
         poster:item.poster,attemptId:msg.attemptId},{documentId}).catch(()=>null);

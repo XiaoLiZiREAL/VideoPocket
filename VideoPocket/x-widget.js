@@ -52,7 +52,7 @@
         new MutationObserver(changes => {
           if (changes.some(change => !ownButtons.has(change.target))) schedule();
         }).observe(document.documentElement, {
-          subtree:true, childList:true, attributes:true, attributeFilter:['src','srcset','hidden','aria-hidden','class','style']
+          subtree:true, childList:true, attributes:true, attributeFilter:['src','srcset','href','hidden','aria-hidden','class','style']
         });
         resize.observe(document.documentElement);
         schedule();
@@ -92,6 +92,28 @@
   function currentCards() {
     const cards = new Map();
     if (hidden || !source || new URL(location.href).searchParams.get('id') !== postId) return cards;
+    // A single video widget may replace its poster with a "Watch on X" link.
+    // The official component and exact post permalink survive that transition.
+    if(items.length===1 && items[0].soleAttachment){
+      const components=document.querySelectorAll('[data-testid="videoComponent"]');
+      const surface=components.length===1 && components[0];
+      if(surface && visible(surface) && !surface.closest('[hidden],[aria-hidden="true"]')){
+        const links=[...surface.querySelectorAll('a[href]')].filter(a=>{
+          if(!visible(a) || a.closest('[hidden],[aria-hidden="true"]'))return false;
+          let u;try{u=new URL(a.href);}catch{return false;}
+          return ['https://x.com','https://twitter.com'].includes(u.origin) && !u.username && !u.password &&
+            new RegExp('^/(?:[a-zA-Z0-9_]{1,15}|i/web)/status/'+postId+'/?$').test(u.pathname);
+        });
+        const box=links.length===1 && visibleBox(surface);
+        if(box){
+          const a=links[0],r=a.getBoundingClientRect();
+          if(r.width>0 && r.height>0 && r.left>=box.left+94 && r.right<=box.right+1 && r.top>=box.top && r.top<box.bottom-30){
+            cards.set(items[0].index,{item:items[0],img:a,surface,box:{...box,right:r.left-4},watch:true});
+            return cards;
+          }
+        }
+      }
+    }
     const videos = Array.from(document.querySelectorAll('video'), v => v.getBoundingClientRect());
     const covers = [];
     for (const img of document.images) {
@@ -150,7 +172,7 @@
       label('正在获取');
       try {
         const result = await chrome.runtime.sendMessage({type:'PAGE_X_WIDGET_SAVE', source,
-          index:item.index, mediaId:item.mediaId, poster:item.poster, attemptId});
+          index:item.index, mediaId:item.mediaId, poster:item.poster, attemptId,...(card.watch && {soleAttachment:true})});
         if (!result?.ok || !(Number.isInteger(result.id) || result.jobId)) throw Error(result?.error || '下载未开始，请重试');
         label('已开始下载');
         button.title = result.jobId?'打开视频口袋查看分段下载进度':'按 Ctrl+J 查看下载进度';
