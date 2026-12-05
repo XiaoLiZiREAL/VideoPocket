@@ -9,7 +9,7 @@ import {biliTabAvailable,downloadBiliInBackground,installBiliTabTracking,recover
 import {findMangoPlayback,getMedia, installDiscovery, savePageBlob, setCaptureHud} from "./discovery.mjs";
 import {matchMangoFragment} from "./hls.mjs";
 import {resolveBiliShare} from './bili-share.mjs';
-import {biliPage, getBiliMedia, readBiliPageRange, releaseBiliRead} from "./bili.mjs";
+import {biliPage,biliTargetMatches,getBiliMedia,readBiliPageRange,releaseBiliRead} from "./bili.mjs";
 import {isXPlayerFrame,widgetPoster} from "./x-player.mjs";
 import {parseXPostLink, readXCardVideo, readXPostLinkItems, readXWidgetItems, saveWidgetPopupChoice, widgetPopupChoices} from "./x-widget-source.mjs";
 import {resolveTikTokFile,tikTokPostLink} from "./tiktok.mjs";
@@ -578,7 +578,7 @@ async function handlePopup(msg) {
               throw error;
             }
             if (media.protected){protectedPlayer=true;continue;}
-            const item=media.items.find(i=>i.kind==='bili' && i.bvid===target.bvid && i.part===target.part);
+            const item=media.items.find(i=>i.kind==='bili' && biliTargetMatches(target,i));
             if (!item) continue;
             try {
               const report={resultTabId:tabId,linkScope};

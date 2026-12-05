@@ -1,4 +1,4 @@
-import {biliPage,getBiliMedia} from './bili.mjs';
+import {biliPage,biliTargetMatches,getBiliMedia} from './bili.mjs';
 
 const prefix='biliSource:';
 const preparing=new Set();
@@ -122,7 +122,7 @@ export async function downloadBiliInBackground(origin,target,start) {
       }
       if(!playbackRequested)continue;
       const item=await getBiliMedia(id);
-      if(!item || item.bvid!==target.bvid || item.part!==target.part || frame.documentId!==item.documentId)continue;
+      if(!biliTargetMatches(target,item) || frame.documentId!==item.documentId)continue;
       if(!await stillOwned(id,row))return null;
       const result=await start(id,item,token,()=>stillOwned(id,row));
       accepted=!!result.jobId;

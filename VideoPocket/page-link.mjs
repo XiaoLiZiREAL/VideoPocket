@@ -1,5 +1,6 @@
 import {parseXPostLink} from './x-widget-source.mjs';
 import {mediaLink} from './media-link.mjs';
+import {biliEmbed} from './bili-share.mjs';
 
 export function pageAddress(value,base) {
   if(typeof value!=='string' || !value.trim() || value.length>16384)return null;
@@ -190,6 +191,12 @@ export function declaredVideos(html,page,doc=document) {
     if(node.closest('noscript,[hidden],[aria-hidden="true"],[inert]'))continue;
     if(node.tagName==='IFRAME'){
       const url=pageAddress(node.getAttribute('src'),base.href);
+      const embed=url && biliEmbed(url.href);
+      if(embed && !entries.has('bili|'+embed.url)){
+        if(entries.size>=32)throw Error('网页播放器较多，请复制想保存的播放器链接后下载。');
+        const label=node.getAttribute('title')?.trim();
+        entries.set('bili|'+embed.url,{kind:'bili-embed',url:embed.url,title:label && !label.includes('://')?label.slice(0,100):'哔哩哔哩 '+(embed.bvid || 'av'+embed.aid),part:embed.part,cid:embed.cid});
+      }
       if(url && /^https:\/\/platform\.(twitter|x)\.com$/.test(url.origin))addPost(url.href);
     }else{
       // Standard publish.twitter.com markup puts the date permalink directly

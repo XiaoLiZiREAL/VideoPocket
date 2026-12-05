@@ -3,6 +3,7 @@ import {commonsVideo} from './commons.mjs';
 import {douyinPost} from './douyin.mjs';
 import {parseXPostLink,blueskyPostLink,redditLink,downloadCurrentPost,startMenuLink,findPageFiles} from './x-link.mjs';
 import {otherVideoPage} from './page-link.mjs';
+import {biliEmbed} from './bili-share.mjs';
 
 const el = id => document.getElementById(id);
 const primary = el("primary");
@@ -186,6 +187,14 @@ function draw() {
       }
       title = platform==='Internet Archive'?'Internet Archive 影片':platform==='维基共享资源'?'维基共享资源原片':'当前 '+platform+' 帖子'; desc = platform==='Internet Archive'?'有多份文件时可选择上传原片或转码版。':platform==='维基共享资源'?'保存网站列出的原始视频文件。':platform==='抖音'?'按当前作品编号读取官方播放器的视频。':platform === 'X' ? '有多个视频时，可以选想保存的那一段。' : platform==='Reddit' ? '保存帖子的视频，并合并片源提供的声音。' : '从这条公开帖子下载作者上传的 MP4。';
       caption = captionPost; symbol = '↓'; action = () => downloadCurrentPost(tab);
+    }
+  }
+  else if (!recording && !assembly && !loading && !media.protected && pageOK && biliEmbed(tab.url)) {
+    const lookup=()=>findPageFiles(biliEmbed(tab.url).url),label='下载这个 B 站播放器的视频';
+    if(item || media.preferTabRecording)extra.unshift([label,lookup]);
+    else {
+      if(action)extra.push([caption,action]);
+      title='哔哩哔哩播放器';desc='按链接中的分集信息保存视频。';caption=label;symbol='↓';action=lookup;
     }
   }
   else if (!recording && !assembly && !loading && !media.protected && pageOK && otherVideoPage(tab.url)) {

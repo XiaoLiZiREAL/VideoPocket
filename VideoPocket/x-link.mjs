@@ -156,7 +156,7 @@ async function findPost(page,pickedUrl) {
       if(generation!==version)return;
       async function saveItem(item,automatic=false){
         if(generation!==version)return;
-        if(item.kind==='x-post'){
+        if(item.kind==='x-post' || item.kind==='bili-embed'){
           submit.disabled=false;
           return findPost(null,item.url);
         }
@@ -184,6 +184,7 @@ async function findPost(page,pickedUrl) {
           return /^\d{1,12}p?$/.test(value || '')?k+'='+value:null;
         }).filter(Boolean);
         if(item.kind==='x-post')return 'X 帖子 '+item.postId+' · 查看视频';
+        if(item.kind==='bili-embed')return 'B 站播放器 · '+(item.part?'第 '+item.part+' P':item.cid?'分集编号 '+item.cid:'第 1 P');
         return [item.kind.toUpperCase(),url.host+url.pathname,...variant].join(' · ');
       });
       if(items.length>=8){

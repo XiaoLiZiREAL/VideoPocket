@@ -1,10 +1,15 @@
+export function biliTargetMatches(target,item){
+  return !!item && item.bvid===target.bvid && item.part===target.part &&
+    (!target.cid || item.url==='bili:'+target.bvid+':'+target.cid);
+}
+
 export function biliPage(url) {
   if(typeof url!=="string" || url.length>16384) return null;
   try {
     const u = new URL(url);
     if (u.protocol !== 'https:' || u.username || u.password || u.port) return null;
     const bvid = ['www.bilibili.com','m.bilibili.com','bilibili.com'].includes(u.hostname) ? /^\/video\/(BV[0-9A-Za-z]{10})\/?$/.exec(u.pathname)?.[1] :
-      u.hostname === 'player.bilibili.com' && u.pathname === '/player.html' && u.searchParams.getAll('bvid').length===1 ? u.searchParams.get('bvid') : null;
+      u.hostname === 'player.bilibili.com' && u.pathname === '/player.html' && !u.searchParams.has('cid') && !u.searchParams.has('aid') && u.searchParams.getAll('bvid').length===1 ? u.searchParams.get('bvid') : null;
     const parts=[...u.searchParams.getAll('p'),...u.searchParams.getAll('page')];
     if(parts.some(p=>!/^\d{1,6}$/.test(p) || Number(p)<1) || new Set(parts.map(Number)).size>1)return null;
     const part=Number(parts[0] || 1);

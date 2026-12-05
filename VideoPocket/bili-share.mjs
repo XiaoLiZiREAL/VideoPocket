@@ -13,6 +13,24 @@ function legacyVideo(url) {
   return match && part!==false ? {aid:match[1],part} : null;
 }
 
+export function biliEmbed(value) {
+  if(typeof value!=='string' || value.length>16384)return null;
+  let u;try{u=new URL(value);}catch{return null;}
+  if(u.origin!=='https://player.bilibili.com' || u.pathname!=='/player.html' || u.username || u.password)return null;
+  const part=partParam(u),q=u.searchParams;
+  if(part===false)return null;
+  const fields={};
+  for(const k of ['bvid','aid','cid']){
+    if(!q.has(k))continue;
+    const all=q.getAll(k);
+    if(all.length!==1 || !(k==='bvid'?/^BV[a-zA-Z0-9]{10}$/:/^[1-9]\d{0,14}$/).test(all[0]))return null;
+    fields[k]=all[0];
+  }
+  if(!fields.bvid && !fields.aid)return null;
+  const params=new URLSearchParams(fields);if(part)params.set('page',String(part));
+  return {...fields,part,url:u.origin+u.pathname+'?'+params};
+}
+
 export function biliShare(value) {
   if (typeof value!=='string' || value.length>16384) return null;
   const text=value.trim();
@@ -23,6 +41,8 @@ export function biliShare(value) {
   if(direct)return {target:direct};
   let url;
   try { url=new URL(/^b23\.tv\//i.test(text)?'https://'+text:text); } catch { return null; }
+  const embed=biliEmbed(url.href);
+  if(embed)return {embed};
   const legacy=legacyVideo(url);
   if(legacy)return legacy;
   if(url.origin!=='https://b23.tv' || url.username || url.password) return null;
@@ -71,11 +91,11 @@ function readShort(address){
   return pendingShorts.get(address);
 }
 
-async function resolveLegacy(aid,part,signal) {
-  const address='https://api.bilibili.com/x/web-interface/view?aid='+aid;
+async function resolveMetadata({aid,bvid,cid,part},signal) {
+  const address='https://api.bilibili.com/x/web-interface/view?'+(bvid?'bvid='+bvid:'aid='+aid);
   const response=await fetch(address,{credentials:'omit',redirect:'error',referrerPolicy:'no-referrer',signal}).catch(()=>{throw Error('暂时无法读取 B 站视频信息，请重试。');});
   if(response.status!==200 || !response.body || !/^application\/json\b/i.test(response.headers.get('content-type') || ''))
-    throw Error('B 站暂未提供这个 AV 号的视频信息。');
+    throw Error('B 站暂未提供这个视频的分 P 信息。请打开想保存的分 P 再下载。');
   const reader=response.body.getReader(),decoder=new TextDecoder();
   let bytes=0,text='';
   for(;;){
@@ -87,18 +107,23 @@ async function resolveLegacy(aid,part,signal) {
   }
   let result;
   try { result=JSON.parse(text+decoder.decode()); } catch { throw Error('B 站返回的视频信息无法识别。'); }
-  if(result?.code!==0 || String(result.data?.aid)!==aid || !/^BV[a-zA-Z0-9]{10}$/.test(result.data?.bvid || ''))
-    throw Error('B 站暂未提供这个 AV 号的视频信息。');
-  const wanted=part || 1;
-  if(!Array.isArray(result.data.pages) || !result.data.pages.some(p=>p?.page===wanted))throw Error('这个视频没有指定的分 P。');
-  return biliPage('https://www.bilibili.com/video/'+result.data.bvid+'/?p='+wanted);
+  if(result?.code!==0 || (aid && String(result.data?.aid)!==aid) || (bvid && result.data?.bvid!==bvid) || !/^BV[a-zA-Z0-9]{10}$/.test(result.data?.bvid || ''))
+    throw Error('B 站暂未提供与链接匹配的视频信息。');
+  const pages=result.data.pages;
+  if(!Array.isArray(pages))throw Error('这个视频没有指定的分 P。');
+  const matches=cid?pages.filter(p=>String(p?.cid)===cid):[];
+  if(cid && (matches.length!==1 || (part && matches[0].page!==part)))throw Error('播放器链接中的分集编号与分 P 不匹配，请打开想保存的分 P 再下载。');
+  const wanted=cid?matches[0].page:(part || 1);
+  if(!Number.isSafeInteger(wanted) || wanted<1 || wanted>999999 || pages.filter(p=>p?.page===wanted).length!==1)throw Error('这个视频没有指定的分 P。');
+  const target=biliPage('https://www.bilibili.com/video/'+result.data.bvid+'/?p='+wanted);
+  return cid?{...target,cid}:target;
 }
 
 export async function resolveBiliShare(value) {
   const parsed=biliShare(value);
   if(parsed?.target)return parsed.target;
   const signal=AbortSignal.timeout(10000);
-  if(parsed?.aid)return resolveLegacy(parsed.aid,parsed.part,signal);
+  if(parsed?.aid || parsed?.embed)return resolveMetadata(parsed.embed || parsed,signal);
   if(!parsed?.short)throw Error('请输入哔哩哔哩视频链接。');
   let address;
   try { address=await readShort(parsed.short); }
@@ -109,7 +134,7 @@ export async function resolveBiliShare(value) {
   if(!target && !legacy)throw Error('这个短链接没有返回可识别的 B 站视频页面，请粘贴完整视频链接。');
   const destPart=partParam(resolved);
   if(parsed.part && destPart && parsed.part!==destPart)throw Error('短链接和视频页的分 P 不一致，请粘贴想下载的分 P 页面地址。');
-  if(legacy)return resolveLegacy(legacy.aid,parsed.part || destPart,signal);
+  if(legacy)return resolveMetadata({...legacy,part:parsed.part || destPart},signal);
   if(!parsed.part || parsed.part===target.part)return target;
   return biliPage('https://www.bilibili.com/video/'+target.bvid+'/?p='+parsed.part);
 }
