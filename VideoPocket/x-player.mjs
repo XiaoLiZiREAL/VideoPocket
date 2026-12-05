@@ -65,6 +65,15 @@ export function widgetPoster(address) {
   return {url: url.href, key: path, asset: numbered ? `${numbered[1]}/${numbered[2]}` : gif ? `tweet_video/${gif[1]}` : ''};
 }
 
+export function xChoiceThumbnail(address){
+  const poster=widgetPoster(address);
+  if(!poster)return null;
+  const u=new URL(poster.url);
+  if(u.hash || [...u.searchParams.keys()].some(k=>!['format','name'].includes(k)))return null;
+  u.pathname=u.pathname.replace(/:(?:thumb|small|medium|large|orig)$/i,'');
+  u.searchParams.set('name','small');return u.href;
+}
+
 function widgetSelection(media, poster) {
   if (!['video', 'animated_gif'].includes(media?.type) || !poster || !Array.isArray(media.video_info?.variants)) return null;
   const assets = new Set(poster.asset ? [poster.asset] : []);

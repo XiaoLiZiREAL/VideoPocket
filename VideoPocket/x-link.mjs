@@ -16,6 +16,7 @@ import {biliShare} from './bili-share.mjs';
 import {shareAddress} from './share-text.mjs';
 import {mediaLink} from './media-link.mjs';
 import {consumeMenuLink} from './x-link-menu.mjs';
+import {xChoiceThumbnail} from './x-player.mjs';
 
 const form = document.getElementById('x-link-form');
 const input = document.getElementById('x-link-input');
@@ -277,7 +278,15 @@ async function findPost(page,pickedUrl) {
       button.type = 'button'; button.className = 'choice';
       const label = document.createElement('span'), detail = document.createElement('small');
       label.textContent = item.label; detail.textContent = item.detail;
-      button.append(label, detail);
+      const thumbnail=xChoiceThumbnail(item.poster);
+      if(thumbnail){
+        const img=document.createElement('img');img.alt='';img.width=64;img.height=48;
+        img.className='x-choice-poster';img.crossOrigin='anonymous';img.referrerPolicy='no-referrer';img.decoding='async';
+        img.addEventListener('error',()=>img.remove(),{once:true});
+        img.src=thumbnail;button.classList.add('x-clip-choice');button.append(img);
+      }
+      const caption=document.createElement('span');caption.className='x-clip-caption';caption.append(label,detail);
+      button.append(caption);
       button.addEventListener('click', () => { if (version === generation && !submit.disabled) void download(item,source,version,page); });
       choices.append(button);
     }

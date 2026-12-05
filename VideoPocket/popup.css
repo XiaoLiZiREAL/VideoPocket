@@ -28,6 +28,9 @@ summary { padding: 11px 0 2px; font-weight: 600; }
 .choice { display: flex; justify-content: space-between; align-items: center; width: 100%; border: 1px solid var(--line); border-radius: 8px; padding: 9px; text-align: left; margin-top: 7px; background: #fffef8; gap: 10px; }
 .choice span { overflow-wrap: anywhere; }
 .choice small { color: var(--sub); white-space: nowrap; }
+.choice.x-clip-choice { justify-content:flex-start; }
+.x-choice-poster { flex:none; width:64px; height:48px; border-radius:5px; object-fit:contain; background:#18232c; }
+.x-clip-caption { display:grid; gap:3px; min-width:0; }
 #notice { margin-top: 13px; border-left: 3px solid #548775; background: #e8eee4; padding: 8px 10px; font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
 #notice.error { border-color: #b2663f; background: #f5eade; }
 #showfile { padding: 0 0 0 6px; font-weight: 650; background: transparent; text-decoration: underline; }

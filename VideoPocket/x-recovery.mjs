@@ -4,7 +4,9 @@ export function xRecoveryAction(task,download){
       !retryable.has(download.error) || (download.danger && download.danger!=='safe'))return null;
   if(!download.canResume)return 'segments';
   if(task.xResumeBytes===undefined)return 'resume';
-  return download.bytesReceived<=task.xResumeBytes?'segments':null;
+  // The native attempt is already over. Extra bytes received before the
+  // second interruption do not mean the browser is still downloading.
+  return 'segments';
 }
 
 // A manual retry and a download interruption can arrive at the same time.
