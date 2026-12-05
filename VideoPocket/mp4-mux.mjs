@@ -471,13 +471,17 @@ export function livePairMux(videoInit, audioInit) {
   };
 }
 
-export async function muxFmp4(tracks, {normalizeCommonOrigin = false, onError} = {}) {
+export async function muxFmp4(tracks, {normalizeCommonOrigin = false, expectedPairDuration, onError} = {}) {
   check(Array.isArray(tracks) && tracks.length >= 1 && tracks.length <= 2);
   check(tracks.every(s=>s && ['muxed','video','audio'].includes(s.kind) &&
     (s.fragments?.[Symbol.asyncIterator] || s.fragments?.[Symbol.iterator])));
   const sources = [...tracks].sort((a,b) => Number(a.kind === 'audio') - Number(b.kind === 'audio'));
   const ids = new Set(), inputs = [];
   for (const source of sources) inputs.push(inspectInit(source,inputs[0]?.outputScale,ids));
+  if(expectedPairDuration!==undefined){
+    check(inputs.length===2 && Number.isFinite(expectedPairDuration) && expectedPairDuration>0);
+    for(const input of inputs)input.span={start:Infinity,end:-Infinity};
+  }
   const media = inputs.flatMap(input=>[...input.tracks.values()]);
   check(media.filter(t=>t.kind === 'video').length === 1 && media.filter(t=>t.kind === 'audio').length <= 1, '未找到可保存的画面或配对音轨');
   const normalize = normalizeCommonOrigin && sources.length === 2 && sources.every(s=>!s.presentationTimeOffset);
@@ -499,6 +503,11 @@ export async function muxFmp4(tracks, {normalizeCommonOrigin = false, onError} =
       set32(part.sequence,4,parts.length+1);
       parts.push(new Blob([part.copy,...part.payload]));
       next[index] = await iterators[index].next();
+    }
+    if(expectedPairDuration!==undefined){
+      const [a,b]=inputs.map(i=>i.span);
+      check([a,b].every(s=>Math.abs(s.start)<1 && Math.abs(s.end-expectedPairDuration)<=1.1) &&
+        Math.abs(a.start-b.start)<=0.3 && Math.abs(a.end-b.end)<=0.5,'音视频时间与发布方声明不一致');
     }
     const init = initFile(inputs,media);
     return new Blob([...init,...parts],{type:'video/mp4'});

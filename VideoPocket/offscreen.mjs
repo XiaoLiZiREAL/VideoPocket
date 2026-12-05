@@ -1,4 +1,5 @@
 import {isFileKind} from './media-link.mjs';
+import {savePeerPair} from './peer-pair.mjs';
 import {offscreenTemporary} from './temporary-files.mjs';
 import {saveDouyinPost} from './douyin.mjs';
 import {listenForPages} from './page-lookup.mjs';
@@ -226,6 +227,15 @@ async function saveRedditSelection(url,options){
   }
 }
 async function saveFileLink({url,original,kind,exactFile,pending,tikTokPage,douyinPage,commonsPage,peer,xQuality},options) {
+  if(peer?.companion){
+    try{return await savePeerPair(url,peer,options);}
+    catch(e){
+      options.signal?.throwIfAborted();
+      if(!peer.fallback || e.name==='NotAllowedError')throw e;
+      const f=peer.fallback,result=await saveFileLink({url:f.url,kind,exactFile:true,peer:{size:f.size,audio:true}},options);
+      return {...result,warning:'分轨版本未能完整合并，已保存发布方的 '+f.width+'×'+f.height+' 有声 MP4。'};
+    }
+  }
   const {signal,onProgress}=options;
   if(original?.playlist){
     return saveBlueskyWithFallback(

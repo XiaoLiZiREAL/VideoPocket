@@ -170,7 +170,7 @@ async function findPost(page,pickedUrl,showArchiveFiles=false,menuTab,resultBox)
         try{
           const [tab]=await chrome.tabs.query({active:true,lastFocusedWindow:true});
           if(generation!==version)return;
-          const reply=await chrome.runtime.sendMessage(peerTube?{type:'PEERTUBE_LINK_SAVE',tabId:tab?.id,proof:peerTube,url:item.url,size:item.size,audio:item.audio}:mastodon?{type:'MASTODON_LINK_SAVE',tabId:tab?.id,proof:mastodon,id:item.mastodonId,
+          const reply=await chrome.runtime.sendMessage(peerTube?{type:'PEERTUBE_LINK_SAVE',tabId:tab?.id,proof:peerTube,url:item.url,size:item.size,audio:item.audio,companion:item.companion}:mastodon?{type:'MASTODON_LINK_SAVE',tabId:tab?.id,proof:mastodon,id:item.mastodonId,
             ordinal:item.ordinal,url:item.url,automatic}:{type:'MEDIA_LINK_SAVE',url:item.url,title:item.title,declaredType:item.mime,
             ...(token && {responseToken:token}),...(automatic && {declaredPage:webpage.href}),tabId:tab?.id});
           if(!reply?.ok || !reply.accepted)throw Error(reply?.error || '下载未开始，请重试。');
