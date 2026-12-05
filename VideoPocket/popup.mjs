@@ -2,7 +2,7 @@ import {isFileKind} from './media-link.mjs';
 import {archivePage} from './archive.mjs';
 import {commonsVideo} from './commons.mjs';
 import {douyinPost} from './douyin.mjs';
-import {parseXPostLink,blueskyPostLink,redditLink,downloadCurrentPost,startMenuLink,findPageFiles} from './x-link.mjs';
+import {parseXPostLink,blueskyPostLink,redditLink,downloadCurrentPost,startMenuLink,findPageFiles,setupBiliParts} from './x-link.mjs';
 import {otherVideoPage} from './page-link.mjs';
 import {streamablePage} from './streamable.mjs';
 import {biliEmbed} from './bili-share.mjs';
@@ -324,6 +324,7 @@ el("showfile").onclick = () => perform("SHOW_FILE",{downloadId:Number(el("showfi
 
 try {
   [tab] = await chrome.tabs.query({active: true, lastFocusedWindow: true});
+  setupBiliParts(tab);
   if(tab?.id)void startMenuLink(tab).catch(()=>{});
   pageOK = /^https?:\/\//.test(tab?.url || "");
   if (pageOK) el("host").textContent = new URL(tab.url).hostname;

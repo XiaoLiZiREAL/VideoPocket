@@ -91,7 +91,7 @@ function readShort(address){
   return pendingShorts.get(address);
 }
 
-async function resolveMetadata({aid,bvid,cid,part},signal) {
+async function readMetadata({aid,bvid},signal) {
   const address='https://api.bilibili.com/x/web-interface/view?'+(bvid?'bvid='+bvid:'aid='+aid);
   const response=await fetch(address,{credentials:'omit',redirect:'error',referrerPolicy:'no-referrer',signal}).catch(()=>{throw Error('暂时无法读取 B 站视频信息，请重试。');});
   if(response.status!==200 || !response.body || !/^application\/json\b/i.test(response.headers.get('content-type') || ''))
@@ -111,11 +111,32 @@ async function resolveMetadata({aid,bvid,cid,part},signal) {
     throw Error('B 站暂未提供与链接匹配的视频信息。');
   const pages=result.data.pages;
   if(!Array.isArray(pages))throw Error('这个视频没有指定的分 P。');
+  return {pages,bvid:result.data.bvid};
+}
+
+export async function biliParts(value,signal){
+  const target=biliPage(value);
+  if(!target)throw Error('请在 B 站视频页面选择分 P。');
+  const {pages}=await readMetadata(target,signal);
+  const numbers=new Set(),ids=new Set();
+  if(!pages.length || pages.length>10000)throw Error('暂时无法确认这组分 P。');
+  return pages.map(row=>{
+    const p=row?.page,cid=String(row?.cid);
+    if(!Number.isSafeInteger(p) || p<1 || p>999999 || !/^[1-9]\d{0,14}$/.test(cid) || numbers.has(p) || ids.has(cid))
+      throw Error('分集编号不明确，请打开想保存的那一集。');
+    numbers.add(p);ids.add(cid);
+    const title=typeof row.part==='string'?row.part.trim().slice(0,120):'';
+    return {part:p,title,cid,address:'https://player.bilibili.com/player.html?bvid='+target.bvid+'&cid='+cid+'&page='+p};
+  }).sort((a,b)=>a.part-b.part);
+}
+
+async function resolveMetadata({aid,bvid,cid,part},signal) {
+  const {pages,bvid:resolvedBvid}=await readMetadata({aid,bvid},signal);
   const matches=cid?pages.filter(p=>String(p?.cid)===cid):[];
   if(cid && (matches.length!==1 || (part && matches[0].page!==part)))throw Error('播放器链接中的分集编号与分 P 不匹配，请打开想保存的分 P 再下载。');
   const wanted=cid?matches[0].page:(part || 1);
   if(!Number.isSafeInteger(wanted) || wanted<1 || wanted>999999 || pages.filter(p=>p?.page===wanted).length!==1)throw Error('这个视频没有指定的分 P。');
-  const target=biliPage('https://www.bilibili.com/video/'+result.data.bvid+'/?p='+wanted);
+  const target=biliPage('https://www.bilibili.com/video/'+resolvedBvid+'/?p='+wanted);
   return cid?{...target,cid}:target;
 }
 

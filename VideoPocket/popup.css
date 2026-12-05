@@ -48,3 +48,7 @@ footer { display: flex; align-items: center; justify-content: center; gap: 7px; 
 #progress i { display: block; height: 100%; background: #43836b; transition: width .25s; }
 #local-update:not([hidden]) {display:flex;align-items:center;gap:8px;margin:0 12px 10px;font-size:12px}
 #apply-update {flex:none;cursor:pointer}
+#bili-parts > div:first-of-type {display:flex;gap:6px;align-items:center;margin-top:6px}
+#bili-parts select {min-width:0;flex:1;font:inherit;padding:5px}
+#bili-parts button {flex:none;cursor:pointer}
+#bili-parts output {display:block;font-size:12px}

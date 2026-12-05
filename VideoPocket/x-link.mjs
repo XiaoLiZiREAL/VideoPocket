@@ -13,7 +13,7 @@ import {parseXUserLink as parseXPostLink, readXPostLinkItems} from './x-widget-s
 import {isXChatHost,bareXChatLinks} from './x-chat-link.mjs';
 import {streamablePage} from './streamable.mjs';
 import {blueskyPostLink} from './bsky.mjs';
-import {biliShare} from './bili-share.mjs';
+import {biliShare,biliParts} from './bili-share.mjs';
 import {bareXShortLinks,shareAddress} from './share-text.mjs';
 import {mediaLink,isFileKind} from './media-link.mjs';
 import {consumeMenuLink} from './x-link-menu.mjs';
@@ -75,10 +75,10 @@ async function download(item, source, version, page, requestedOrdinal,preferHls=
   }
 }
 
-async function findPost(page,pickedUrl,showArchiveFiles=false,menuTab) {
+async function findPost(page,pickedUrl,showArchiveFiles=false,menuTab,resultBox) {
   if (submit.disabled) return;
   reset();
-  document.getElementById(page ? 'x-current-result' : 'x-links').append(choices,status);
+  (resultBox || document.getElementById(page ? 'x-current-result' : 'x-links')).append(choices,status);
   let address;
   try { address=page ? page.url : pickedUrl || shareAddress(input.value); }
   catch(error){status.textContent=error.message;return;}
@@ -223,6 +223,7 @@ async function findPost(page,pickedUrl,showArchiveFiles=false,menuTab) {
     if (bili) {
       input.disabled=true;
       const [tab]=await chrome.tabs.query({active:true,lastFocusedWindow:true});
+      if(menuTab && (tab?.id!==menuTab.id || tab?.url!==menuTab.url || (tab.pendingUrl && tab.pendingUrl!==tab.url)))throw Error('当前网页已切换，请重新打开视频口袋选集。');
       const reply=await chrome.runtime.sendMessage({type:'BILI_LINK_SAVE',tabId:tab?.id,page:address,background:true});
       if (generation!==version) return;
       if (!reply?.ok) throw Error(reply?.error || '哔哩哔哩视频下载失败。');
@@ -348,6 +349,34 @@ export async function startMenuLink(tab){
     return;
   }
   return findPost(null,address,false,tab);
+}
+export function setupBiliParts(tab){
+  const target=biliShare(tab?.url)?.target,box=document.getElementById('bili-parts');
+  if(!target || !box)return;
+  const select=box.querySelector('select'),save=box.querySelector('button'),out=box.querySelector('output');
+  let request;
+  box.hidden=false;
+  box.addEventListener('toggle',async()=>{
+    request?.abort();request=null;
+    if(!box.open || select.options.length)return;
+    const control=new AbortController();request=control;
+    out.textContent='正在读取分集标题…';
+    try{
+      const rows=await biliParts(target.page,AbortSignal.any([control.signal,AbortSignal.timeout(10000)]));
+      if(request!==control)return;
+      const options=document.createDocumentFragment();
+      for(const row of rows) options.append(new Option('P'+row.part+(row.title?' · '+row.title:''),row.address,false,row.part===target.part));
+      select.replaceChildren(options);select.hidden=save.hidden=false;
+      out.textContent=rows.length===1?'这个视频只有一集。':'';
+    }catch(e){if(request===control)out.textContent='无法读取分集。收起后可重试，也可以播放想保存的那一集。';}
+  });
+  save.addEventListener('click',async()=>{
+    if(submit.disabled || !select.value)return;
+    select.disabled=save.disabled=true;
+    try{await findPost(null,select.value,false,tab,box);}
+    finally{select.disabled=save.disabled=false;}
+  });
+  window.addEventListener('pagehide',()=>request?.abort(),{once:true});
 }
 form.addEventListener('submit', event => { event.preventDefault(); void findPost(); });
 input.addEventListener('input', reset);
