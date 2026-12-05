@@ -2,7 +2,7 @@ import {verifyWebm} from './webm-file.mjs';
 import {mp4Tracks} from './hls.mjs';
 import {mp4SampleLayout} from './mp4-samples.mjs';
 
-async function verifyVideo(file,signal) {
+async function verifyVideo(file,signal,kind) {
   let media=false, video=false, offset=0, boxes=0;
   const payloads=[],fragments=[];
   let movie;
@@ -17,6 +17,10 @@ async function verifyVideo(file,signal) {
     if (head.length < header) break;
     const length = short === 1 ? Number(view.getBigUint64(8)) : short || file.size-offset;
     if (!Number.isSafeInteger(length) || length < header || length > file.size-offset || name === 'pssh') break;
+    if (kind==='mov' && name==='ftyp') {
+      const brand=await file.slice(offset+header,offset+header+4).text();
+      if (length<header+8 || brand!=='qt  ') throw Error('这个文件没有 QuickTime MOV 格式标识。');
+    }
     if (name === 'mdat' && length > header) {
       media=true;
       payloads.push({start:offset+header,end:offset+length});
@@ -29,11 +33,11 @@ async function verifyVideo(file,signal) {
       const moov = new Uint8Array(await file.slice(offset+header,offset+length).arrayBuffer());
       if (movie) break;
       movie=moov;
-      video = [...mp4Tracks(moov).values()].includes('vide');
+      video = [...mp4Tracks(moov,kind==='mov').values()].includes('vide');
     }
     offset += length;
   }
-  if (offset !== file.size || !media || !video) throw Error('文件没有完整的 MP4 视频轨道。');
+  if (offset !== file.size || !media || !video) throw Error('文件没有完整的 '+kind.toUpperCase()+' 视频轨道。');
   const layout=mp4SampleLayout(movie,payloads);
   for(const fragment of fragments) {
     signal.throwIfAborted();
@@ -81,7 +85,9 @@ export async function readVideoFile(url,makeSink,request,size,onProgress,kind,pe
       if (count+value.length > (size ?? limit)) throw Error('视频文件大小与网站信息不符。');
       if (count < header.length) header.set(value.subarray(0,header.length-count),count);
       if (count < 8 && count+value.length >= 8) {
-        const valid=kind==='webm' ? new DataView(header.buffer).getUint32(0)===0x1a45dfa3 : String.fromCharCode(...header.subarray(4))==='ftyp';
+        const atom=String.fromCharCode(...header.subarray(4));
+        const valid=kind==='webm' ? new DataView(header.buffer).getUint32(0)===0x1a45dfa3 :
+          kind==='mov' ? ['ftyp','moov','wide','mdat','free','skip'].includes(atom) : atom==='ftyp';
         if(!valid)throw Error('网站返回的文件不是 '+kind.toUpperCase()+'。');
       }
       count += value.length;
@@ -91,7 +97,7 @@ export async function readVideoFile(url,makeSink,request,size,onProgress,kind,pe
     if (size !== undefined && count !== size) throw Error('视频下载不完整，请再试一次。');
     signal.throwIfAborted();
     const file = await sink.finish();
-    try { await (kind==='webm'?verifyWebm:verifyVideo)(file.blob,signal); }
+    try { await (kind==='webm'?verifyWebm:verifyVideo)(file.blob,signal,kind); }
     catch (error) { await file.clean?.(); throw error; }
     return file;
   } catch (error) {

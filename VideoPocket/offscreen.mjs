@@ -1,3 +1,4 @@
+import {isFileKind} from './media-link.mjs';
 import {saveDouyinPost} from './douyin.mjs';
 import {listenForPages} from './page-lookup.mjs';
 const takeResponse=listenForPages();
@@ -171,7 +172,7 @@ async function assemble(job, source) {
   const tabId=job.resultTabId ?? job.progress.tabId;
   let message, failed = false, offerRecording = false;
   try {
-    const save = {dash: saveDash, hls: saveHls, bili: saveDeclaredPair, mp4:saveFileLink, webm:saveFileLink}[job.progress.kind];
+    const save = {dash: saveDash, hls: saveHls, bili: saveDeclaredPair, mp4:saveFileLink, mov:saveFileLink, webm:saveFileLink}[job.progress.kind];
     const file = await save(source, {
       signal,
       transmuxTs,
@@ -224,12 +225,12 @@ async function saveFileLink({url,original,kind,exactFile,pending,tikTokPage,douy
     try { await verifyBlueskyBlob(file.blob,original.cid,signal); }
     catch (error) { await file.clean?.(); throw error; }
   }
-  return {blob:new Blob([file.blob],{type:'video/'+kind}),cleanup:file.clean,ext:kind};
+  return {blob:new Blob([file.blob],{type:kind==='mov'?'video/quicktime':'video/'+kind}),cleanup:file.clean,ext:kind};
 }
 
 function startAssembly({tabId, resultTabId, helperToken, title, url, kind, pair, original, exactFile, tikTokPage, douyinPage, commonsPage, responseToken, linkScope = false, pageToken, documentId, frameId, cctvPlayer, cctvPlaylist, liveEdges, owner}) {
   if (assembly) throw new Error('正在保存另一个视频，请等待完成或先取消。');
-  if (!['dash', 'hls', 'bili','mp4','webm'].includes(kind)) throw new Error('无法识别视频格式。');
+  if (!isFileKind(kind) && !['dash','hls','bili'].includes(kind)) throw new Error('无法识别视频格式。');
   if (!Number.isInteger(tabId) || (kind === 'bili' ? !pair : !/^https?:\/\//i.test(url))) {
     throw new Error('视频地址无效，请重新播放后重试。');
   }
@@ -238,7 +239,7 @@ function startAssembly({tabId, resultTabId, helperToken, title, url, kind, pair,
   }};
   const pending=responseToken?takeResponse(responseToken,url,kind):null;
   assembly = job;
-  void assemble(job, kind === 'bili' ? pair : ['mp4','webm'].includes(kind) ? {url,original,kind,exactFile,pending,tikTokPage,douyinPage,commonsPage} : url);
+  void assemble(job, kind === 'bili' ? pair : isFileKind(kind) ? {url,original,kind,exactFile,pending,tikTokPage,douyinPage,commonsPage} : url);
 }
 
 async function matchManifest({kind, url, evidence, duration, compatibilityOnly, hlsGroup, liveTimeline, cctvPlayer, collectEdges}) {

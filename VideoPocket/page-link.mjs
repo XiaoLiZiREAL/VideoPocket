@@ -1,5 +1,5 @@
 import {parseXPostLink} from './x-widget-source.mjs';
-import {mediaLink} from './media-link.mjs';
+import {mediaLink,isFileKind} from './media-link.mjs';
 import {biliEmbed} from './bili-share.mjs';
 import {streamableEmbed} from './streamable.mjs';
 import {archiveEmbed} from './archive.mjs';
@@ -22,7 +22,7 @@ export function otherVideoPage(value) {
   return specialized.test(host) || ['t.co','pic.twitter.com','pic.x.com'].includes(host)?null:url;
 }
 
-const videoFilenameTypes=new Map([['mp4','video/mp4'],['m4v','video/mp4'],['webm','video/webm'],['m3u8','application/vnd.apple.mpegurl'],['mpd','application/dash+xml']]);
+const videoFilenameTypes=new Map([['mp4','video/mp4'],['m4v','video/mp4'],['webm','video/webm'],['mov','video/quicktime'],['m3u8','application/vnd.apple.mpegurl'],['mpd','application/dash+xml']]);
 function filenameType(name) {
   return videoFilenameTypes.get(/\.([a-z0-9]+)$/i.exec(name)?.[1]?.toLowerCase());
 }
@@ -74,7 +74,7 @@ export function linkedVideo(raw,base,type=''){
   // Vimeo playback links and official download links have distinct semantics.
   if(url.hostname==='player.vimeo.com' && url.pathname.startsWith('/progressive_redirect/'))return null;
   const file=mediaLink(url.href,type);
-  return file && ['mp4','webm'].includes(file.kind)?file:null;
+  return file && isFileKind(file.kind)?file:null;
 }
 
 // Detached template contents are inert. Relative URLs are resolved explicitly
@@ -275,7 +275,7 @@ export function declaredVideos(html,page,doc=document) {
   const first=items[0];
   const dynamic=[...root.querySelectorAll('script')].some(tag=>!['application/ld+json','application/json'].includes((tag.getAttribute('type') || '').toLowerCase()));
   const auto=items.length===1 && !dynamic && !root.querySelector('style,link[rel~="stylesheet" i]') && !ambiguous && first.primary && !root.querySelector('iframe,embed,object') &&
-    new URL(first.url).origin===page.origin && ['mp4','webm'].includes(first.kind);
+    new URL(first.url).origin===page.origin && isFileKind(first.kind);
   return {items,auto,...(truncated && {truncated:true})};
 }
 
@@ -304,7 +304,7 @@ export async function readPageVideos(page,cancel,keepResponse) {
     signal.throwIfAborted();
     const file=response.status===200 && responseVideo(page,response.headers);
     if(file){
-      if(keepResponse && ['webm','mp4'].includes(file.kind) && response.body){
+      if(keepResponse && isFileKind(file.kind) && response.body){
         const token=keepResponse(file,response,controller);
         handed=true;
         return {items:[file],auto:true,direct:true,token};

@@ -415,7 +415,7 @@ async function downloadPlaylist(url, options, seen = new Set(), depth = 0, allow
 }
 
 const protectedBoxes = new Set(['pssh', 'senc', 'encv', 'enca', 'sinf', 'tenc']);
-export function* mp4Boxes(bytes) {
+export function* mp4Boxes(bytes,quickTimeTerminator=false) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   let offset = 0;
   while (offset + 8 <= bytes.length) {
@@ -433,6 +433,9 @@ export function* mp4Boxes(bytes) {
     yield {name, data: bytes.subarray(offset + header, offset + length)};
     offset += length;
   }
+  // Classic QuickTime image descriptions can terminate the extension list
+  // with a four-byte zero after the final complete child atom.
+  if (quickTimeTerminator && bytes.length-offset===4 && view.getUint32(offset)===0) return;
   if (offset !== bytes.length) throw unsupported('MP4 分段数据不完整');
 }
 
@@ -453,7 +456,7 @@ function requireTracks(types, allowSilent) {
 
 const videoEntries = new Set(['avc1', 'avc3', 'hvc1', 'hev1', 'av01', 'vp09', 'mp4v']);
 const audioEntries = new Set(['mp4a', 'ac-3', 'ec-3', 'Opus', 'fLaC', 'alac']);
-function checkSampleDescriptions(mdia) {
+function checkSampleDescriptions(mdia,quickTime) {
   for (const minf of children(mdia, 'minf')) {
     for (const stbl of children(minf, 'stbl')) {
       for (const stsd of children(stbl, 'stsd')) {
@@ -464,7 +467,7 @@ function checkSampleDescriptions(mdia) {
           if (header !== undefined) {
             // Walking the defined child boxes checks for protection metadata
             // without interpreting arbitrary codec-specific bytes as boxes.
-            for (const box of mp4Boxes(data.subarray(header))) {
+            for (const box of mp4Boxes(data.subarray(header),quickTime && videoEntries.has(name))) {
               if (box.name === 'wave') {
                 for (const _entry of mp4Boxes(box.data)) { /* inspect headers */ }
               }
@@ -476,14 +479,14 @@ function checkSampleDescriptions(mdia) {
   }
 }
 
-export function mp4Tracks(moov) {
+export function mp4Tracks(moov,quickTime=false) {
   const tracks = new Map();
   for (const trak of children(moov, 'trak')) {
     const header = children(trak, 'tkhd').next().value;
     if (!header) continue;
     const id = uint32(header, header[0] === 1 ? 20 : 12);
     for (const mdia of children(trak, 'mdia')) {
-      checkSampleDescriptions(mdia);
+      checkSampleDescriptions(mdia,quickTime);
       for (const handler of children(mdia, 'hdlr')) {
         tracks.set(id, String.fromCharCode(...handler.subarray(8, 12)));
       }

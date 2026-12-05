@@ -1,6 +1,7 @@
-const formats = new Map([['mp4','mp4'],['m4v','mp4'],['webm','webm'],['m3u8','hls'],['mpd','dash']]);
+const formats = new Map([['mp4','mp4'],['m4v','mp4'],['mov','mov'],['webm','webm'],['m3u8','hls'],['mpd','dash']]);
+export const isFileKind = kind => ['mp4','mov','webm'].includes(kind);
 
-const declaredTypes=new Map([['video/mp4','mp4'],['video/webm','webm'],['application/vnd.apple.mpegurl','hls'],
+const declaredTypes=new Map([['video/mp4','mp4'],['video/quicktime','mov'],['video/webm','webm'],['application/vnd.apple.mpegurl','hls'],
   ['application/x-mpegurl','hls'],['application/dash+xml','dash']]);
 
 export function mediaLink(value,declaredType) {

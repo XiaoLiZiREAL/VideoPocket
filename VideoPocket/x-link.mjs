@@ -14,7 +14,7 @@ import {streamablePage} from './streamable.mjs';
 import {blueskyPostLink} from './bsky.mjs';
 import {biliShare} from './bili-share.mjs';
 import {bareXShortLinks,shareAddress} from './share-text.mjs';
-import {mediaLink} from './media-link.mjs';
+import {mediaLink,isFileKind} from './media-link.mjs';
 import {consumeMenuLink} from './x-link-menu.mjs';
 import {xChoiceThumbnail} from './x-player.mjs';
 
@@ -174,7 +174,7 @@ async function findPost(page,pickedUrl,showArchiveFiles=false) {
           if(generation===version){input.disabled=false;submit.disabled=false;for(const b of choices.children)b.disabled=false;}
         }
       }
-      if(auto){await saveItem(items[0],!direct || ['mp4','webm'].includes(items[0].kind));return;}
+      if(auto){await saveItem(items[0],!direct || isFileKind(items[0].kind));return;}
       const labels=items.map(item=>{
         const url=new URL(item.url);
         const vimeo=vimeoDownload(item.url);

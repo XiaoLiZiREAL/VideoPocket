@@ -17,7 +17,7 @@ import {bindBlueskyVideo, resolveBlueskyFile, blueskyPostLink, resolveBlueskyPos
 import {bindWeiboPost,saveWeiboFile} from "./weibo.mjs";
 import {getTedMedia} from "./ted.mjs";
 import {streamablePage} from "./streamable.mjs";
-import {mediaLink} from "./media-link.mjs";
+import {mediaLink,isFileKind} from "./media-link.mjs";
 import {resolveCctvPublicSource} from "./cctv.mjs";
 import {isKnownHlsProbeUrl} from "./ts-compatibility.mjs";
 
@@ -733,7 +733,7 @@ async function handlePopup(msg) {
       const file=mediaLink(msg.url,msg.declaredType);
       if (!file) throw Error('请输入完整的视频文件或播放列表链接。');
       const exactFile=!!msg.declaredPage;
-      if(exactFile && (!['mp4','webm'].includes(file.kind) || new URL(msg.declaredPage).origin!==new URL(file.url).origin))throw Error('网页视频的来源已变化。');
+      if(exactFile && (!isFileKind(file.kind) || new URL(msg.declaredPage).origin!==new URL(file.url).origin))throw Error('网页视频的来源已变化。');
       if(typeof msg.title==='string' && msg.title.trim())file.title=msg.title.trim().slice(0,140);
       await ensureEngine();
       const tab=await chrome.tabs.get(tabId);

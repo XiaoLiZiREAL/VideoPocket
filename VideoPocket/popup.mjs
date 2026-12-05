@@ -1,3 +1,4 @@
+import {isFileKind} from './media-link.mjs';
 import {archivePage} from './archive.mjs';
 import {commonsVideo} from './commons.mjs';
 import {douyinPost} from './douyin.mjs';
@@ -89,7 +90,7 @@ function draw() {
       desc += ' · '+(assembly.total ? '视频下载 '+assembly.done+'/'+assembly.total+' 段' : '正在读取播放列表');
       if (assembly.phase!=='saving') extra.push(['取消视频下载',()=>perform('CANCEL_ASSEMBLY',{jobId:assembly.id})]);
     }
-    if (['mp4','webm'].includes(assembly?.kind)) {
+    if (isFileKind(assembly?.kind)) {
       desc+=' '+fileProgress(assembly);
       if (assembly.phase!=='saving') extra.push(['取消 '+assembly.kind.toUpperCase()+' 下载',()=>perform('CANCEL_ASSEMBLY',{jobId:assembly.id})]);
     }
@@ -102,7 +103,7 @@ function draw() {
     symbol = "■";
     action = assembly.phase === "live" ? finishLive : null;
   } else if (assembly) {
-    const file=['mp4','webm'].includes(assembly.kind);
+    const file=isFileKind(assembly.kind);
     if (file) {
       title=(assembly.tabId===tab?.id?'正在下载 ':'另一个标签页正在下载 ')+assembly.kind.toUpperCase();
       desc=fileProgress(assembly);
