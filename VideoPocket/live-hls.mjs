@@ -1,25 +1,14 @@
 import {createLiveMp4Clock} from './live-mp4.mjs';
+import {offscreenTemporary} from './temporary-files.mjs';
 
 const byteLimit = 4 * 1024 ** 3;
-let directoryReady;
 
 export class LiveStorageError extends Error {}
-
-async function spoolDirectory() {
-  const root = await navigator.storage.getDirectory();
-  const dir = await root.getDirectoryHandle('video-pocket-live', {create:true});
-  // The offscreen document is the sole writer. Clean files left by a browser exit.
-  for await (const name of dir.keys()) {
-    if (/^live-[a-f0-9-]{36}\.(?:mp4|ts)$/.test(name)) await dir.removeEntry(name);
-  }
-  return dir;
-}
 
 export async function createSpool(ext) {
   let dir, name;
   try {
-    directoryReady ??= spoolDirectory().catch(error => { directoryReady = undefined; throw error; });
-    dir = await directoryReady;
+    dir = await offscreenTemporary.open('live');
     name = 'live-' + crypto.randomUUID() + '.' + ext;
     const handle = await dir.getFileHandle(name, {create:true});
     const writer = await handle.createWritable();

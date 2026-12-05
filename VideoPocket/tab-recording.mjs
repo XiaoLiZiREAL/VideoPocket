@@ -1,24 +1,12 @@
 import {stampDuration} from './webm-duration.mjs';
+import {offscreenTemporary} from './temporary-files.mjs';
 
 const MiB = 1024 * 1024;
-const filePattern = /^capture-[0-9a-f-]{36}\.webm$/;
-let directoryReady;
-
-async function recordingDirectory() {
-  const root = await navigator.storage.getDirectory();
-  const directory = await root.getDirectoryHandle('video-pocket-recordings', {create: true});
-  // Only this offscreen document writes here. A previous process may have exited mid-recording.
-  for await (const name of directory.keys()) {
-    if (filePattern.test(name)) await directory.removeEntry(name);
-  }
-  return directory;
-}
 
 export async function createRecordingSink() {
   let dir, name;
   try {
-    directoryReady ??= recordingDirectory();
-    dir = await directoryReady;
+    dir = await offscreenTemporary.open('capture');
     name = `capture-${crypto.randomUUID()}.webm`;
     const handle = await dir.getFileHandle(name, {create: true});
     const writer = await handle.createWritable();

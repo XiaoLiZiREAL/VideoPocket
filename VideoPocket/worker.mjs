@@ -1,4 +1,5 @@
 import {xRecoveryAction,recoveryStarter} from './x-recovery.mjs';
+import {hasTemporaryFiles} from './temporary-files.mjs';
 import {archivePage,getArchiveFiles,publicArchiveFile} from './archive.mjs';
 import {commonsVideo} from './commons.mjs';
 import {installLinkMenu} from './x-link-menu.mjs';
@@ -1103,6 +1104,11 @@ chrome.runtime.onMessage.addListener((msg, sender, respond) => {
 
 installBiliTabTracking();
 installLinkMenu();
+async function clearPreviousTemporary(){
+  if(await hasTemporaryFiles()){await ensureEngine();await engine('sweepTemporary');}
+}
+chrome.runtime.onStartup.addListener(()=>{void clearPreviousTemporary().catch(()=>{});});
+chrome.runtime.onInstalled.addListener(()=>{void clearPreviousTemporary().catch(()=>{});});
 chrome.tabs.onRemoved.addListener(tabId => {
   pairChecks.delete(tabId);
   chrome.storage.session.remove(noticeKey(tabId)).catch(() => {});
