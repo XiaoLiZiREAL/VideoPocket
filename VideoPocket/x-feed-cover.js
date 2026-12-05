@@ -48,7 +48,7 @@
       const id=crypto.randomUUID().replaceAll('-',''),v=epoch;requests.set(id,target);button.disabled=true;button.textContent='正在查找…';
       try{
         const reply=await chrome.runtime.sendMessage({type:'PAGE_X_FEED_COVER',xPost:target.xPost,poster:target.poster,attemptId:id});
-        if(epoch===v)button.textContent=Number.isInteger(reply?.id)?'已开始下载':'请播放后重试';
+        if(epoch===v)button.textContent=(Number.isInteger(reply?.id) || reply?.jobId)?'已开始下载':'请播放后重试';
       }catch{if(epoch===v)button.textContent='请播放后重试';}
       finally{requests.delete(id);if(epoch===v){clearTimeout(hideTimer);hideTimer=setTimeout(remove,1800);}}
     });

@@ -151,9 +151,9 @@
       try {
         const result = await chrome.runtime.sendMessage({type:'PAGE_X_WIDGET_SAVE', source,
           index:item.index, mediaId:item.mediaId, poster:item.poster, attemptId});
-        if (!result?.ok || !Number.isInteger(result.id)) throw Error(result?.error || '下载未开始，请重试');
+        if (!result?.ok || !(Number.isInteger(result.id) || result.jobId)) throw Error(result?.error || '下载未开始，请重试');
         label('已开始下载');
-        button.title = '按 Ctrl+J 查看下载进度';
+        button.title = result.jobId?'打开视频口袋查看分段下载进度':'按 Ctrl+J 查看下载进度';
         return result;
       } catch (error) {
         label('重试下载');

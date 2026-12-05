@@ -36,18 +36,24 @@ function reset() {
   submit.disabled = false;
 }
 
-async function download(item, source, version, page, requestedOrdinal) {
+async function download(item, source, version, page, requestedOrdinal,preferHls=false) {
   submit.disabled = true;
   input.disabled = true;
   for (const button of choices.children) button.disabled = true;
-  status.textContent = '正在获取 MP4…';
+  status.textContent = preferHls || item.kind==='hls'?'正在获取分段视频…':'正在获取 MP4…';
+  let assembled=false;
   try {
     const [tab] = await chrome.tabs.query({active:true, lastFocusedWindow:true});
     if (generation!==version)return;
     if (page && tab?.id !== page.id) throw Error('当前标签页已切换，请重新打开视频口袋。');
-    const result = await chrome.runtime.sendMessage({type:'X_LINK_SAVE', tabId:tab?.id,
+    const result = await chrome.runtime.sendMessage({type:'X_LINK_SAVE', tabId:tab?.id,...(preferHls && {preferHls:true}),
       ...(page && {pageOrdinal:page.ordinal}),...(requestedOrdinal !== undefined && {requestedOrdinal}),postId:item.parentPostId || item.postId,mediaPostId:item.postId, index:item.index, mediaId:item.mediaId, poster:item.poster, source});
-    if (!result?.ok || !Number.isInteger(result.id)) throw Error(result?.error || '下载未开始，请重试。');
+    if (!result?.ok || !(Number.isInteger(result.id) || result.jobId)) throw Error(result?.error || '下载未开始，请重试。');
+    if(result.jobId){
+      assembled=true;
+      if(generation===version){status.dataset.jobId=result.jobId;status.textContent='已开始下载并合并分段，可以关闭面板。';}
+      return;
+    }
     const dimensions=result.width && result.height ? '（'+result.width+'×'+result.height+'）' : '';
     if (generation === version) status.textContent = (item.parentPostId ? '引用帖第 ' : '第 ') + (item.index + 1) + ' 段'+dimensions+'已开始下载，可按 Ctrl+J 查看。';
   } catch (error) {
@@ -57,6 +63,11 @@ async function download(item, source, version, page, requestedOrdinal) {
       input.disabled = false;
       submit.disabled = false;
       for (const button of choices.children) button.disabled = false;
+      if(!assembled && !preferHls && item.kind!=='hls' && item.hlsUrl){
+        const retry=document.createElement('button');retry.type='button';retry.textContent='改用分段片源下载';retry.title='重新下载同一段视频，自动合并画面和声音';
+        retry.addEventListener('click',()=>{if(generation===version && !submit.disabled)void download(item,source,version,page,requestedOrdinal,true);});
+        status.append(retry);
+      }
     }
   }
 }

@@ -36,6 +36,7 @@ footer { display: flex; align-items: center; justify-content: center; gap: 7px; 
 #x-link-input { flex:1; min-width:0; border:1px solid var(--line); border-radius:7px; padding:8px; font:inherit; }
 #x-link-form button { padding:6px 11px; border-radius:7px; background:var(--ink); color:white; }
 #x-link-result:not(:empty) { display:block; margin-top:8px; color:var(--sub); font-size:12px; line-height:1.5; }
+#x-link-result button { display:block; margin-top:5px; padding:4px 8px; border-radius:5px; color:var(--ink); text-decoration:underline; }
 .folder { width: 13px; height: 9px; border: 1.3px solid currentColor; border-radius: 2px; position: relative; }
 .folder:before { content: ""; position: absolute; width: 5px; height: 2px; top: -3px; left: -1px; border: 1px solid currentColor; border-bottom: 0; border-radius: 2px 2px 0 0; }
 #progress { height: 4px; border-radius: 4px; margin: -7px 0 14px; background: #dbe2d7; overflow: hidden; }

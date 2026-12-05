@@ -115,7 +115,7 @@ function describeVideos(post, postId, onlyVideo) {
     const label = (author || 'X 帖子 ' + postId) + ' · 第 ' + (item.index + 1) + ' 段';
     const durationLabel = seconds ? Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0') : '';
     const dimensions = item.width && item.height ? item.width + '×' + item.height : '';
-    const detail = [durationLabel,dimensions,'MP4'].filter(Boolean).join(' · ');
+    const detail = [durationLabel,dimensions,item.kind==='hls'?'分段视频':'MP4'].filter(Boolean).join(' · ');
     return {...item, label, detail, onlyVideo, videoOrder};
   });
 }
@@ -185,6 +185,6 @@ export async function saveWidgetPopupChoice(tabId, key) {
   const [,documentId,postId,index,mediaId] = match;
   const result = await chrome.tabs.sendMessage(tabId, {type:'VP_X_WIDGET_PICK', postId, index:Number(index), mediaId},
     {documentId}).catch(() => null);
-  if (!result?.ok || !Number.isInteger(result.id)) throw new Error(result?.error || message);
+  if (!result?.ok || !(Number.isInteger(result.id) || result.jobId)) throw new Error(result?.error || message);
   return result;
 }

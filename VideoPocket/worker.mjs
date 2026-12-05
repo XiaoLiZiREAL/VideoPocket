@@ -742,8 +742,7 @@ async function handlePopup(msg) {
             throw new Error('当前 X 帖子或视频已切换，请重新打开视频口袋。');
           }
         }
-        const id = await browserDownload(tabId, item.url, 'X ' + item.postId + ' 第 ' + (item.index + 1) + ' 段', 'mp4');
-        return {ok:true,id,width:item.width,height:item.height};
+        return await downloadXItem(tabId,item,null,msg.preferHls===true);
       } finally { starting.delete(key); }
     }
     case "MEDIA": {
@@ -844,6 +843,18 @@ async function handlePlayerRecording(msg, sender) {
     note:typeof msg.note === "string" ? msg.note.slice(0,160) : undefined});
 }
 
+async function downloadXItem(tabId,item,owner,preferHls=false){
+  const title='X '+item.postId+' 第 '+(item.index+1)+' 段';
+  if(preferHls || item.kind==='hls'){
+    if(!item.hlsUrl)throw Error('X 已不再提供这段视频的分段片源。请重新打开帖子。');
+    const tab=await chrome.tabs.get(tabId);await ensureEngine();
+    const started=await engine('assemble',{kind:'hls',url:item.hlsUrl,title,tabId,owner,documentId:owner?.documentId,linkScope:tab.incognito?'private':'normal'});
+    return {ok:true,jobId:started.assembly?.id,message:'已开始下载并合并分段，可以关闭面板。'};
+  }
+  const id=await browserDownload(tabId,item.url,title,'mp4',false,undefined,undefined,owner || undefined);
+  return {ok:true,id,width:item.width,height:item.height,message:'已开始下载第 '+(item.index+1)+' 段'+(item.width && item.height?'（'+item.width+'×'+item.height+'）':'')+'。'};
+}
+
 async function handleXWidget(msg, sender) {
   const {tab, documentId, frameId} = sender;
   if (!documentId || !Number.isInteger(frameId) || !Number.isInteger(tab?.id)) throw new Error('这张 X 视频卡片已关闭。');
@@ -863,8 +874,7 @@ async function handleXWidget(msg, sender) {
     const current = await chrome.tabs.sendMessage(tab.id, {type:'VP_X_WIDGET_CONFIRM', index:item.index, mediaId:item.mediaId,
       poster:item.poster, attemptId:msg.attemptId}, {documentId}).catch(() => null);
     if (current?.ok !== true) throw new Error('视频卡片已切换，请在想下载的那一段上再点一次。');
-    const id = await browserDownload(tab.id, item.url, `X ${item.postId} 第 ${item.index + 1} 段`, 'mp4');
-    return {ok:true, id, message:'已开始下载 MP4'};
+    return await downloadXItem(tab.id,item,{documentId,attemptId:msg.attemptId});
   } finally { starting.delete(lock); }
 }
 
@@ -887,8 +897,7 @@ async function savePublicXCard(msg,sender) {
   if(!(await confirm())?.ok)return changed;
   if(!item)return;
   const owner={documentId:sender.documentId,attemptId:msg.attemptId};
-  const id=await browserDownload(tabId,item.url,'X '+item.postId+' 第 '+(item.index+1)+' 段','mp4',false,undefined,undefined,owner);
-  return {ok:true,id,message:'已开始下载第 '+(item.index+1)+' 段'+(item.width && item.height?'（'+item.width+'×'+item.height+'）':'')+'。'};
+  return downloadXItem(tabId,item,owner);
 }
 
 async function handlePage(msg, sender) {

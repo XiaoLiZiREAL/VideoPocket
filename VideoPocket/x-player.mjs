@@ -68,7 +68,7 @@ export function widgetPoster(address) {
 function widgetSelection(media, poster) {
   if (!['video', 'animated_gif'].includes(media?.type) || !poster || !Array.isArray(media.video_info?.variants)) return null;
   const assets = new Set(poster.asset ? [poster.asset] : []);
-  const choices = [];
+  const choices = [],playlists=new Set();
   for (const variant of media.video_info.variants) {
     const source = officialUrl(variant?.url, 'video.twimg.com');
     if (!source) continue;
@@ -77,18 +77,21 @@ function widgetSelection(media, poster) {
     const gif = /^\/tweet_video\/([\w-]+)\.mp4$/.exec(path);
     if (!numbered && !gif) continue;
     assets.add(numbered ? `${numbered[1]}/${numbered[2]}` : `tweet_video/${gif[1]}`);
+    if(numbered && !source.hash && ['application/x-mpegurl','application/vnd.apple.mpegurl'].includes(variant.content_type?.toLowerCase?.()) &&
+        /^\/(?:amplify_video|ext_tw_video)\/\d{1,22}\/(?:pu\/)?pl\/[\w-]+\.m3u8$/.test(path))playlists.add(source.href);
     const size = /^\/(?:amplify_video|ext_tw_video)\/\d+\/(?:pu\/)?vid\/(?:[\w-]+\/)?(\d{1,5})x(\d{1,5})\/[\w.-]+\.mp4$/.exec(path);
     if (variant.content_type !== 'video/mp4' || (!size && !gif)) continue;
     const bitrate = Number.isSafeInteger(variant.bitrate) && variant.bitrate > 0 ? variant.bitrate : 0;
     choices.push({url: source.href, bitrate, width: size ? Number(size[1]) : 0, height: size ? Number(size[2]) : 0});
   }
-  if (assets.size !== 1 || !choices.length) return null;
+  const hlsUrl=playlists.size===1?[...playlists][0]:null;
+  if (assets.size !== 1 || !choices.length && !hlsUrl) return null;
   const [family, sourceId] = [...assets][0].split('/');
   const declared = [media.id_str, media.media_key === undefined ? undefined : /^\d+_(\d{1,22})$/.exec(media.media_key)?.[1] || ''].filter(id => id !== undefined);
   if (declared.some(id => typeof id !== 'string' || !numericId.test(id)) || new Set(declared).size > 1 ||
       (family !== 'tweet_video' && declared.some(id => id !== sourceId))) return null;
   choices.sort((a, b) => b.bitrate - a.bitrate || b.width * b.height - a.width * a.height);
-  return {mediaId: declared[0] || sourceId, ...choices[0]};
+  return {mediaId: declared[0] || sourceId,...(hlsUrl && {hlsUrl}),...(choices[0] || {kind:'hls',url:hlsUrl,width:0,height:0,bitrate:0})};
 }
 
 // The official embed can render only covers for a multi-video post. Each
