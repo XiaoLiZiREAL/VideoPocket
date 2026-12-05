@@ -19,6 +19,7 @@ import {bareXShortLinks,shareAddress} from './share-text.mjs';
 import {mediaLink,isFileKind} from './media-link.mjs';
 import {consumeMenuLink} from './x-link-menu.mjs';
 import {xChoiceThumbnail} from './x-player.mjs';
+import {richShareAddress,inertClipboardLinks} from './clipboard-link.mjs';
 
 const form = document.getElementById('x-link-form');
 const input = document.getElementById('x-link-input');
@@ -383,9 +384,15 @@ export function setupBiliParts(tab){
 }
 form.addEventListener('submit', event => { event.preventDefault(); void findPost(); });
 input.addEventListener('input', reset);
+function pastedShare(data){
+  return richShareAddress(data,u=>parseXPostLink(u) || xShortLink(u) || blueskyPostLink(u) ||
+    biliShare(u) || tikTokPostLink(u) || tikTokShort(u) || douyinPost(u) || douyinShort(u) ||
+    redditLink(u) || streamablePage(u) || giphyGif(u) || weiboLink(u),inertClipboardLinks);
+}
 input.addEventListener('paste',event=>{
-  const text=event.clipboardData?.getData('text/plain');
-  if(!text || !/[\r\n]/.test(text))return;
+  if(input.disabled || submit.disabled)return;
+  const rich=pastedShare(event.clipboardData),text=rich || event.clipboardData?.getData('text/plain');
+  if(!text || (!rich && !/[\r\n]/.test(text)))return;
   event.preventDefault();
   input.setRangeText(text.replace(/[\r\n]+/g,' '),input.selectionStart,input.selectionEnd,'end');
   reset();
@@ -393,7 +400,7 @@ input.addEventListener('paste',event=>{
 window.addEventListener('paste',event=>{
   if(event.defaultPrevented || submit.disabled || input.disabled ||
      event.target?.closest?.('input,textarea,[contenteditable]:not([contenteditable="false"])'))return;
-  const text=event.clipboardData?.getData('text/plain');
+  const text=pastedShare(event.clipboardData) || event.clipboardData?.getData('text/plain');
   if(!text || text.length>32768 || !(/https?:\/\/\S/i.test(text) || xShortLink(text) || bareXShortLinks(text).length || bareXChatLinks(text).length || douyinShort(text) || tikTokShort(text) || biliShare(text) || parseXPostLink(text)))return;
   event.preventDefault();
   reset();
