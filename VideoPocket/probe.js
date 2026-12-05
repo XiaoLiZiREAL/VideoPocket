@@ -469,6 +469,18 @@
       const feed = same.length===1 && !!message.attemptId && !!message.poster && xPostForVideo(same[0])===message.xPost;
       const explicit = same.length === 1 && message.explicit && message.attemptId &&
         (explicitUrl(same[0]) === message.playerSrc || message.playerSrc.startsWith('blob:'));
+      if(message.vimeoId){
+        if(!/^\d{1,22}$/.test(message.vimeoId) || same.length!==1 || !message.attemptId || protectedVideo(same[0]) || (!explicit && !same[0].videoWidth)){
+          respond({ok:false});return;
+        }
+        const prefix='https://player.vimeo.com/progressive_redirect/download/'+message.vimeoId+'/rendition/';
+        const links=new Set();
+        for(const a of document.querySelectorAll('a[href^="https://player.vimeo.com/progressive_redirect/download/"]')){
+          if(a.href.startsWith(prefix) && !a.closest('[hidden],[inert],[aria-hidden="true"],template,noscript'))links.add(a.href);
+          if(links.size>64)break;
+        }
+        respond({ok:true,links:links.size<=64?[...links]:[],title:(same[0].getAttribute('aria-label') || same[0].title || '').slice(0,140)});return;
+      }
       respond({ok: same.length === 1 && (message.xPost ? feed : explicit || (same[0].readyState >= 2 && !!same[0].videoWidth)) && !protectedVideo(same[0]) &&
         (!message.mangoVideoId || /^\/b\/\d+\/(\d+)\.html$/.exec(location.pathname)?.[1] === message.mangoVideoId) &&
         (!message.tikTokPost || message.tikTokPost === tikTokPostLink(same[0],videos.length))});

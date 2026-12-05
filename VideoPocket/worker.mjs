@@ -22,6 +22,7 @@ import {resolveTikTokFile,tikTokPostLink} from "./tiktok.mjs";
 import {bindBlueskyVideo, resolveBlueskyFile, blueskyPostLink, resolveBlueskyPost} from "./bsky.mjs";
 import {bindWeiboPost,saveWeiboFile} from "./weibo.mjs";
 import {getTedMedia,tedFile} from "./ted.mjs";
+import {vimeoPlayback,publisherVimeoFile} from './vimeo-file.mjs';
 import {streamablePage} from "./streamable.mjs";
 import {mediaLink,isFileKind} from "./media-link.mjs";
 import {resolveCctvPublicSource,resolveCctvShare,currentCctvArticle,sameCctvSelection} from "./cctv.mjs";
@@ -1035,6 +1036,25 @@ async function savePublicXCard(msg,sender,hasObservedFile=false,playingFile) {
 
 async function handlePage(msg, sender) {
   const tabId = sender.tab.id;
+  if(msg.type==='PAGE_SAVE' || msg.type==='PAGE_SAVE_CURRENT'){
+    const source=msg.type==='PAGE_SAVE'?msg.url:msg.playerSrc,p=vimeoPlayback(source);
+    if(p && sender.documentId && /^[0-9a-f]{32}$/.test(msg.attemptId || '')){
+      const confirm=()=>chrome.tabs.sendMessage(tabId,{type:'VP_CONFIRM_PLAYER',playerSrc:source,attemptId:msg.attemptId,vimeoId:p.id,explicit:true},{documentId:sender.documentId}).catch(()=>null);
+      const stale={ok:true,playerChanged:true,message:'播放器或下载链接已变化，请重新点选。'};
+      const first=await confirm();
+      if(!first?.ok)return stale;
+      const file=publisherVimeoFile(source,first.links);
+      if(file){
+        await ensureEngine();
+        const last=await confirm();if(!last?.ok || publisherVimeoFile(source,last.links)?.url!==file.url)return stale;
+        const title=(last.title || 'Vimeo '+p.id)+' · '+file.height+'p';
+        // The published Vimeo download endpoint redirects to the actual CDN file.
+        const started=await engine('assemble',{tabId,kind:'mp4',title,url:file.url,linkScope:sender.tab.incognito?'private':'normal',
+          documentId:sender.documentId,frameId:sender.frameId,owner:{documentId:sender.documentId,attemptId:msg.attemptId}});
+        await syncBadge(tabId);return {ok:true,jobId:started.assembly?.id,message:'正在保存发布者提供的 '+file.height+'p MP4。'};
+      }
+    }
+  }
   if (msg.type === 'PAGE_X_FEED_COVER')return (await savePublicXCard(msg,sender)) || {ok:false,error:'没有匹配到这张封面的视频。'};
   if (msg.type === 'PAGE_X_WIDGET_LIST' || msg.type === 'PAGE_X_WIDGET_SAVE') return handleXWidget(msg, sender);
   if (msg.type.startsWith("PAGE_PLAYER_")) return handlePlayerRecording(msg,sender);
