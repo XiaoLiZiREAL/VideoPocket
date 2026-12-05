@@ -64,6 +64,16 @@ export function vimeoDownload(value){
   return m?{url:u.href,id:m[1],quality:m[2]}:null;
 }
 
+export function linkedVideo(raw,base,type=''){
+  if(typeof raw!=='string' || !raw.trim() || raw.trimStart().startsWith('#'))return null;
+  const url=pageAddress(raw,base);
+  if(!url || url.hash || (new URL(base).protocol==='https:' && url.protocol!=='https:'))return null;
+  // Vimeo playback links and official download links have distinct semantics.
+  if(url.hostname==='player.vimeo.com' && url.pathname.startsWith('/progressive_redirect/'))return null;
+  const file=mediaLink(url.href,type);
+  return file && ['mp4','webm'].includes(file.kind)?file:null;
+}
+
 // Detached template contents are inert. Relative URLs are resolved explicitly
 // against the fetched document, never against the extension's popup.
 export function declaredVideos(html,page,doc=document) {
@@ -217,12 +227,28 @@ export function declaredVideos(html,page,doc=document) {
       }
     }
   }
+  // Plain file links are optional choices. Process them after explicit video
+  // declarations so a long directory can never displace a declared source.
+  let truncated=false;
+  for(const a of root.querySelectorAll('a[href]:not([download])')){
+    if(a.closest('noscript,template,[hidden],[inert],[aria-hidden="true"]'))continue;
+    const type=a.getAttribute('type') || '';
+    const file=linkedVideo(a.getAttribute('href'),base.href,type);
+    if(!file || (page.protocol==='https:' && !file.url.startsWith('https:')))continue;
+    const key=file.kind+'|'+file.url,existing=entries.get(key);
+    if(!existing && entries.size>=200){truncated=true;break;}
+    const item=existing || {...file,primary:false,mime:type};
+    const caption=(a.getAttribute('aria-label') || a.textContent || a.getAttribute('title') || '').replace(/\s+/g,' ').trim();
+    if(!item.displayTitle && caption && caption.length<=140 && !/[\u202a-\u202e\u2066-\u2069]|:\/\/|[?&]\S+=/i.test(caption) &&
+       !/^(?:download(?: video)?|下载(?:视频)?|mp4|webm)$/i.test(caption))item.displayTitle=caption;
+    if(!existing)entries.set(key,item);
+  }
   const items=[...entries.values()];
   const first=items[0];
   const dynamic=[...root.querySelectorAll('script')].some(tag=>!['application/ld+json','application/json'].includes((tag.getAttribute('type') || '').toLowerCase()));
   const auto=items.length===1 && !dynamic && !root.querySelector('style,link[rel~="stylesheet" i]') && !ambiguous && first.primary && !root.querySelector('iframe,embed,object') &&
     new URL(first.url).origin===page.origin && ['mp4','webm'].includes(first.kind);
-  return {items,auto};
+  return {items,auto,...(truncated && {truncated:true})};
 }
 
 export async function readPageVideos(page,cancel,keepResponse) {

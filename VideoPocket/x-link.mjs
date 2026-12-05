@@ -151,7 +151,7 @@ async function findPost(page,pickedUrl) {
     if(webpage){
       status.textContent='正在查找网页里列出的视频，请保持面板打开…';
       const controller=active;
-      const {items,auto,direct,token}=await lookupPage(webpage,controller.signal);
+      const {items,auto,direct,token,truncated}=await lookupPage(webpage,controller.signal);
       if(generation!==version)return;
       async function saveItem(item,automatic=false){
         if(generation!==version)return;
@@ -185,15 +185,29 @@ async function findPost(page,pickedUrl) {
         if(item.kind==='x-post')return 'X 帖子 '+item.postId+' · 查看视频';
         return [item.kind.toUpperCase(),url.host+url.pathname,...variant].join(' · ');
       });
+      if(items.length>=8){
+        const filter=document.createElement('input');
+        filter.type='search';filter.className='file-filter';filter.placeholder='按名称或清晰度筛选';filter.setAttribute('aria-label',filter.placeholder);
+        filter.addEventListener('input',()=>{
+          const words=filter.value.trim().toLowerCase().replaceAll('×','x').split(/\s+/);
+          let count=0;
+          for(const b of choices.querySelectorAll('button')){
+            const text=b.textContent.toLowerCase().replaceAll('×','x');
+            b.hidden=!words.every(w=>text.includes(w));if(!b.hidden)count++;
+          }
+          status.textContent=count?'找到 '+count+' 项，点想保存的视频即可下载。':'没有匹配的视频。可以换个名称或清晰度。';
+        });
+        choices.append(filter);
+      }
       for(const [index,item] of items.entries()){
         const button=document.createElement('button');button.type='button';button.className='choice';
         const label=document.createElement('span'),detail=document.createElement('small');
         const duplicate=items.some((other,i)=>i!==index && item.title===other.title && labels[index]===labels[i]);
-        label.textContent=(duplicate?'第 '+(index+1)+' 项 · ':'')+item.title;
+        label.textContent=(duplicate?'第 '+(index+1)+' 项 · ':'')+(item.displayTitle || item.title);
         detail.textContent=labels[index];
         button.append(label,detail);button.addEventListener('click',()=>void saveItem(item));choices.append(button);
       }
-      status.textContent=items.length?'点想保存的视频即可下载。':'网页没有列出可直接下载的视频。请打开网页播放，再点画面上的「保存视频」。';
+      status.textContent=truncated?'已列出前 '+items.length+' 项。其他文件也可以复制视频链接后下载。':items.length?'点想保存的视频即可下载。':'网页没有列出可直接下载的视频。请打开网页播放，再点画面上的「保存视频」。';
       return;
     }
     if (bili) {
