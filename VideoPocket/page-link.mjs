@@ -79,6 +79,16 @@ export function linkedVideo(raw,base,type=''){
   return file && isFileKind(file.kind)?file:null;
 }
 
+// data-src is also used for images, thumbnails and widgets. Read it only on
+// a video or its own source element, and require a recognizable video address.
+export function deferredVideo(raw,base,page,type=''){
+  if(typeof raw!=='string' || !raw.trim() || raw.trim().startsWith('#'))return null;
+  const url=pageAddress(raw,base);
+  if(!url || url.hash || (page.protocol==='https:' && url.protocol!=='https:') || !mediaLink(url.href))return null;
+  if(url.hostname==='player.vimeo.com' && url.pathname.startsWith('/progressive_redirect/'))return null;
+  return mediaLink(url.href,type);
+}
+
 // Detached template contents are inert. Relative URLs are resolved explicitly
 // against the fetched document, never against the extension's popup.
 export function declaredVideos(html,page,doc=document) {
@@ -280,6 +290,20 @@ export function declaredVideos(html,page,doc=document) {
     if(!item.displayTitle && caption && caption.length<=140 && !/[\u202a-\u202e\u2066-\u2069]|:\/\/|[?&]\S+=/i.test(caption) &&
        !/^(?:download(?: video)?|下载(?:视频)?|mp4|webm)$/i.test(caption))item.displayTitle=caption;
     if(!existing)entries.set(key,item);
+  }
+  for(const source of root.querySelectorAll('video[data-src],video > source[data-src]')){
+    if(source.closest('noscript,template,[hidden],[inert],[aria-hidden="true"]'))continue;
+    const video=source.tagName==='VIDEO'?source:source.parentElement;
+    const mime=source.getAttribute('type') || '';
+    const file=deferredVideo(source.getAttribute('data-src'),base.href,page,mime);
+    if(!file)continue;
+    const key=file.kind+'|'+file.url;
+    if(entries.has(key))continue;
+    if(entries.size>=200){truncated=true;break;}
+    const figure=video.closest('figure');
+    const caption=figure && figure.querySelectorAll('video').length===1 && figure.querySelector(':scope > figcaption:not([hidden]):not([aria-hidden="true"])')?.textContent;
+    const name=video.getAttribute('aria-label') || video.getAttribute('title') || caption;
+    entries.set(key,{...file,title:typeof name==='string' && name.trim()?name.trim().replace(/\s+/g,' ').slice(0,140):file.title,primary:false,mime});
   }
   const all=[...originals.values(),...entries.values()],items=all.slice(0,200);
   if(all.length>items.length)truncated=true;
