@@ -23,6 +23,7 @@ const streamableTransfers = new Set();
 
 function status() {
   return {
+    transferring: streamableTransfers.size > 0 || files.size > 0,
     recording: recordingJob ? {...recordingJob.capture.status(), captureId: recordingJob.captureId,
       target: recordingJob.target} : null,
     assembly: assembly ? {...assembly.progress} : null

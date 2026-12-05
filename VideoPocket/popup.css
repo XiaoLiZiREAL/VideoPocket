@@ -46,3 +46,5 @@ footer { display: flex; align-items: center; justify-content: center; gap: 7px; 
 .folder:before { content: ""; position: absolute; width: 5px; height: 2px; top: -3px; left: -1px; border: 1px solid currentColor; border-bottom: 0; border-radius: 2px 2px 0 0; }
 #progress { height: 4px; border-radius: 4px; margin: -7px 0 14px; background: #dbe2d7; overflow: hidden; }
 #progress i { display: block; height: 100%; background: #43836b; transition: width .25s; }
+#local-update:not([hidden]) {display:flex;align-items:center;gap:8px;margin:0 12px 10px;font-size:12px}
+#apply-update {flex:none;cursor:pointer}
