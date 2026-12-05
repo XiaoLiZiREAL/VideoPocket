@@ -74,7 +74,7 @@ async function download(item, source, version, page, requestedOrdinal,preferHls=
   }
 }
 
-async function findPost(page,pickedUrl,showArchiveFiles=false) {
+async function findPost(page,pickedUrl,showArchiveFiles=false,menuTab) {
   if (submit.disabled) return;
   reset();
   document.getElementById(page ? 'x-current-result' : 'x-links').append(choices,status);
@@ -253,6 +253,8 @@ async function findPost(page,pickedUrl,showArchiveFiles=false) {
         if(generation!==version)return;
         if(page && tab?.id!==page.id)throw Error('当前标签页已切换，请重新打开视频口袋。');
         const message=commons ? {type:'COMMONS_LINK_SAVE',page:commons.page,current:!!page} : dy ? {type:'DOUYIN_LINK_SAVE',page:dy.page,current:!!page} : wb ? {type:'WEIBO_LINK_SAVE',page:wb.page} : tt ? {type:'TIKTOK_LINK_SAVE',page:tt.page} : reddit ? {type:'REDDIT_LINK_SAVE',page:address,current:!!page} : file ? {type:'MEDIA_LINK_SAVE',url:file.url} : {type:'STREAMABLE_LINK_SAVE',page:clip,current:!!page};
+        if(menuTab && (tab?.id!==menuTab.id || tab.url!==menuTab.url || tab.windowId!==menuTab.windowId ||
+            (tab.pendingUrl && tab.pendingUrl!==menuTab.url)))throw Error('网页已切换，请重新右键选择链接。');
         const reply=await chrome.runtime.sendMessage({...message,tabId:tab?.id});
         if(wb && reply?.needsPost && generation===version){
           const open=document.createElement('a');open.href=wb.page;open.target='_blank';open.rel='noopener noreferrer';open.textContent='打开微博原帖';
@@ -317,7 +319,7 @@ export async function startMenuLink(tab){
   const address=await consumeMenuLink(tab);
   if(!address || generation!==version || submit.disabled || input.value)return;
   document.getElementById('x-links').open=true;input.value=address;
-  return findPost(null,address);
+  return findPost(null,address,false,tab);
 }
 form.addEventListener('submit', event => { event.preventDefault(); void findPost(); });
 input.addEventListener('input', reset);

@@ -1,18 +1,27 @@
 import {parseXPostLink} from './x-widget-source.mjs';
 import {xShortLink} from './x-short.mjs';
+import {mediaLink} from './media-link.mjs';
 
 export const menuId='video-pocket-x-post';
+export const fileMenuId='video-pocket-media-link';
+const filePatterns=['mp4','m4v','webm','mov','m3u8','mpd'].flatMap(ext=>{
+  let variants=[''];
+  for(const c of ext)variants=variants.flatMap(v=>[...new Set([c,c.toUpperCase()])].map(s=>v+s));
+  return variants.flatMap(s=>['*://*/*.'+s,'*://*/*.'+s+'?*']);
+});
 const key=id=>'xLinkMenu:'+id;
 export function menuAddress(raw){
   const post=parseXPostLink(raw);
   return post?'https://x.com/i/status/'+post.postId+(post.ordinal?'/video/'+post.ordinal:''):(/^https:\/\//i.test(raw)?xShortLink(raw):null);
 }
 export async function openMenuLink(info,tab,api=chrome){
-  if(info.menuItemId!==menuId || !Number.isInteger(tab?.id) || !Number.isInteger(tab.windowId) || !tab.active)return;
-  const address=menuAddress(info.linkUrl);
+  const file=info.menuItemId===fileMenuId;
+  if((!file && info.menuItemId!==menuId) || !Number.isInteger(tab?.id) || !Number.isInteger(tab.windowId) || !tab.active ||
+      (tab.pendingUrl && tab.pendingUrl!==tab.url))return;
+  const address=file?mediaLink(info.linkUrl)?.url:menuAddress(info.linkUrl);
   if(!address || !/^https?:\/\//i.test(tab.url||''))return;
   const k=key(tab.id),token=crypto.randomUUID();
-  await api.storage.session.set({[k]:{address,page:tab.url,windowId:tab.windowId,expires:Date.now()+15000,token}});
+  await api.storage.session.set({[k]:{address,file,page:tab.url,windowId:tab.windowId,expires:Date.now()+15000,token}});
   try{await api.action.openPopup({windowId:tab.windowId});}
   catch(error){
     if((await api.storage.session.get(k))[k]?.token===token)await api.storage.session.remove(k);
@@ -23,8 +32,9 @@ export async function consumeMenuLink(tab,api=chrome){
   const k=key(tab.id),entry=(await api.storage.session.get(k))[k];
   if(!entry)return null;
   await api.storage.session.remove(k);
-  if(entry.page!==tab.url || entry.windowId!==tab.windowId || !tab.active || entry.expires<Date.now())return null;
-  return menuAddress(entry.address);
+  if(entry.page!==tab.url || entry.windowId!==tab.windowId || !tab.active || entry.expires<Date.now() ||
+      (tab.pendingUrl && tab.pendingUrl!==tab.url))return null;
+  return entry.file===true ? mediaLink(entry.address)?.url || null : menuAddress(entry.address);
 }
 export function installLinkMenu(api=chrome){
   if(!api.contextMenus)return;
@@ -33,6 +43,8 @@ export function installLinkMenu(api=chrome){
       documentUrlPatterns:['https://*/*','http://*/*'],
       targetUrlPatterns:['x.com','www.x.com','mobile.x.com','twitter.com','www.twitter.com','mobile.twitter.com']
         .map(h=>'https://'+h+'/*/status/*').concat(['https://t.co/*','https://pic.x.com/*','https://pic.twitter.com/*'])});
+    api.contextMenus.create({id:fileMenuId,title:'用视频口袋下载完整视频',contexts:['link'],
+      documentUrlPatterns:['https://*/*','http://*/*'],targetUrlPatterns:filePatterns});
   });
   api.contextMenus.onClicked.addListener((info,tab)=>{void openMenuLink(info,tab,api).catch(()=>{});});
   api.tabs.onRemoved.addListener(id=>{void api.storage.session.remove(key(id)).catch(()=>{});});
