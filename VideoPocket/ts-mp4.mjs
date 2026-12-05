@@ -3,7 +3,7 @@ import {verifyTransmuxedSegment} from './ts-payload.mjs';
 
 // Keep the downloaded TS if a track, an encoded sample or a configuration
 // change cannot be represented by the standalone MP4.
-export async function transmuxTs(segments, signal) {
+export async function transmuxTs(segments, signal, videoOnly=false) {
   if (!globalThis.muxjs?.Transmuxer || !segments.length) return;
   const muxer = new globalThis.muxjs.Transmuxer({remux:true,keepOriginalTimestamps:true});
   const output = [];
@@ -21,8 +21,10 @@ export async function transmuxTs(segments, signal) {
       event = null;
       muxer.push(bytes);
       muxer.flush();
-      if (event?.type !== 'combined' || event.metadata?.length || event.captions?.length ||
-          !verifyTransmuxedSegment(bytes,event.data,event.initSegment)) return;
+      // For a declared silent stream the PMT must name exactly one AVC track.
+      // The verifier also checks every encoded sample and its presentation time.
+      if (event?.type !== (videoOnly?'video':'combined') || event.metadata?.length || event.captions?.length ||
+          !verifyTransmuxedSegment(bytes,event.data,event.initSegment,videoOnly?'video':undefined)) return;
       if (!init) {
         init = event.initSegment.slice();
         const header = init.slice();

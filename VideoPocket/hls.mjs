@@ -806,7 +806,8 @@ async function downloadMedia({init, segments}, {signal, onProgress, credentialOr
   signal?.throwIfAborted();
   requireTracks(state.seen, allowSilent);
   if (!init && transmuxTs) {
-    const mp4 = await transmuxTs(blobs,signal);
+    const videoOnly=allowSilent && state.seen.has('vide') && !state.seen.has('soun');
+    const mp4 = await transmuxTs(blobs,signal,videoOnly);
     if (mp4) return {blob:mp4,ext:'mp4'};
   }
   return { blob: new Blob(blobs, { type: init ? 'video/mp4' : 'video/mp2t' }), ext };
