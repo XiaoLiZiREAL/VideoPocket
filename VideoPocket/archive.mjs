@@ -16,6 +16,19 @@ export function archivePage(value){
     return {id:m[1],name,page:site+'/details/'+m[1]+(name?'/'+name.split('/').map(encodeURIComponent).join('/'):'')};
   }catch{return null;}
 }
+export function archiveEmbed(value,base){
+  if(typeof value!=='string' || !value.trim() || value.length>4096)return null;
+  try{
+    const u=new URL(value,base);
+    if(!u.pathname.startsWith('/embed/') || u.hash)return null;
+    // Start offsets affect the player only. This action offers the full
+    // downloadable files. Do not reinterpret selectors for other playlists.
+    for(const [key,v] of u.searchParams){
+      if(key!=='start' || !/^\d{1,8}(?:\.\d{1,3})?$/.test(v) || u.searchParams.getAll(key).length!==1)return null;
+    }
+    return archivePage(u.href);
+  }catch{return null;}
+}
 export function archiveFiles(page,data){
   const m=data?.metadata;
   if(!page || m?.identifier!==page.id || m.mediatype!=='movies' ||

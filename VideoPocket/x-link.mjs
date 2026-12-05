@@ -74,7 +74,7 @@ async function download(item, source, version, page, requestedOrdinal,preferHls=
   }
 }
 
-async function findPost(page,pickedUrl) {
+async function findPost(page,pickedUrl,showArchiveFiles=false) {
   if (submit.disabled) return;
   reset();
   document.getElementById(page ? 'x-current-result' : 'x-links').append(choices,status);
@@ -124,7 +124,7 @@ async function findPost(page,pickedUrl) {
         }catch(e){if(generation===version)status.textContent=e.message;}
         finally{if(generation===version){input.disabled=false;submit.disabled=false;for(const b of choices.children)b.disabled=false;}}
       }
-      if(auto){await save(auto,true);return;}
+      if(auto && (!showArchiveFiles || items.length===1)){await save(auto,true);return;}
       for(const item of items){
         const b=document.createElement('button'),name=document.createElement('span'),detail=document.createElement('small');
         b.type='button';b.className='choice';name.textContent=item.name;
@@ -156,9 +156,9 @@ async function findPost(page,pickedUrl) {
       if(generation!==version)return;
       async function saveItem(item,automatic=false){
         if(generation!==version)return;
-        if(['x-post','bili-embed','streamable'].includes(item.kind)){
+        if(['x-post','bili-embed','streamable','archive-embed'].includes(item.kind)){
           submit.disabled=false;
-          return findPost(null,item.url);
+          return findPost(null,item.url,item.kind==='archive-embed');
         }
         input.disabled=true;submit.disabled=true;
         for(const b of choices.children)b.disabled=true;
@@ -185,6 +185,7 @@ async function findPost(page,pickedUrl) {
         }).filter(Boolean);
         if(item.kind==='x-post')return 'X 帖子 '+item.postId+' · 查看视频';
         if(item.kind==='streamable')return 'Streamable · MP4 · '+url.pathname.slice(1);
+        if(item.kind==='archive-embed')return 'Internet Archive · 完整文件 · '+url.pathname.slice(9);
         if(item.kind==='bili-embed')return 'B 站播放器 · '+(item.part?'第 '+item.part+' P':item.cid?'分集编号 '+item.cid:'第 1 P');
         return [item.kind.toUpperCase(),url.host+url.pathname,...variant].join(' · ');
       });
