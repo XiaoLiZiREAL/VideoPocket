@@ -9,7 +9,8 @@ import {otherVideoPage,vimeoDownload} from './page-link.mjs';
 import {lookupPage} from './page-lookup.mjs';
 import {redditLink} from './reddit.mjs';
 import {waitForPublicPlayer} from './x-public-player.mjs';
-import {parseXShareLink as parseXPostLink, readXPostLinkItems} from './x-widget-source.mjs';
+import {parseXUserLink as parseXPostLink, readXPostLinkItems} from './x-widget-source.mjs';
+import {isXChatHost,bareXChatLinks} from './x-chat-link.mjs';
 import {streamablePage} from './streamable.mjs';
 import {blueskyPostLink} from './bsky.mjs';
 import {biliShare} from './bili-share.mjs';
@@ -86,6 +87,7 @@ async function findPost(page,pickedUrl,showArchiveFiles=false,menuTab) {
   if(!commons && commonsDescription(address) && mediaLink(address)){status.textContent='无法确认这个文件版本。请打开要保存的视频文件页。';return;}
   const short=!page && xShortLink(address);
   let post=parseXPostLink(address);
+  if(!post && isXChatHost(address)){status.textContent='没有识别出 X 帖子和附件编号。请粘贴原帖链接。';return;}
   const reddit=redditLink(address);
   const ttShort=!page && tikTokShort(address);
   let tt=!page && tikTokPostLink(address);
@@ -335,7 +337,7 @@ window.addEventListener('paste',event=>{
   if(event.defaultPrevented || submit.disabled || input.disabled ||
      event.target?.closest?.('input,textarea,[contenteditable]:not([contenteditable="false"])'))return;
   const text=event.clipboardData?.getData('text/plain');
-  if(!text || text.length>32768 || !(/https?:\/\/\S/i.test(text) || xShortLink(text) || bareXShortLinks(text).length || douyinShort(text) || tikTokShort(text) || biliShare(text) || parseXPostLink(text)))return;
+  if(!text || text.length>32768 || !(/https?:\/\/\S/i.test(text) || xShortLink(text) || bareXShortLinks(text).length || bareXChatLinks(text).length || douyinShort(text) || tikTokShort(text) || biliShare(text) || parseXPostLink(text)))return;
   event.preventDefault();
   reset();
   document.getElementById('x-links').open=true;

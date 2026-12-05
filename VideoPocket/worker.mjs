@@ -12,7 +12,7 @@ import {matchMangoFragment} from "./hls.mjs";
 import {resolveBiliShare} from './bili-share.mjs';
 import {biliPage,biliTargetMatches,getBiliMedia,readBiliPageRange,releaseBiliRead} from "./bili.mjs";
 import {isXPlayerFrame,widgetPoster} from "./x-player.mjs";
-import {parseXShareLink, readXCardVideo, readXPostLinkItems, readXWidgetItems, saveWidgetPopupChoice, widgetPopupChoices} from "./x-widget-source.mjs";
+import {parseXUserLink, readXCardVideo, readXPostLinkItems, readXWidgetItems, saveWidgetPopupChoice, widgetPopupChoices} from "./x-widget-source.mjs";
 import {resolveTikTokFile,tikTokPostLink} from "./tiktok.mjs";
 import {bindBlueskyVideo, resolveBlueskyFile, blueskyPostLink, resolveBlueskyPost} from "./bsky.mjs";
 import {bindWeiboPost,saveWeiboFile} from "./weibo.mjs";
@@ -761,7 +761,7 @@ async function handlePopup(msg) {
         if ('pageOrdinal' in msg) {
           const [tab] = await chrome.tabs.query({active:true,lastFocusedWindow:true});
           const samePost = url => {
-            const post = parseXShareLink(url);
+            const post = parseXUserLink(url);
             return post?.postId === msg.postId && post.ordinal === msg.pageOrdinal &&
               (post.photo?post.ordinal:undefined)===msg.photoOrdinal;
           };
