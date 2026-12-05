@@ -1,4 +1,4 @@
-import {bindXPlayer} from './x-player.mjs';
+import {bindXPlayer,isXPlayerFrame,xProgressiveFile,xObservedFile} from './x-player.mjs';
 import {bindBlueskyVideo} from './bsky.mjs';
 import {bindCctvPlayback} from './cctv.mjs';
 import {bindWeiboPost} from './weibo.mjs';
@@ -134,6 +134,16 @@ function navigated({tabId, frameId, timeStamp}) {
 }
 
 export function installDiscovery() {
+  chrome.webRequest.onCompleted.addListener(r => {
+    if (r.tabId<0 || !r.documentId || !isXPlayerFrame(r.initiator) || ![200,206].includes(r.statusCode) ||
+        !xProgressiveFile(r.url) || !r.responseHeaders?.some(h => h.name.toLowerCase()==='content-type' &&
+          /^video\/mp4(?:\s*;|$)/i.test(h.value || ''))) return;
+    change(r.tabId, state => {
+      if (r.timeStamp < Math.max(state.cutoffs[0] || 0,state.cutoffs[r.frameId] || 0)) return state;
+      const entry = {url:r.url,frameId:r.frameId,documentId:r.documentId,timeStamp:r.timeStamp,xFile:true,kind:'direct',ext:'mp4'};
+      return {...state,entries:[...state.entries.filter(e => e.frameId!==r.frameId || e.url!==r.url),entry].slice(-maxResponses)};
+    });
+  }, {urls:['https://video.twimg.com/*'],types:['xmlhttprequest','media']}, ['responseHeaders']);
   chrome.webRequest.onHeadersReceived.addListener(observe, {
     urls: ['http://*/*', 'https://*/*'], types: ['media', 'xmlhttprequest', 'other', 'main_frame', 'sub_frame']
   }, ['responseHeaders']);
@@ -344,6 +354,10 @@ export async function getMedia(tabId, checkRecording = false, clicked) {
       && (!e.documentId || !frame.documentId || e.documentId === frame.documentId)
       && (!bound || (e.documentId === frame.documentId && bound.accepts(e.url))));
     const observed = new Map(entries.map(e => [e.url, e]));
+    if (bound) {
+      const url = xObservedFile(bound,[...entries,...(current.mediaRequests || [])],Math.max(bound.video.sourceStarted || 0,state.cutoffs[0] || 0,state.cutoffs[frame.frameId] || 0));
+      if (url) result.xObserved = {url,poster:bound.video.poster,title:bound.video.title || current.title || 'X 视频'};
+    }
     const unknown = [];
     for (const video of current.videos) {
       if (video.protected) { result.protected = true; continue; }

@@ -355,7 +355,11 @@
         if (/(?:^|[/_.-])init(?:ialization)?(?:[._/-]|$)/i.test(path)) continue;
         if (!/\.(?:m4s|ts|mp4|m4a|cmf[av]|aac|webm)$/i.test(path) && !/^(?:video|audio)\//i.test(type)) continue;
         evidence.delete(url);
-        evidence.set(url, {url, timeStamp: stamp});
+        // This document may have played the file before the extension worker
+        // received its first network event. Preserve browser response facts.
+        const xFile = players.length && [200,206].includes(entry.responseStatus) &&
+          /^video\/mp4(?:\s*;|$)/i.test(type) && url.startsWith('https://video.twimg.com/');
+        evidence.set(url, {url, timeStamp: stamp,...(xFile && {xFile:true})});
       }
     }
     return {

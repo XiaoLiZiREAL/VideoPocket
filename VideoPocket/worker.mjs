@@ -907,7 +907,7 @@ async function handleXWidget(msg, sender) {
   } finally { starting.delete(lock); }
 }
 
-async function savePublicXCard(msg,sender) {
+async function savePublicXCard(msg,sender,hasObservedFile=false) {
   if(sender.frameId!==0 || !sender.documentId || !/^https:\/\/(?:(?:www|mobile)\.)?(?:x|twitter)\.com(?:\/|$)/.test(sender.url || '') ||
       !/^\d{1,22}$/.test(msg.xPost || '') || !/^[0-9a-f]{32}$/.test(msg.attemptId || ''))return;
   const poster=widgetPoster(msg.poster);
@@ -920,7 +920,7 @@ async function savePublicXCard(msg,sender) {
   let item;
   try {
     await ensureEngine();
-    const {source}=await engine('publicXSource',{postId:msg.xPost});
+    const {source}=await engine('publicXSource',{postId:msg.xPost,hasObservedFile});
     item=await readXCardVideo(msg.xPost,source,msg.poster);
   } catch { /* Continue to ordinary player saving options when the public widget is unavailable. */ }
   if(!(await confirm())?.ok)return changed;
@@ -1000,7 +1000,7 @@ async function handlePage(msg, sender) {
       media = await checkedMedia(tabId, false, clicked);
       selected = pick();
     }
-    if (!selected && !media.protected && clicked.playerSrc?.startsWith('blob:') &&
+    if (!selected && !media.xObserved && !media.protected && clicked.playerSrc?.startsWith('blob:') &&
         isXPlayerFrame(sender.url) && Date.now() - checkedAt < 1800) {
       // On a fresh X post the first click can precede the second media fragment.
       // Keep the same gesture and player binding while its normal playback starts.
@@ -1020,8 +1020,17 @@ async function handlePage(msg, sender) {
       return save(tabId, selected.url, media, sender,msg.attemptId);
     }
     if(msg.xPost && !media.protected){
-      const result=await savePublicXCard(msg,sender);
+      const result=await savePublicXCard(msg,sender,!!media.xObserved);
       if(result)return result;
+    }
+    if(media.xObserved && !media.protected && /^[0-9a-f]{32}$/.test(msg.attemptId || '')){
+      const file=media.xObserved;
+      const confirmed=await chrome.tabs.sendMessage(tabId,{type:'VP_CONFIRM_PLAYER',playerSrc:msg.playerSrc,
+        poster:file.poster,attemptId:msg.attemptId,xPost:msg.xPost},{documentId:sender.documentId}).catch(()=>null);
+      if(!confirmed?.ok)return {ok:true,playerChanged:true,message:'播放器已切换，请再点一次。'};
+      const id=await browserDownload(tabId,file.url,file.title,'mp4',false,undefined,undefined,
+        {documentId:sender.documentId,attemptId:msg.attemptId});
+      return {ok:true,id,message:'已开始下载这段视频的 MP4。'};
     }
   }
   if (media.protected && !media.items.length) return {ok: true, message: "播放器已启用内容保护，请使用网站的离线入口。"};

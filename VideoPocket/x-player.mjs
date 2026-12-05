@@ -16,6 +16,24 @@ function resourceAsset(address) {
   } catch { return ''; }
 }
 
+// Progressive files use a resolution directory. Init fragments and HLS tracks
+// may also end in .mp4 but do not describe a complete rendition.
+export function xProgressiveFile(address) {
+  const url = officialUrl(address, 'video.twimg.com');
+  if (!url || url.hash || [...url.searchParams.keys()].some(key => key !== 'tag')) return null;
+  const size = /^\/(?:amplify_video|ext_tw_video)\/\d{1,22}\/(?:pu\/)?vid\/(?:avc1\/)?([1-9]\d{0,4})x([1-9]\d{0,4})\/[\w-]+\.mp4$/.exec(url.pathname);
+  if (!size || /(?:^|[/_.-])(?:seg(?:ment)?|chunks?|fragment|init(?:ialization)?|part)(?:[._/-]|\d|$)/i.test(url.pathname)) return null;
+  return {url:url.href, pixels:Number(size[1])*Number(size[2])};
+}
+
+export function xObservedFile(bound, entries, cutoff) {
+  if (!bound || bound.video.liveTimeline || !(bound.video.duration>0) || !(bound.video.height>0)) return null;
+  const files = entries.filter(e => e.xFile && e.timeStamp >= cutoff && bound.accepts(e.url))
+    .map(e => xProgressiveFile(e.url)).filter(Boolean).sort((a,b) => b.pixels-a.pixels);
+  if (!files.length || files.some(f => f.pixels===files[0].pixels && f.url!==files[0].url)) return null;
+  return files[0].url;
+}
+
 // A tweet ID may differ from its media ID. The player's own poster identifies
 // the asset, including on feeds and on posts containing more than one video.
 export function bindXPlayer(frame, current, clicked) {

@@ -286,7 +286,8 @@ async function handle(message) {
       await handOff({blob:new Blob([file.blob],{type:'video/mp4'}),clean:file.clean},message.tabId,message.title,'mp4');
       break;
     }
-    case 'publicXSource': return {source:await waitForPublicPlayer(message.postId,new AbortController().signal)};
+    case 'publicXSource': return {source:await waitForPublicPlayer(message.postId,
+      message.hasObservedFile===true ? AbortSignal.timeout(3000) : new AbortController().signal)};
     case 'status': break;
     case 'record': await startRecording(message); break;
     case 'playerBegin': await startPlayer(message); break;
