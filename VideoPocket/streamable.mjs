@@ -1,4 +1,5 @@
 import {readBytes} from './media-fetch.mjs';
+const reserved=new Set(['login','logout','signup','register','terms','privacy','pricing','features','business','upload','videos','account','settings','support','blog','dashboard','about','forgot','reset','plans','legal']);
 
 export function streamablePage(value) {
   if (typeof value !== 'string' || value.length > 4096) return null;
@@ -7,8 +8,15 @@ export function streamablePage(value) {
     const u=new URL(/^(?:www\.)?streamable\.com\//i.test(input) ? 'https://'+input : input);
     if (!['https://streamable.com','https://www.streamable.com'].includes(u.origin) || u.username || u.password) return null;
     const path=/^\/(?:e\/)?([a-z0-9]{1,24})\/?$/.exec(u.pathname);
-    return path ? 'https://streamable.com/'+path[1] : null;
+    return path && !reserved.has(path[1]) ? 'https://streamable.com/'+path[1] : null;
   } catch { return null; }
+}
+
+export function streamableEmbed(raw,base){
+  try{
+    const u=new URL(raw,base);
+    return /^\/e\/[a-z0-9]{1,24}\/?$/.test(u.pathname)?streamablePage(u.href):null;
+  }catch{return null;}
 }
 
 export function streamableFile(page, root) {

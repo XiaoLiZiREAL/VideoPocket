@@ -712,13 +712,17 @@ async function handlePopup(msg) {
     case "STREAMABLE_LINK_SAVE": {
       const page=streamablePage(msg.page);
       if (!page) throw Error('请输入完整的 Streamable 视频链接。');
+      const origin=await chrome.tabs.get(tabId);
+      if(msg.current && (!origin.active || streamablePage(origin.url)!==page || (origin.pendingUrl && streamablePage(origin.pendingUrl)!==page)))
+        throw Error('当前 Streamable 视频已切换，请重新打开面板。');
+      const linkScope=origin.incognito?'private':'normal';
       const key='streamable|'+tabId+'|'+page;
       if (starting.has(key)) throw Error('这段视频正在下载。');
       starting.add(key);
       try {
         await ensureEngine();
         await notice(tabId,'正在下载 Streamable 视频。');
-        return await engine('saveStreamable',{page,tabId});
+        return await engine('saveStreamable',{page,tabId,linkScope});
       } catch (error) {
         await notice(tabId,error.message || 'Streamable 视频下载失败。',true);
         throw error;

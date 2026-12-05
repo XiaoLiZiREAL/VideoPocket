@@ -268,10 +268,10 @@ async function matchManifest({kind, url, evidence, duration, compatibilityOnly, 
   }
 }
 
-async function saveStreamable({page,tabId}) {
+async function saveStreamable({page,tabId,linkScope}) {
   const {url,title}=await resolveStreamableFile(page);
   const file=await readCompleteMp4(url,createRecordingSink,{redirect:'error',referrerPolicy:'no-referrer'});
-  return handOff({blob:new Blob([file.blob],{type:'video/mp4'}),clean:file.clean},tabId,title,'mp4');
+  return handOff({blob:new Blob([file.blob],{type:'video/mp4'}),clean:file.clean},tabId,title,'mp4',undefined,undefined,linkScope);
 }
 
 async function handle(message) {
@@ -328,7 +328,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     const key=message.tabId+'|'+message.page;
     if (!streamableTransfers.has(key)) {
       streamableTransfers.add(key);
-      void saveStreamable(message).catch(error=>notice(message.tabId,error.message || 'Streamable 视频下载失败。',true))
+      void saveStreamable(message).catch(error=>notice(message.tabId,error.message || 'Streamable 视频下载失败。',true,undefined,undefined,message.linkScope))
         .finally(()=>streamableTransfers.delete(key));
     }
     respond({ok:true,accepted:true});

@@ -92,7 +92,7 @@ async function findPost(page,pickedUrl) {
   const dyShort=!page && douyinShort(address);
   let dy=douyinPost(address);
   const wb=weiboLink(address);
-  const clip=!page && streamablePage(address);
+  const clip=streamablePage(address);
   const bluesky=blueskyPostLink(address);
   const bili=!page && biliShare(address);
   const file=!archive && !commons && !page && !isXShortHost(address) && !tikTokShortHost(address) && mediaLink(address);
@@ -156,7 +156,7 @@ async function findPost(page,pickedUrl) {
       if(generation!==version)return;
       async function saveItem(item,automatic=false){
         if(generation!==version)return;
-        if(item.kind==='x-post' || item.kind==='bili-embed'){
+        if(['x-post','bili-embed','streamable'].includes(item.kind)){
           submit.disabled=false;
           return findPost(null,item.url);
         }
@@ -184,6 +184,7 @@ async function findPost(page,pickedUrl) {
           return /^\d{1,12}p?$/.test(value || '')?k+'='+value:null;
         }).filter(Boolean);
         if(item.kind==='x-post')return 'X 帖子 '+item.postId+' · 查看视频';
+        if(item.kind==='streamable')return 'Streamable · MP4 · '+url.pathname.slice(1);
         if(item.kind==='bili-embed')return 'B 站播放器 · '+(item.part?'第 '+item.part+' P':item.cid?'分集编号 '+item.cid:'第 1 P');
         return [item.kind.toUpperCase(),url.host+url.pathname,...variant].join(' · ');
       });
@@ -250,7 +251,7 @@ async function findPost(page,pickedUrl) {
         const [tab]=await chrome.tabs.query({active:true,lastFocusedWindow:true});
         if(generation!==version)return;
         if(page && tab?.id!==page.id)throw Error('当前标签页已切换，请重新打开视频口袋。');
-        const message=commons ? {type:'COMMONS_LINK_SAVE',page:commons.page,current:!!page} : dy ? {type:'DOUYIN_LINK_SAVE',page:dy.page,current:!!page} : wb ? {type:'WEIBO_LINK_SAVE',page:wb.page} : tt ? {type:'TIKTOK_LINK_SAVE',page:tt.page} : reddit ? {type:'REDDIT_LINK_SAVE',page:address,current:!!page} : file ? {type:'MEDIA_LINK_SAVE',url:file.url} : {type:'STREAMABLE_LINK_SAVE',page:clip};
+        const message=commons ? {type:'COMMONS_LINK_SAVE',page:commons.page,current:!!page} : dy ? {type:'DOUYIN_LINK_SAVE',page:dy.page,current:!!page} : wb ? {type:'WEIBO_LINK_SAVE',page:wb.page} : tt ? {type:'TIKTOK_LINK_SAVE',page:tt.page} : reddit ? {type:'REDDIT_LINK_SAVE',page:address,current:!!page} : file ? {type:'MEDIA_LINK_SAVE',url:file.url} : {type:'STREAMABLE_LINK_SAVE',page:clip,current:!!page};
         const reply=await chrome.runtime.sendMessage({...message,tabId:tab?.id});
         if(wb && reply?.needsPost && generation===version){
           const open=document.createElement('a');open.href=wb.page;open.target='_blank';open.rel='noopener noreferrer';open.textContent='打开微博原帖';
@@ -306,7 +307,7 @@ export function findPageFiles(address){
 }
 export function downloadCurrentPost(tab) {
   const post = parseXPostLink(tab.url);
-  if ((!post && !archivePage(tab.url) && !commonsVideo(tab.url) && !douyinPost(tab.url) && !blueskyPostLink(tab.url) && !redditLink(tab.url)) || submit.disabled) return;
+  if ((!post && !streamablePage(tab.url) && !archivePage(tab.url) && !commonsVideo(tab.url) && !douyinPost(tab.url) && !blueskyPostLink(tab.url) && !redditLink(tab.url)) || submit.disabled) return;
   return findPost({id:tab.id,url:tab.url,ordinal:post?.ordinal});
 }
 export async function startMenuLink(tab){

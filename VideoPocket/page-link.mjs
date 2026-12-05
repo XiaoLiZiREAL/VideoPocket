@@ -1,6 +1,7 @@
 import {parseXPostLink} from './x-widget-source.mjs';
 import {mediaLink} from './media-link.mjs';
 import {biliEmbed} from './bili-share.mjs';
+import {streamableEmbed} from './streamable.mjs';
 
 export function pageAddress(value,base) {
   if(typeof value!=='string' || !value.trim() || value.length>16384)return null;
@@ -237,6 +238,22 @@ export function declaredVideos(html,page,doc=document) {
   // Plain file links are optional choices. Process them after explicit video
   // declarations so a long directory can never displace a declared source.
   let truncated=false;
+  for(const frame of root.querySelectorAll('iframe[src]:not([srcdoc])')){
+    const clip=streamableEmbed(frame.getAttribute('src'),base.href);
+    if(!clip || frame.closest('noscript,[hidden],[inert],[aria-hidden="true"]') || entries.has('streamable|'+clip))continue;
+    if(entries.size>=200){truncated=true;break;}
+    const safeLabel=s=>typeof s==='string' && !/https?:\/\//i.test(s) && s.trim()?s.trim().replace(/\s+/g,' ').slice(0,140):'';
+    let title=safeLabel(frame.getAttribute('aria-label')) || safeLabel(frame.title);
+    // A caption immediately following a wrapper around just this player can
+    // name its clip. Never borrow a caption from a neighboring video.
+    for(let n=frame,depth=0;!title && n && depth<5;depth++,n=n.parentElement){
+      const next=n.nextElementSibling;
+      const p=next?.matches('p,figcaption')?next:next?.children.length===1 && next.firstElementChild.matches('p,figcaption')?next.firstElementChild:null;
+      if(p && !p.closest('[hidden],[inert],[aria-hidden="true"]'))title=safeLabel(p.textContent);
+      if(n.parentElement?.childElementCount!==1)break;
+    }
+    entries.set('streamable|'+clip,{kind:'streamable',primary:false,url:clip,title:title || 'Streamable '+new URL(clip).pathname.slice(1)});
+  }
   for(const a of root.querySelectorAll('a[href]:not([download])')){
     if(a.closest('noscript,template,[hidden],[inert],[aria-hidden="true"]'))continue;
     const type=a.getAttribute('type') || '';
