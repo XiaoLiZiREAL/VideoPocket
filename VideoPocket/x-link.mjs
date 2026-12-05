@@ -42,7 +42,7 @@ async function download(item, source, version, page, requestedOrdinal,preferHls=
   submit.disabled = true;
   input.disabled = true;
   for (const button of choices.children) button.disabled = true;
-  status.textContent = preferHls || item.kind==='hls'?'正在获取分段视频…':'正在获取 MP4…';
+  status.textContent = preferHls || item.kind==='hls'?'正在获取分段视频…':item.hlsUrl?'正在核对这段视频的清晰度…':'正在获取 MP4…';
   let assembled=false,nativeId;
   try {
     const [tab] = await chrome.tabs.query({active:true, lastFocusedWindow:true});
@@ -53,7 +53,7 @@ async function download(item, source, version, page, requestedOrdinal,preferHls=
     if (!result?.ok || !(Number.isInteger(result.id) || result.jobId)) throw Error(result?.error || '下载未开始，请重试。');
     if(result.jobId){
       assembled=true;
-      if(generation===version){status.dataset.jobId=result.jobId;status.textContent='已开始下载并合并分段，可以关闭面板。';}
+      if(generation===version){status.dataset.jobId=result.jobId;status.textContent=result.message || '已开始下载并合并分段，可以关闭面板。';}
       return;
     }
     nativeId=result.id;

@@ -128,7 +128,8 @@ function variants(lines, base) {
     if (hasAudio && !hasVideo && !info.RESOLUTION) continue;
     const resolution = /^(\d+)x(\d+)$/.exec(info.RESOLUTION || '');
     choices.push({
-      url: httpUrl(uri, base), audioUrl,
+      url: httpUrl(uri, base), audioUrl, codecs,
+      width:resolution?Number(resolution[1]):0,height:resolution?Number(resolution[2]):0,
       likelySilent: hasVideo && !hasAudio && !info.AUDIO,
       pixels: resolution ? Number(resolution[1]) * Number(resolution[2]) : 0,
       bitrate: Number(info['AVERAGE-BANDWIDTH'] || info.BANDWIDTH) || 0
@@ -138,7 +139,32 @@ function variants(lines, base) {
   choices.sort((a, b) => Number(a.likelySilent) - Number(b.likelySilent) ||
     b.pixels - a.pixels || b.bitrate - a.bitrate);
   const declaresSilentVideo = choices.every(choice => choice.likelySilent) && !media.some(m => m.TYPE === 'AUDIO');
-  return choices.map(choice => ({url: choice.url, audioUrl: choice.audioUrl, allowSilent: declaresSilentVideo}));
+  return choices.map(choice => ({...choice,allowSilent: declaresSilentVideo}));
+}
+
+export function xHigherPair(item,text){
+  if(!item?.width || !item.height || !item.hlsUrl || !item.url || typeof text!=='string')return null;
+  const origin='https://video.twimg.com',mp4=new URL(item.url),master=new URL(item.hlsUrl);
+  const prefix=/^\/(?:amplify_video|ext_tw_video)\/\d{1,22}\/(?:pu\/)?/.exec(mp4.pathname)?.[0];
+  if(!prefix || mp4.origin!==origin || master.origin!==origin || mp4.username || mp4.password || master.username || master.password ||
+     !mp4.pathname.startsWith(prefix+'vid/') || !master.pathname.startsWith(prefix+'pl/'))return null;
+  const lines=text.split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
+  if(lines[0]!=='#EXTM3U' || lines.some(l=>/^#EXT-X-(?:SESSION-KEY|KEY):/.test(l) || l.includes('{$')))return null;
+  const same=url=>{const u=new URL(url);return u.origin===origin && !u.username && !u.password && !u.hash && u.pathname.startsWith(prefix+'pl/') && u.pathname.endsWith('.m3u8');};
+  const v=variants(lines,master.href).find(v=>v.width>=item.width && v.height>=item.height && v.pixels>item.width*item.height &&
+    v.width<=16384 && v.height<=16384 && /(?:^|,)\s*avc1\./.test(v.codecs) && /(?:^|,)\s*mp4a\./.test(v.codecs) &&
+    v.audioUrl && same(v.audioUrl) && same(v.url) && v.audioUrl!==v.url);
+  return v?{url:v.url,audioUrl:v.audioUrl,width:v.width,height:v.height,independent:lines.includes('#EXT-X-INDEPENDENT-SEGMENTS')}:null;
+}
+export async function inspectXQuality(item){
+  if(!item?.width || !item.height || !item.hlsUrl)return null;
+  try{
+    const {bytes}=await readBytes(item.hlsUrl,{exactPublicUrl:true,signal:AbortSignal.timeout(5000),limit:192*1024});
+    return xHigherPair(item,new TextDecoder().decode(bytes));
+  }catch{return null;}
+}
+export async function saveXHigherPair(pair,options){
+  return downloadPair(pair.url,pair.audioUrl,{...options,credentialOrigin:null,finishSignal:undefined,independent:pair.independent});
 }
 
 function sameResource(a, b) {

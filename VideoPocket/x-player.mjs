@@ -117,7 +117,7 @@ function widgetSelection(media, poster) {
   const declared = [media.id_str, media.media_key === undefined ? undefined : /^\d+_(\d{1,22})$/.exec(media.media_key)?.[1] || ''].filter(id => id !== undefined);
   if (declared.some(id => typeof id !== 'string' || !numericId.test(id)) || new Set(declared).size > 1 ||
       (family !== 'tweet_video' && declared.some(id => id !== sourceId))) return null;
-  choices.sort((a, b) => b.bitrate - a.bitrate || b.width * b.height - a.width * a.height);
+  choices.sort((a, b) => b.width * b.height - a.width * a.height || b.bitrate - a.bitrate);
   return {mediaId: declared[0] || sourceId,...(hlsUrl && {hlsUrl}),...(choices[0] || {kind:'hls',url:hlsUrl,width:0,height:0,bitrate:0})};
 }
 

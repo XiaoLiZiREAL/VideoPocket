@@ -3,6 +3,7 @@ import {hasTemporaryFiles} from './temporary-files.mjs';
 import {archivePage,getArchiveFiles,publicArchiveFile} from './archive.mjs';
 import {commonsVideo} from './commons.mjs';
 import {readMastodon,selectedMastodon} from './mastodon.mjs';
+import {inspectXQuality} from './hls.mjs';
 import {installLinkMenu} from './x-link-menu.mjs';
 import {douyinPost} from './douyin.mjs';
 import {weiboLink,inspectWeiboPost} from './weibo-link.mjs';
@@ -765,6 +766,7 @@ async function handlePopup(msg) {
         if (msg.requestedOrdinal != null && (!item.videoOrder || item.index+1 !== msg.requestedOrdinal)) {
           throw Error('帖子中的媒体顺序已变化，请重新打开链接。');
         }
+        const higher=msg.preferHls===true?null:await inspectXQuality(item);
         if ('pageOrdinal' in msg) {
           const [tab] = await chrome.tabs.query({active:true,lastFocusedWindow:true});
           const samePost = url => {
@@ -776,7 +778,7 @@ async function handlePopup(msg) {
             throw new Error('当前 X 帖子或视频已切换，请重新打开视频口袋。');
           }
         }
-        return await downloadXItem(tabId,item,null,msg.preferHls===true,msg.retryOf);
+        return await downloadXItem(tabId,item,null,msg.preferHls===true,msg.retryOf,higher);
       } finally { starting.delete(key); }
     }
     case "MEDIA": {
@@ -884,12 +886,21 @@ const startXSegments=recoveryStarter(chrome.storage.session,async ({tabId,url,ti
   return started.assembly.id;
 });
 
-async function downloadXItem(tabId,item,owner,preferHls=false,retryOf){
+async function downloadXItem(tabId,item,owner,preferHls=false,retryOf,higher){
   const title='X '+item.postId+' 第 '+(item.index+1)+' 段';
   const xRecovery=item.hlsUrl?{tabId,url:item.hlsUrl,title,owner,linkScope:(await chrome.tabs.get(tabId)).incognito?'private':'normal'}:null;
   if(preferHls || item.kind==='hls'){
     if(!xRecovery)throw Error('X 已不再提供这段视频的分段片源。请重新打开帖子。');
     return {ok:true,jobId:await startXSegments(retryOf,xRecovery),message:'已开始下载并合并分段，可以关闭面板。'};
+  }
+  if(higher){
+    const available=await ensureEngine().then(()=>true,()=>false);
+    if(available){
+      const start=await chrome.runtime.sendMessage({to:'engine',action:'assemble',kind:'mp4',url:item.url,title,tabId,exactFile:true,xQuality:higher,linkScope:xRecovery.linkScope});
+      if(start?.ok && start.assembly?.id)return {ok:true,jobId:start.assembly.id,message:'正在下载更高清的 '+higher.width+'×'+higher.height+' 版本并合并声音，可以关闭面板。'};
+      if(start?.ok!==false)throw Error('未能确认高清任务的状态，请查看插件下载进度。');
+    }
+    // The merge engine may be occupied. The normal MP4 can still download.
   }
   const id=await browserDownload(tabId,item.url,title,'mp4',false,undefined,undefined,owner || undefined,undefined,xRecovery);
   return {ok:true,id,width:item.width,height:item.height,message:'已开始下载第 '+(item.index+1)+' 段'+(item.width && item.height?'（'+item.width+'×'+item.height+'）':'')+'。'};

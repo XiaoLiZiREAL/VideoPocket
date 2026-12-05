@@ -4,7 +4,7 @@ import {saveDouyinPost} from './douyin.mjs';
 import {listenForPages} from './page-lookup.mjs';
 const takeResponse=listenForPages();
 import {waitForPublicPlayer} from './x-public-player.mjs';
-import {saveHls, matchHlsEvidence, matchHlsGroup, checkHlsCompatibility} from './hls.mjs';
+import {saveHls,saveXHigherPair, matchHlsEvidence, matchHlsGroup, checkHlsCompatibility} from './hls.mjs';
 import {saveDash, saveDeclaredPair, canReadDeclaredPair, matchDashEvidence} from './dash.mjs';
 import {TabRecording,createRecordingSink} from './tab-recording.mjs';
 import {readTikTokFile,saveTikTokShare} from './tiktok.mjs';
@@ -214,7 +214,17 @@ async function assemble(job, source) {
   }
 }
 
-async function saveFileLink({url,original,kind,exactFile,pending,tikTokPage,douyinPage,commonsPage},{signal,onProgress}) {
+async function saveFileLink({url,original,kind,exactFile,pending,tikTokPage,douyinPage,commonsPage,xQuality},options) {
+  const {signal,onProgress}=options;
+  let warning;
+  if(xQuality){
+    try{return await saveXHigherPair(xQuality,options);}
+    catch(error){
+      signal.throwIfAborted();
+      if(!(error instanceof TypeError || error.name==='IncompatibleMediaError' || /HTTP (?:404|410|5\d\d)\b/.test(error.message)))throw error;
+      warning='更高清的分段片源未能读取，已保存同一段的完整 MP4。';
+    }
+  }
   // Web Crypto reads the complete file into memory for the final digest.
   if (original && (!Number.isSafeInteger(original.size) || original.size < 32 || original.size > 100_000_000)) {
     throw Error('原片大小超出校验范围，请在帖子中播放后保存。');
@@ -226,10 +236,10 @@ async function saveFileLink({url,original,kind,exactFile,pending,tikTokPage,douy
     try { await verifyBlueskyBlob(file.blob,original.cid,signal); }
     catch (error) { await file.clean?.(); throw error; }
   }
-  return {blob:file.blob.slice(0,file.blob.size,kind==='ogv'?'video/ogg':kind==='mov'?'video/quicktime':'video/'+kind),cleanup:file.clean,ext:kind};
+  return {blob:file.blob.slice(0,file.blob.size,kind==='ogv'?'video/ogg':kind==='mov'?'video/quicktime':'video/'+kind),cleanup:file.clean,ext:kind,warning};
 }
 
-function startAssembly({tabId, resultTabId, helperToken, title, url, kind, pair, original, exactFile, tikTokPage, douyinPage, commonsPage, responseToken, linkScope = false, pageToken, documentId, frameId, cctvPlayer, cctvPlaylist, liveEdges, owner}) {
+function startAssembly({tabId, resultTabId, helperToken, title, url, kind, pair, original, exactFile, tikTokPage, douyinPage, commonsPage, xQuality, responseToken, linkScope = false, pageToken, documentId, frameId, cctvPlayer, cctvPlaylist, liveEdges, owner}) {
   if (assembly) throw new Error('正在保存另一个视频，请等待完成或先取消。');
   if (!isFileKind(kind) && !['dash','hls','bili'].includes(kind)) throw new Error('无法识别视频格式。');
   if (!Number.isInteger(tabId) || (kind === 'bili' ? !pair : !/^https?:\/\//i.test(url))) {
@@ -240,7 +250,7 @@ function startAssembly({tabId, resultTabId, helperToken, title, url, kind, pair,
   }};
   const pending=responseToken?takeResponse(responseToken,url,kind):null;
   assembly = job;
-  void assemble(job, kind === 'bili' ? pair : isFileKind(kind) ? {url,original,kind,exactFile,pending,tikTokPage,douyinPage,commonsPage} : url);
+  void assemble(job, kind === 'bili' ? pair : isFileKind(kind) ? {url,original,kind,exactFile,pending,tikTokPage,douyinPage,commonsPage,xQuality} : url);
 }
 
 async function matchManifest({kind, url, evidence, duration, compatibilityOnly, hlsGroup, liveTimeline, cctvPlayer, collectEdges}) {
