@@ -276,8 +276,8 @@ async function findPost(page,pickedUrl,showArchiveFiles=false,menuTab,resultBox,
           status.textContent='点要保存的视频。这里只列出原帖已加载的附件。';return;
         }
         if(wb && reply?.needsPost && generation===version){
-          const open=document.createElement('a');open.href=wb.page;open.target='_blank';open.rel='noopener noreferrer';open.textContent='打开微博原帖';
-          choices.append(open);status.textContent='没有找到已打开且能确认的正文视频。打开原帖后，在想保存的视频上点「保存视频」。';return;
+          const open=document.createElement('a');open.href=wb.desktop || wb.page;open.target='_blank';open.rel='noopener noreferrer';open.textContent='打开微博原帖';
+          choices.append(open);status.textContent='未能确认可下载的正文视频。可以打开原帖，在想保存的视频上点「保存视频」。';return;
         }
         if (!reply?.ok || !reply.accepted) throw Error(reply?.error || '下载未开始，请重试。');
         if (generation===version) {

@@ -9,6 +9,7 @@ import {inspectXQuality} from './hls.mjs';
 import {installLinkMenu} from './x-link-menu.mjs';
 import {douyinPost} from './douyin.mjs';
 import {weiboLink,inspectWeiboPost} from './weibo-link.mjs';
+import {matchesWeiboSource,isWeiboHelper,withWeiboSource,trackWeiboHelpers} from './weibo-background.mjs';
 import {redditLink,redditSource,redditPageSource} from './reddit.mjs';
 import {biliTabAvailable,downloadBiliInBackground,installBiliTabTracking,recoverBiliTabs,releaseBiliTab} from './bili-background.mjs';
 import {findMangoPlayback,getMedia, installDiscovery, savePageBlob, setCaptureHud} from "./discovery.mjs";
@@ -628,19 +629,30 @@ async function handlePopup(msg) {
       const post=weiboLink(msg.page);
       if(!post)throw Error('请输入完整的微博帖子链接。');
       const origin=await chrome.tabs.get(tabId);
-      const same=value=>{const p=weiboLink(value);return p?.code===post.code && p.author===post.author;};
-      const tabs=await chrome.tabs.query({url:['https://weibo.com/*','https://www.weibo.com/*']});
-      for(const tab of tabs.filter(t=>t.incognito===origin.incognito && same(t.url) && (!t.pendingUrl || same(t.pendingUrl)))){
-        const frame=await chrome.webNavigation.getFrame({tabId:tab.id,frameId:0}).catch(()=>null);
-        if(!frame?.documentId || !same(frame.url))continue;
-        if(msg.attachment && (msg.attachment.documentId!==frame.documentId || msg.attachment.tabId!==tab.id))continue;
-        const [row]=await chrome.scripting.executeScript({world:'ISOLATED',target:{tabId:tab.id,documentIds:[frame.documentId]},func:inspectWeiboPost,args:[post.author,post.code,...(msg.attachment?[{id:msg.attachment.id,index:msg.attachment.index}]:[])]}).catch(()=>[]);
-        if(!row?.result || row.documentId!==frame.documentId || row.frameId!==0)continue;
-        if(row.result.choices && !msg.attachment)return {ok:true,choices:row.result.choices.map(c=>({...c,documentId:frame.documentId,tabId:tab.id}))};
-        if(!bindWeiboPost(frame.url,row.result.url))continue;
+      const same=value=>matchesWeiboSource(post,value),sel=msg.attachment;
+      async function inspect(id,frame,canContinue){
+        if(!frame?.documentId || !same(frame.url))return null;
+        if(sel && !sel.background && (sel.documentId!==frame.documentId || sel.tabId!==id))return null;
+        const p=weiboLink(frame.url);
+        const [row]=await chrome.scripting.executeScript({world:'ISOLATED',target:{tabId:id,documentIds:[frame.documentId]},func:inspectWeiboPost,
+          args:[p.author,post.code,sel?{id:sel.id,index:sel.index,asset:sel.asset,duration:sel.duration}:null,post.mid || null]}).catch(()=>[]);
+        if(!row?.result || row.documentId!==frame.documentId || row.frameId!==0)return null;
+        if(row.result.choices && !sel)return {ok:true,choices:row.result.choices.map(c=>({...c,...(canContinue?{background:true}:{documentId:frame.documentId,tabId:id})}))};
+        if(!bindWeiboPost(frame.url,row.result.url))return null;
         const bound=bindWeiboPost(frame.url,row.result.url);
-        const result=await saveWeiboFile(tab.id,{weiboPost:bound,url:row.result.url,higher:row.result.higher,documentId:frame.documentId,frameId:0,shareDuration:row.result.duration},filename(row.result.title,'mp4'));
-        return {ok:result?.ok===true,accepted:result?.ok===true,message:result?.message};
+        const result=await saveWeiboFile(id,{weiboPost:bound,url:row.result.url,higher:row.result.higher,documentId:frame.documentId,frameId:0,shareDuration:row.result.duration,trackTransfer:!!canContinue,canContinue},filename(row.result.title,'mp4'));
+        return {ok:result?.ok===true,accepted:result?.ok===true,message:result?.message,...(result.blobUrl && {blobUrl:result.blobUrl})};
+      }
+      const tabs=await chrome.tabs.query({url:['https://weibo.com/*','https://www.weibo.com/*']});
+      let existing=false;
+      for(const tab of tabs.filter(t=>!isWeiboHelper(t.id) && t.incognito===origin.incognito && same(t.url) && (!t.pendingUrl || same(t.pendingUrl)))){
+        existing=true;
+        const r=await inspect(tab.id,await chrome.webNavigation.getFrame({tabId:tab.id,frameId:0}).catch(()=>null));
+        if(r)return r;
+      }
+      if(!existing && (!sel || sel.background)){
+        const reply=await withWeiboSource(origin,post,inspect);
+        if(reply){const {blobUrl,...result}=reply;return result;}
       }
       if(msg.attachment)throw Error('微博附件已变化，请重新选择。');
       return {ok:true,needsPost:true,page:post.page};
@@ -1170,6 +1182,7 @@ chrome.runtime.onMessage.addListener((msg, sender, respond) => {
 });
 
 installBiliTabTracking();
+trackWeiboHelpers();
 installLinkMenu();
 async function clearPreviousTemporary(){
   if(await hasTemporaryFiles()){await ensureEngine();await engine('sweepTemporary');}

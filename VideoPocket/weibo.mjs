@@ -97,7 +97,7 @@ async function prepareFile(post, source, lease, declaredDuration, higher) {
     const leases = globalThis.__videoPocketWeiboLeases ??= new Map();
     const discard = () => { leases.delete(lease); URL.revokeObjectURL(saved); abort(); };
     const expiry = setTimeout(discard,30000);
-    leases.set(lease, filename => {
+    leases.set(lease, (filename,trackTransfer) => {
       leases.delete(lease);
       clearTimeout(expiry);
       if (!filename || !current() || controller.signal.aborted) { discard(); return false; }
@@ -108,7 +108,7 @@ async function prepareFile(post, source, lease, declaredDuration, higher) {
         anchor.click();
         // Chromium resolves the object URL asynchronously when accepting the download.
         setTimeout(discard,60000);
-        return true;
+        return trackTransfer?{blobUrl:saved}:true;
       } catch { discard(); return false; }
     });
     objectUrl = null;
@@ -121,8 +121,8 @@ async function prepareFile(post, source, lease, declaredDuration, higher) {
   }
 }
 
-function publishFile(lease, filename) {
-  return globalThis.__videoPocketWeiboLeases?.get(lease)?.(filename) === true;
+function publishFile(lease, filename, trackTransfer) {
+  return globalThis.__videoPocketWeiboLeases?.get(lease)?.(filename,trackTransfer) || false;
 }
 
 export async function saveWeiboFile(tabId, item, filename, attemptId) {
@@ -136,7 +136,7 @@ export async function saveWeiboFile(tabId, item, filename, attemptId) {
   const target = {tabId, documentIds:[documentId]};
   const run = async (func,args) => {
     const [row] = await chrome.scripting.executeScript({target,world:'ISOLATED',func,args});
-    return row?.frameId === frameId && row.documentId === documentId && row.result === true;
+    return row?.frameId === frameId && row.documentId === documentId && row.result;
   };
   const lease = crypto.randomUUID();
   const confirm = async () => Number.isFinite(item.shareDuration) ? await run((post,source)=>{
@@ -146,7 +146,7 @@ export async function saveWeiboFile(tabId, item, filename, attemptId) {
     {type:'VP_CONFIRM_PLAYER',playerSrc:url,attemptId},{documentId}))?.ok === true;
   let prepared = false;
   try {
-    if (!await confirm()) throw error();
+    if ((item.canContinue && !await item.canContinue()) || !await confirm()) throw error();
     let higher=item.higher;
     if(!Number.isFinite(item.shareDuration)){
       const p=weiboLink(weiboPost);
@@ -158,9 +158,11 @@ export async function saveWeiboFile(tabId, item, filename, attemptId) {
     const upgraded=prepared;
     if(!prepared && (!offered || await confirm()))prepared=await run(prepareFile,[weiboPost,url,lease,...(item.shareDuration?[item.shareDuration]:[])]);
     if (!prepared) throw error();
-    if (!await confirm() || !await run(publishFile,[lease,filename])) throw error();
+    if ((item.canContinue && !await item.canContinue()) || !await confirm()) throw error();
+    const published=await run(publishFile,[lease,filename,...(item.trackTransfer?[true]:[])]);
+    if (!published)throw error();
     prepared = false;
-    return {ok:true,message:upgraded?'已开始保存微博提供的高清 MP4。':offered?'高清文件未能确认，已保存当前播放版本。':'微博视频已交给浏览器保存，可在下载记录中查看。'};
+    return {ok:true,...(item.trackTransfer && {blobUrl:published.blobUrl}),message:upgraded?'已开始保存微博提供的高清 MP4。':offered?'高清文件未能确认，已保存当前播放版本。':'微博视频已交给浏览器保存，可在下载记录中查看。'};
   } catch { throw error(); }
   finally { if (prepared) await run(publishFile,[lease,'']).catch(() => {}); }
 }
