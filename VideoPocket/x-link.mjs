@@ -77,7 +77,7 @@ async function download(item, source, version, page, requestedOrdinal,preferHls=
   }
 }
 
-async function findPost(page,pickedUrl,showArchiveFiles=false,menuTab,resultBox) {
+async function findPost(page,pickedUrl,showArchiveFiles=false,menuTab,resultBox,weiboChoice) {
   if (submit.disabled) return;
   reset();
   (resultBox || document.getElementById(page ? 'x-current-result' : 'x-links')).append(choices,status);
@@ -266,14 +266,22 @@ async function findPost(page,pickedUrl,showArchiveFiles=false,menuTab,resultBox)
         const message=commons ? {type:'COMMONS_LINK_SAVE',page:commons.page,current:!!page} : dy ? {type:'DOUYIN_LINK_SAVE',page:dy.page,current:!!page} : wb ? {type:'WEIBO_LINK_SAVE',page:wb.page} : tt ? {type:'TIKTOK_LINK_SAVE',page:tt.page} : reddit ? {type:'REDDIT_LINK_SAVE',page:address,current:!!page} : file ? {type:'MEDIA_LINK_SAVE',url:file.url} : {type:'STREAMABLE_LINK_SAVE',page:clip,current:!!page};
         if(menuTab && (tab?.id!==menuTab.id || tab.url!==menuTab.url || tab.windowId!==menuTab.windowId ||
             (tab.pendingUrl && tab.pendingUrl!==menuTab.url)))throw Error('网页已切换，请重新右键选择链接。');
-        const reply=await chrome.runtime.sendMessage({...message,tabId:tab?.id,...(gif && {giphyPage:address,title:gif.title})});
+        const reply=await chrome.runtime.sendMessage({...message,tabId:tab?.id,...(wb && weiboChoice && {attachment:weiboChoice}),...(gif && {giphyPage:address,title:gif.title})});
+        if(wb && reply?.choices && generation===version){
+          for(const c of reply.choices){
+            const b=document.createElement('button');b.type='button';b.className='choice';
+            b.textContent='第 '+(c.index+1)+' 项 · '+Math.round(c.duration)+' 秒';
+            b.addEventListener('click',()=>{if(generation===version)void findPost(page,address,false,menuTab,resultBox,c);});choices.append(b);
+          }
+          status.textContent='点要保存的视频。这里只列出原帖已加载的附件。';return;
+        }
         if(wb && reply?.needsPost && generation===version){
           const open=document.createElement('a');open.href=wb.page;open.target='_blank';open.rel='noopener noreferrer';open.textContent='打开微博原帖';
           choices.append(open);status.textContent='没有找到已打开且能确认的正文视频。打开原帖后，在想保存的视频上点「保存视频」。';return;
         }
         if (!reply?.ok || !reply.accepted) throw Error(reply?.error || '下载未开始，请重试。');
         if (generation===version) {
-          status.textContent='已开始下载，可以关闭面板。';
+          status.textContent=(wb && reply.message) || '已开始下载，可以关闭面板。';
           if (reply.jobId) status.dataset.jobId=reply.jobId;
         }
       } finally { input.disabled=false; }

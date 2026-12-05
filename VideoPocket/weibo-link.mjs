@@ -9,7 +9,7 @@ export function weiboLink(value){
 }
 
 // Executed in the isolated world of an existing, user-opened Weibo post.
-export async function inspectWeiboPost(author,code){
+export async function inspectWeiboPost(author,code,selection){
   const same=()=>['https://www.weibo.com','https://weibo.com'].includes(location.origin) && location.pathname.replace(/\/$/,'')==='/'+author+'/'+code;
   if(!same())return null;
   const control=new AbortController(),stop=()=>control.abort();
@@ -19,8 +19,8 @@ export async function inspectWeiboPost(author,code){
     if(res.status!==200 || !/^application\/json\b/i.test(res.headers.get('content-type')||'') || !res.body)return null;
     const reader=res.body.getReader(),decoder=new TextDecoder();let size=0,text='';
     for(;;){const {done,value}=await reader.read();if(done)break;if((size+=value.length)>1024*1024)return null;text+=decoder.decode(value,{stream:true});}
-    const d=JSON.parse(text+decoder.decode()),info=d.page_info,media=info?.media_info;
-    if(d.mblogid!==code || d.user?.idstr!==author || d.visible?.type!==0 || d.retweeted_status || info?.object_type!=='video' || !media || !same())return null;
+    const d=JSON.parse(text+decoder.decode()),info=d.page_info,mix=d.mix_media_info?.items;
+    if(d.mblogid!==code || d.user?.idstr!==author || d.visible?.type!==0 || d.retweeted_status || !same())return null;
     const asset=value=>{
       try{
         const u=new URL(value);
@@ -28,9 +28,30 @@ export async function inspectWeiboPost(author,code){
           u.hostname==='f.video.weibocdn.com' && /^\/o0\/[\w-]+\.mp4$/.test(u.pathname)?u.pathname:null;
       }catch{return null;}
     };
-    const declared=new Set(['mp4_720p_mp4','mp4_hd_url','mp4_sd_url','stream_url_hd','stream_url'].map(k=>asset(media[k])).filter(Boolean));
-    const players=[...document.querySelectorAll('article video')].filter(v=>!v.mediaKeys && /^https:\/\//.test(v.currentSrc) && declared.has(asset(v.currentSrc)));
-    if(players.length!==1 || !Number.isFinite(Number(media.duration)) || Number(media.duration)<=0)return null;
-    return {url:players[0].currentSrc,duration:Number(media.duration),title:'微博 '+(d.user.screen_name || author)+' '+code};
+    const multiple=Array.isArray(mix) && mix.length>0;
+    if(multiple && mix.length>32)return null;
+    const rows=multiple?mix.map((entry,index)=>({id:entry?.id,index,media:entry?.type==='video'?entry.data?.media_info:null})):
+      [{media:info?.object_type==='video'?info.media_info:null}];
+    const existing=[...document.querySelectorAll('article video')].filter(v=>!v.mediaKeys && /^https:\/\//.test(v.currentSrc));
+    for(const r of rows)r.declared=new Set(['mp4_720p_mp4','mp4_hd_url','mp4_sd_url','stream_url_hd','stream_url'].map(k=>asset(r.media?.[k])).filter(Boolean));
+    const choices=[];
+    for(const row of rows){
+      const {id,index,media,declared}=row;
+      if(!media || (multiple && (typeof id!=='string' || !/^[\w:-]{1,100}$/.test(id) || rows.some(r=>r!==row && r.id===id))))continue;
+      if(rows.some(r=>r!==row && [...declared].some(u=>r.declared.has(u))))continue;
+      const players=existing.filter(v=>declared.has(asset(v.currentSrc)));
+      if(players.length!==1 || !Number.isFinite(Number(media.duration)) || Number(media.duration)<=0)continue;
+      const v=players[0],current=asset(v.currentSrc),best=asset(media.mp4_720p_mp4);
+      const known=v.videoWidth>0 && v.videoHeight>0;
+      const lower=known?Math.min(v.videoWidth,v.videoHeight)<720:
+        (current===asset(media.mp4_sd_url) || current===asset(media.stream_url)) && current!==asset(media.mp4_hd_url) && current!==asset(media.stream_url_hd);
+      let higher;
+      if(best && best!==current && lower){const u=new URL(media.mp4_720p_mp4);u.protocol='https:';higher=u.href;}
+      choices.push({url:v.currentSrc,duration:Number(media.duration),title:'微博 '+(d.user.screen_name || author)+' '+code+(multiple?' 第 '+(index+1)+' 项':''),...(multiple && {id,index}),...(higher && {higher})});
+    }
+    if(selection?.source)return choices.find(i=>i.url===selection.source) || null;
+    if(selection)return multiple?choices.find(i=>i.id===selection.id && i.index===selection.index) || null:null;
+    if(multiple)return choices.length?{choices:choices.map(({id,index,duration})=>({id,index,duration}))}:null;
+    return choices[0] || null;
   }catch{return null;}finally{removeEventListener('pagehide',stop);control.abort();}
 }

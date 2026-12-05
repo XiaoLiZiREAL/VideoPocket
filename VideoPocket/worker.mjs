@@ -633,12 +633,16 @@ async function handlePopup(msg) {
       for(const tab of tabs.filter(t=>t.incognito===origin.incognito && same(t.url) && (!t.pendingUrl || same(t.pendingUrl)))){
         const frame=await chrome.webNavigation.getFrame({tabId:tab.id,frameId:0}).catch(()=>null);
         if(!frame?.documentId || !same(frame.url))continue;
-        const [row]=await chrome.scripting.executeScript({world:'ISOLATED',target:{tabId:tab.id,documentIds:[frame.documentId]},func:inspectWeiboPost,args:[post.author,post.code]}).catch(()=>[]);
-        if(!row?.result || row.documentId!==frame.documentId || row.frameId!==0 || !bindWeiboPost(frame.url,row.result.url))continue;
+        if(msg.attachment && (msg.attachment.documentId!==frame.documentId || msg.attachment.tabId!==tab.id))continue;
+        const [row]=await chrome.scripting.executeScript({world:'ISOLATED',target:{tabId:tab.id,documentIds:[frame.documentId]},func:inspectWeiboPost,args:[post.author,post.code,...(msg.attachment?[{id:msg.attachment.id,index:msg.attachment.index}]:[])]}).catch(()=>[]);
+        if(!row?.result || row.documentId!==frame.documentId || row.frameId!==0)continue;
+        if(row.result.choices && !msg.attachment)return {ok:true,choices:row.result.choices.map(c=>({...c,documentId:frame.documentId,tabId:tab.id}))};
+        if(!bindWeiboPost(frame.url,row.result.url))continue;
         const bound=bindWeiboPost(frame.url,row.result.url);
-        const result=await saveWeiboFile(tab.id,{weiboPost:bound,url:row.result.url,documentId:frame.documentId,frameId:0,shareDuration:row.result.duration},filename(row.result.title,'mp4'));
-        return {ok:result?.ok===true,accepted:result?.ok===true};
+        const result=await saveWeiboFile(tab.id,{weiboPost:bound,url:row.result.url,higher:row.result.higher,documentId:frame.documentId,frameId:0,shareDuration:row.result.duration},filename(row.result.title,'mp4'));
+        return {ok:result?.ok===true,accepted:result?.ok===true,message:result?.message};
       }
+      if(msg.attachment)throw Error('微博附件已变化，请重新选择。');
       return {ok:true,needsPost:true,page:post.page};
     }
     case "ARCHIVE_LINK_SAVE": {

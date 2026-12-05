@@ -1,3 +1,4 @@
+import {weiboLink,inspectWeiboPost} from './weibo-link.mjs';
 const postOrigins = new Set(['https://weibo.com', 'https://www.weibo.com']);
 
 export function bindWeiboPost(frameUrl, source) {
@@ -13,7 +14,7 @@ export function bindWeiboPost(frameUrl, source) {
 
 // Runs in this extension's isolated world in the exact document that selected the file.
 // Pass only the prepared file's lease between the worker and the document.
-async function prepareFile(post, source, lease, declaredDuration) {
+async function prepareFile(post, source, lease, declaredDuration, higher) {
   const candidates = () => Array.from(document.querySelectorAll('video')).filter(v => v.currentSrc === source);
   const video = candidates()[0];
   const fromLink=Number.isFinite(declaredDuration) && declaredDuration>0;
@@ -32,9 +33,10 @@ async function prepareFile(post, source, lease, declaredDuration) {
   let objectUrl;
   try {
     heartbeat();
-    const response = await fetch(source,{mode:'cors', credentials:'omit', redirect:'error', signal:controller.signal});
+    const requested=higher || source;
+    const response = await fetch(requested,{mode:'cors', credentials:'omit', redirect:'error', signal:controller.signal});
     const size = Number(response.headers.get('content-length'));
-    if (response.status !== 200 || response.url !== source || !response.body ||
+    if (response.status !== 200 || response.url !== requested || !response.body ||
         !/^video\/mp4(?:\s*;|$)/i.test(response.headers.get('content-type') || '') ||
         !Number.isSafeInteger(size) || size < 32 || size > 4 * 1024 ** 3) return false;
     let received = 0;
@@ -51,13 +53,35 @@ async function prepareFile(post, source, lease, declaredDuration) {
     if (received !== size || blob.size !== size || !current() || controller.signal.aborted) return false;
     const head = new Uint8Array(await blob.slice(0,12).arrayBuffer());
     if (String.fromCharCode(...head.subarray(4,8)) !== 'ftyp') return false;
+    if(higher){
+      // A higher resolution is useful only when it also preserves the sound.
+      // Read box headers in place. Only the small handler identifiers are needed.
+      const box=async(at,end)=>{
+        const b=new Uint8Array(await blob.slice(at,Math.min(end,at+16)).arrayBuffer());if(b.length<8)throw Error();
+        const dv=new DataView(b.buffer),n=dv.getUint32(0),head=n===1?16:8;
+        const len=n===1?Number(dv.getBigUint64(8)):n || end-at;
+        if(!Number.isSafeInteger(len) || len<head || len>end-at)throw Error();
+        return {type:String.fromCharCode(...b.slice(4,8)),begin:at+head,end:at+len};
+      };
+      let count=0;const scan=async(start,end,path)=>{
+        for(let i=start;i<end;){if(++count>4096)throw Error();controller.signal.throwIfAborted();
+          const b=await box(i,end);i=b.end;if(b.type!==path[0])continue;
+          if(path.length>1){if(await scan(b.begin,b.end,path.slice(1)))return true;}
+          else if(b.end-b.begin>=12 && await blob.slice(b.begin+8,b.begin+12).text()==='soun')return true;
+        }
+        return false;
+      };
+      if(!await scan(0,size,['moov','trak','mdia','hdlr']))return false;
+    }
     objectUrl = URL.createObjectURL(blob);
     const check = document.createElement('video');
     try {
       const metadata = new Promise(resolve => {
         const deadline = setTimeout(() => resolve(false),8000);
         const finish = ok => {clearTimeout(deadline);resolve(ok);};
-        check.onloadedmetadata = () => finish(check.videoWidth>0 && check.videoHeight>0 && ((!width && fromLink) || (check.videoWidth === width && check.videoHeight === height)) &&
+        check.onloadedmetadata = () => finish(check.videoWidth>0 && check.videoHeight>0 && (higher?
+          ((Math.min(check.videoWidth,check.videoHeight)>=720 || Math.max(check.videoWidth,check.videoHeight)>=1280) && (!width || (check.videoWidth*check.videoHeight>width*height && Math.abs(check.videoWidth/check.videoHeight/(width/height)-1)<0.035))):
+          ((!width && fromLink) || (check.videoWidth === width && check.videoHeight === height))) &&
           Number.isFinite(check.duration) && Math.abs(check.duration - duration) <= (fromLink?1.1:0.15));
         check.onerror = () => finish(false);
       });
@@ -123,11 +147,20 @@ export async function saveWeiboFile(tabId, item, filename, attemptId) {
   let prepared = false;
   try {
     if (!await confirm()) throw error();
-    prepared = await run(prepareFile,[weiboPost,url,lease,...(item.shareDuration?[item.shareDuration]:[])]);
+    let higher=item.higher;
+    if(!Number.isFinite(item.shareDuration)){
+      const p=weiboLink(weiboPost);
+      const [row]=p?await chrome.scripting.executeScript({target,world:'ISOLATED',func:inspectWeiboPost,args:[p.author,p.code,{source:url}]}).catch(()=>[]):[];
+      if(row?.frameId===frameId && row.documentId===documentId && row.result?.url===url)higher=row.result.higher;
+    }
+    const offered=!!higher && higher!==url && bindWeiboPost(weiboPost,higher)===weiboPost;
+    if(offered)prepared=await run(prepareFile,[weiboPost,url,lease,item.shareDuration || null,higher]);
+    const upgraded=prepared;
+    if(!prepared && (!offered || await confirm()))prepared=await run(prepareFile,[weiboPost,url,lease,...(item.shareDuration?[item.shareDuration]:[])]);
     if (!prepared) throw error();
     if (!await confirm() || !await run(publishFile,[lease,filename])) throw error();
     prepared = false;
-    return {ok:true,message:'微博原片已交给浏览器保存，可在下载记录中查看。'};
+    return {ok:true,message:upgraded?'已开始保存微博提供的高清 MP4。':offered?'高清文件未能确认，已保存当前播放版本。':'微博视频已交给浏览器保存，可在下载记录中查看。'};
   } catch { throw error(); }
   finally { if (prepared) await run(publishFile,[lease,'']).catch(() => {}); }
 }
