@@ -1,3 +1,4 @@
+import {xRecoveryAction,recoveryStarter} from './x-recovery.mjs';
 import {archivePage,getArchiveFiles,publicArchiveFile} from './archive.mjs';
 import {commonsVideo} from './commons.mjs';
 import {installLinkMenu} from './x-link-menu.mjs';
@@ -177,7 +178,20 @@ async function finishDownload(id) {
       }
       return;
     }
-    if (!task.rejectedType && download?.state === "interrupted" && download.canResume && download.error !== "USER_CANCELED") {
+    const recovery=xRecoveryAction(task,download);
+    if(recovery && await startXSegments.has(id)){
+      await chrome.storage.session.remove(key);
+      return;
+    }
+    if(recovery==='resume'){
+      await chrome.storage.session.set({[key]:{...task,xResumeBytes:download.bytesReceived || 0}});
+      try{await chrome.downloads.resume(id);}catch{ /* The native record is authoritative. */ }
+      // The browser may fail the resume with the same state and error, and emit no second state change.
+      await new Promise(resolve=>setTimeout(resolve,1200));
+      void finishDownload(id).catch(console.error);
+      return;
+    }
+    if (!recovery && !task.rejectedType && download?.state === "interrupted" && download.canResume && download.error !== "USER_CANCELED") {
       await notice(task.tabId, "下载已中断。可在浏览器下载记录中继续，请先保持浏览器打开。", true, id, task.jobId, task.linkScope);
       if (task.owner && !task.offered && /^(?:NETWORK_|SERVER_)/.test(download.error || "")) {
         await chrome.storage.session.set({[key]:{...task,offered:true}});
@@ -192,6 +206,11 @@ async function finishDownload(id) {
       } else if (download?.state === "complete") {
         const message = "已保存到下载文件夹";
         await notice(task.tabId, task.warning ? message + "。" + task.warning : message, false, id, task.jobId, task.linkScope);
+      } else if(recovery==='segments'){
+        try{
+          const jobId=await startXSegments(id,task.xRecovery);
+          await notice(task.tabId,'MP4 下载中断，已改用同一段视频的分段片源。',false,null,jobId,task.xRecovery.linkScope);
+        }catch(e){await notice(task.tabId,'MP4 下载中断，分段下载未启动。'+(e.message || '请稍后重试。'),true,id,undefined,task.xRecovery.linkScope);}
       } else {
         const message = download?.error === "USER_CANCELED" ? "下载已取消"
           : task.blob ? "成品保存失败，请检查下载文件夹和磁盘空间后重新保存。"
@@ -211,16 +230,16 @@ async function finishDownload(id) {
 }
 
 chrome.downloads.onChanged.addListener(delta => {
-  if (delta.state || delta.canResume || delta.mime) finishDownload(delta.id).catch(console.error);
+  if (delta.state || delta.error || delta.canResume || delta.mime) finishDownload(delta.id).catch(console.error);
 });
-chrome.downloads.onErased.addListener(id => { finishDownload(id).catch(console.error); });
+chrome.downloads.onErased.addListener(id => { finishDownload(id).finally(()=>chrome.storage.session.remove('xRetry:'+id)).catch(console.error); });
 
-async function browserDownload(tabId, url, title, ext, blob = false, jobId, warning, owner, linkScope) {
+async function browserDownload(tabId, url, title, ext, blob = false, jobId, warning, owner, linkScope,xRecovery) {
   const args = {url, conflictAction: "uniquify", saveAs: false};
   if (/^[a-z0-9]{1,8}$/i.test(ext)) args.filename = filename(title, ext.toLowerCase());
   const id = await chrome.downloads.download(args);
   await notice(tabId, "正在下载，可在浏览器下载记录中查看进度", false, id, jobId, linkScope);
-  await chrome.storage.session.set({[taskKey(id)]: {tabId, blob: blob ? url : null, jobId, warning, owner, linkScope}});
+  await chrome.storage.session.set({[taskKey(id)]: {tabId, blob: blob ? url : null, jobId, warning, owner, linkScope,...(xRecovery && {xRecovery})}});
   // A small file can finish before the tracking entry is written.
   await finishDownload(id);
   return id;
@@ -742,7 +761,7 @@ async function handlePopup(msg) {
             throw new Error('当前 X 帖子或视频已切换，请重新打开视频口袋。');
           }
         }
-        return await downloadXItem(tabId,item,null,msg.preferHls===true);
+        return await downloadXItem(tabId,item,null,msg.preferHls===true,msg.retryOf);
       } finally { starting.delete(key); }
     }
     case "MEDIA": {
@@ -843,15 +862,21 @@ async function handlePlayerRecording(msg, sender) {
     note:typeof msg.note === "string" ? msg.note.slice(0,160) : undefined});
 }
 
-async function downloadXItem(tabId,item,owner,preferHls=false){
+const startXSegments=recoveryStarter(chrome.storage.session,async ({tabId,url,title,owner,linkScope})=>{
+  await ensureEngine();
+  const started=await engine('assemble',{kind:'hls',url,title,tabId,owner,documentId:owner?.documentId,linkScope});
+  if(!started.assembly?.id)throw Error('分段任务没有启动。');
+  return started.assembly.id;
+});
+
+async function downloadXItem(tabId,item,owner,preferHls=false,retryOf){
   const title='X '+item.postId+' 第 '+(item.index+1)+' 段';
+  const xRecovery=item.hlsUrl?{tabId,url:item.hlsUrl,title,owner,linkScope:(await chrome.tabs.get(tabId)).incognito?'private':'normal'}:null;
   if(preferHls || item.kind==='hls'){
-    if(!item.hlsUrl)throw Error('X 已不再提供这段视频的分段片源。请重新打开帖子。');
-    const tab=await chrome.tabs.get(tabId);await ensureEngine();
-    const started=await engine('assemble',{kind:'hls',url:item.hlsUrl,title,tabId,owner,documentId:owner?.documentId,linkScope:tab.incognito?'private':'normal'});
-    return {ok:true,jobId:started.assembly?.id,message:'已开始下载并合并分段，可以关闭面板。'};
+    if(!xRecovery)throw Error('X 已不再提供这段视频的分段片源。请重新打开帖子。');
+    return {ok:true,jobId:await startXSegments(retryOf,xRecovery),message:'已开始下载并合并分段，可以关闭面板。'};
   }
-  const id=await browserDownload(tabId,item.url,title,'mp4',false,undefined,undefined,owner || undefined);
+  const id=await browserDownload(tabId,item.url,title,'mp4',false,undefined,undefined,owner || undefined,undefined,xRecovery);
   return {ok:true,id,width:item.width,height:item.height,message:'已开始下载第 '+(item.index+1)+' 段'+(item.width && item.height?'（'+item.width+'×'+item.height+'）':'')+'。'};
 }
 
@@ -1101,6 +1126,8 @@ chrome.webNavigation.onCommitted.addListener(({tabId, frameId, documentId}) => {
 chrome.storage.session.get(null).then(async entries => {
   await recoverBiliTabs(entries,engineState).catch(console.error);
   const keys = Object.keys(entries);
+  const oldReceipts=keys.filter(k=>k.startsWith('xRetry:') && !entries[taskKey(Number(k.slice(7)))] && Date.now()-entries[k].time>86400000);
+  if(oldReceipts.length)await chrome.storage.session.remove(oldReceipts);
   const grants = keys.filter(key => key.startsWith("pageRead:"));
   if (grants.length && !await engineExists()) await chrome.storage.session.remove(grants);
   await Promise.all(keys.filter(key => key.startsWith("download:"))
