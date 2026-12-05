@@ -15,7 +15,12 @@ if (!$env:VP_TARGET) {
   Write-Host '视频口袋安装助手'
   Write-Host '首次安装选浏览器。已经安装过，选 3 更新。'
   Write-Host '[1] Microsoft Edge   [2] Google Chrome   [3] 更新已安装的插件'
-  do {$choice=Read-Host '输入 1、2 或 3，然后按回车'} until ($choice -in '1','2','3')
+  $default=$null
+  try {$prog=(Get-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice' -Name ProgId -ErrorAction Stop).ProgId
+    if($prog -eq 'MSEdgeHTM'){$default='1'}elseif($prog -eq 'ChromeHTML'){$default='2'}
+  }catch{}
+  if($default){$browserName=if($default -eq '1'){'Edge'}else{'Chrome'}; Write-Host ('直接按回车，使用默认浏览器 '+$browserName+'。')}
+  do {$choice=Read-Host '输入 1、2 或 3，然后按回车'; if([string]::IsNullOrEmpty($choice) -and $default){$choice=$default}} until ($choice -in '1','2','3')
   if ($choice -ne '3'){
     if ($choice -eq '1') {$browser='msedge.exe';$manager='edge://extensions/'} else {$browser='chrome.exe';$manager='chrome://extensions/'}
     Write-Host '打开「开发者模式」，点「加载已解压的扩展程序」。选择这个文件夹：'
