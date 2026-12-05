@@ -104,9 +104,12 @@ export function xChoiceThumbnail(address){
   u.searchParams.set('name','small');return u.href;
 }
 
-function widgetSelection(media, poster) {
-  if (!['video', 'animated_gif'].includes(media?.type) || !poster || !Array.isArray(media.video_info?.variants)) return null;
-  const assets = new Set(poster.asset ? [poster.asset] : []);
+function mediaKeyId(key){
+  return typeof key==='string' ? /^\d+_(\d{1,22})$/.exec(key)?.[1] || '' : '';
+}
+function widgetSelection(media, poster, byId=false) {
+  if (!['video', 'animated_gif'].includes(media?.type) || (!poster && !byId) || !Array.isArray(media.video_info?.variants)) return null;
+  const assets = new Set(poster?.asset ? [poster.asset] : []);
   const choices = [],playlists=new Set();
   for (const variant of media.video_info.variants) {
     const source = officialUrl(variant?.url, 'video.twimg.com');
@@ -120,13 +123,20 @@ function widgetSelection(media, poster) {
         /^\/(?:amplify_video|ext_tw_video)\/\d{1,22}\/(?:pu\/)?pl\/[\w-]+\.m3u8$/.test(path))playlists.add(source.href);
     const size = /^\/(?:amplify_video|ext_tw_video)\/\d+\/(?:pu\/)?vid\/(?:[\w-]+\/)?(\d{1,5})x(\d{1,5})\/[\w.-]+\.mp4$/.exec(path);
     if (variant.content_type !== 'video/mp4' || (!size && !gif)) continue;
+    if (byId && !xProgressiveFile(source.href)) continue;
     const bitrate = Number.isSafeInteger(variant.bitrate) && variant.bitrate > 0 ? variant.bitrate : 0;
     choices.push({url: source.href, bitrate, width: size ? Number(size[1]) : 0, height: size ? Number(size[2]) : 0});
   }
   const hlsUrl=playlists.size===1?[...playlists][0]:null;
   if (assets.size !== 1 || !choices.length && !hlsUrl) return null;
   const [family, sourceId] = [...assets][0].split('/');
-  const declared = [media.id_str, media.media_key === undefined ? undefined : /^\d+_(\d{1,22})$/.exec(media.media_key)?.[1] || ''].filter(id => id !== undefined);
+  const declared = [media.id_str, media.media_key === undefined ? undefined : mediaKeyId(media.media_key)].filter(id => id !== undefined);
+  if(byId){
+    // Some public posts omit id_str and media_key. Distinct full MP4 renditions
+    // in this numbered attachment must independently point to the same asset.
+    const sizes=new Set(choices.map(c=>xProgressiveFile(c.url)).filter(Boolean).map(f=>f.width+'x'+f.height));
+    if(family==='tweet_video' || (!declared.length && sizes.size<2))return null;
+  }
   if (declared.some(id => typeof id !== 'string' || !numericId.test(id)) || new Set(declared).size > 1 ||
       (family !== 'tweet_video' && declared.some(id => id !== sourceId))) return null;
   choices.sort((a, b) => b.width * b.height - a.width * a.height || b.bitrate - a.bitrate);
@@ -136,15 +146,24 @@ function widgetSelection(media, poster) {
 // The official embed can render only covers for a multi-video post. Each
 // mediaDetails entry owns its cover and variants. A quoted post or a neighbor
 // with the same dimensions cannot provide a missing variant for this entry.
-export function xWidgetItems(payload, postId) {
+function mediaItems(payload, postId, byPosition) {
   if (!payload || !matchesPost(payload, postId) || !Array.isArray(payload.mediaDetails)) return [];
   const posters = payload.mediaDetails.map(media => widgetPoster(media?.media_url_https));
   const items = payload.mediaDetails.flatMap((media, index) => {
     const poster = posters[index];
-    if (!poster || posters.some((other, i) => i !== index && other?.key === poster.key)) return [];
-    const selected = widgetSelection(media, poster);
-    return selected ? [{postId, index, poster: poster.url, ...selected}] : [];
+    const needsId=!poster || posters.some((other,i)=>i!==index && other?.key===poster.key);
+    if(needsId && (!byPosition || !media?.expanded_url || (media.media_url_https && !poster)))return [];
+    const selected=widgetSelection(media,poster,needsId);
+    if(!selected)return [];
+    if(needsId && payload.mediaDetails.some((other,i)=>i!==index && (
+      other?.id_str===selected.mediaId || mediaKeyId(other?.media_key)===selected.mediaId ||
+      (Array.isArray(other?.video_info?.variants) && other.video_info.variants.some(v=>resourceAsset(v?.url).split('/')[1]===selected.mediaId))
+    )))return [];
+    return [{postId,index,poster:needsId?'':poster.url,...selected}];
   });
   return items.filter(item => !items.some(other => other.index !== item.index &&
     (other.mediaId === item.mediaId || other.url === item.url)));
 }
+
+export function xWidgetItems(payload,postId){return mediaItems(payload,postId,false);}
+export function xPostItems(payload,postId,ordered){return mediaItems(payload,postId,ordered);}

@@ -1,4 +1,4 @@
-import {matchesPost,xWidgetItems,widgetPoster} from './x-player.mjs';
+import {matchesPost,xWidgetItems,xPostItems,widgetPoster} from './x-player.mjs';
 import {xChatPostUrl,officialTextPost} from './x-chat-link.mjs';
 
 const embedOrigins = new Set(['https://platform.twitter.com', 'https://platform.x.com']);
@@ -125,12 +125,12 @@ function countVideos(post) {
     ? post.mediaDetails.filter(m => m?.type === 'video' || m?.type === 'animated_gif').length : 0;
 }
 
-function describeVideos(post, postId, onlyVideo) {
+function describeVideos(post, postId, onlyVideo, fromPost=false) {
   const author = typeof post?.user?.screen_name === 'string' && /^[a-z0-9_]{1,15}$/i.test(post.user.screen_name)
     ? '@' + post.user.screen_name : '';
   const media = Array.isArray(post?.mediaDetails) ? post.mediaDetails : [];
   const videoOrder = orderedAttachments(media,postId);
-  return xWidgetItems(post, postId).map(item => {
+  return (fromPost?xPostItems(post,postId,videoOrder):xWidgetItems(post,postId)).map(item => {
     const duration = post.mediaDetails[item.index].video_info?.duration_millis;
     const seconds = Number.isSafeInteger(duration) && duration > 0 ? Math.round(duration / 1000) : 0;
     const label = (author || 'X 帖子 ' + postId) + ' · 第 ' + (item.index + 1) + ' 段';
@@ -155,15 +155,15 @@ export async function readXPostLinkItems(postId,source,ordinal,revalidate = fals
     if(!Number.isInteger(photoOrdinal) || photoOrdinal<1 || photoOrdinal>4 || !Array.isArray(media) ||
       media[photoOrdinal-1]?.type!=='photo' || !orderedAttachments(media,postId))
       throw Error('无法确认链接指向的图片位置，请使用帖子的完整链接。');
-    return describeVideos(post,postId,false).map(item=>({...item,photoOrdinal}));
+    return describeVideos(post,postId,false,true).map(item=>({...item,photoOrdinal}));
   }
   const quoted = post?.quoted_tweet;
   const quoteId = quoted?.id_str ?? (typeof quoted?.id === 'string' || Number.isSafeInteger(quoted?.id) ? String(quoted.id) : null);
   const includeQuote = ordinal == null && quoteId !== postId && matchesPost(quoted,quoteId);
   const onlyVideo = countVideos(post) + (ordinal == null ? countVideos(quoted) : 0) === 1;
-  const items = describeVideos(post,postId,onlyVideo);
+  const items = describeVideos(post,postId,onlyVideo,true);
   if (includeQuote) {
-    for (const clip of describeVideos(quoted,quoteId,onlyVideo)) {
+    for (const clip of describeVideos(quoted,quoteId,onlyVideo,true)) {
       items.push({...clip,parentPostId:postId,label:'引用帖 '+clip.label});
     }
   }
