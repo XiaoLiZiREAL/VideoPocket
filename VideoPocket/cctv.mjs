@@ -38,6 +38,29 @@ export function bindCctvPlayback(frameUrl, infoUrl, privatePlaylist, segmentUrl)
     (list.rate === 'main' || list.rate === part.rate) ? list.pid : null;
 }
 
+export function cctvPage(value){
+  const url=webUrl(value);
+  return url && ['tv.cctv.com','v.cctv.com'].includes(url.hostname) &&
+    /^\/\d{4}\/\d{2}\/\d{2}\/VIDE[A-Za-z0-9]{8,64}\.shtml$/.test(url.pathname)?url.origin+url.pathname:null;
+}
+
+export function cctvArticle(page,title,scripts){
+  const canonical=cctvPage(page);
+  if(!canonical || typeof title!=='string' || !title.trim() || title.length>200 || !Array.isArray(scripts))return null;
+  const text=scripts.join('\n');
+  const one=pattern=>{const found=new Set([...text.matchAll(pattern)].map(m=>m[1]));return found.size===1?[...found][0]:null;};
+  const pid=one(/^\s*var guid\s*=\s*"([a-f0-9]{32})"\s*;/gm);
+  const image=one(/^\s*(?:var\s+)?flvImgUrl\s*=\s*"((?:https:)?\/\/[^"]+)"\s*;/gm);
+  if(!pid || !image || one(/^\s*var commentUrl\s*=\s*"([^"]+)"\s*;/gm)!==canonical ||
+    one(/^\s*var itemid1\s*=\s*"(VIDE[A-Za-z0-9]+)"\s*;/gm)!==canonical.split('/').at(-1).slice(0,-6))return null;
+  const cover=webUrl(image,canonical),date=new URL(canonical).pathname.split('/').slice(1,4).join('/');
+  if(!cover || !/^p\d+\.img\.cctvpic\.com$/.test(cover.hostname))return null;
+  const old=cover.pathname==='/fmspic/'+date+'/'+pid+'-180.jpg';
+  const other=cover.pathname.match(/^\/photoAlbum\/vms\/standard\/img\/(\d{4}\/\d{1,2}\/\d{1,2})\/VIDE[A-Za-z0-9]+\.jpg$/);
+  if(!old && !(other && other[1].split('/').map(Number).join('/')===date.split('/').map(Number).join('/')))return null;
+  return {page:canonical,pid,title:title.trim(),...(!old && {image:cover.href})};
+}
+
 async function readPublished(url, limit, signal, prefix = false) {
   const headers = prefix ? {Range:'bytes=0-' + (limit-1)} : {};
   const response = await fetch(url, {credentials:'omit', referrerPolicy:'no-referrer', redirect:'error', signal, headers});
@@ -107,6 +130,40 @@ function programSegments(variant, lines) {
 export async function resolveCctvPublicSource(frameUrl, infoUrl, privatePlaylist, duration) {
   const signedInPlayer = requestBinding(frameUrl, infoUrl, privatePlaylist);
   if (!signedInPlayer || !Number.isFinite(duration) || duration <= 0) return null;
+  return resolvePublished(infoUrl,signedInPlayer,duration);
+}
+
+export async function resolveCctvShare(proof){
+  if(!proof?.page || cctvPage(proof.page)!==proof.page || !/^[a-f0-9]{32}$/.test(proof.pid) ||
+    typeof proof.title!=='string' || !proof.title.trim() || proof.title.length>200)return null;
+  return resolvePublished('https://vdn.apps.cntv.cn/api/getHttpVideoInfo.do?pid='+proof.pid,proof);
+}
+
+function completeMp4(info,identity,duration){
+  const candidates=[],date=new URL(identity.page).pathname.split('/').slice(1,4).join('/');
+  for(const [key,chapters] of Object.entries(info.video)){
+    if(!/^chapters\d*$/.test(key) || !Array.isArray(chapters) || chapters.length!==1)continue;
+    const c=chapters[0],u=webUrl(c?.url);
+    if(u?.origin!=='https://vod.cntv.lxdns.com' || !Number.isFinite(Number(c.duration)) || Math.abs(Number(c.duration)-duration)>1.25)continue;
+    const m=/^\/flash\/mp4video\d+\/TMS\/(\d{4}\/\d{2}\/\d{2})\/([a-f0-9]{32})_(\d{2,5})_h264_(\d{2,5})_aac_(\d{1,4})\.mp4$/.exec(u.pathname);
+    if(m && m[1]===date && m[2]===identity.pid && Number(m[3])>0 && Number(m[4])>0 && Number(m[5])>0)candidates.push({url:u.href,rate:Number(m[4]),audio:Number(m[5])});
+  }
+  return candidates.sort((a,b)=>b.rate-a.rate || b.audio-a.audio);
+}
+
+async function isMp4File(url,signal){
+  const r=await fetch(url,{credentials:'omit',referrerPolicy:'no-referrer',redirect:'error',signal,headers:{Range:'bytes=0-31'}});
+  try{
+    if(r.redirected || r.url && r.url!==url || r.status!==206 || !/^video\/mp4(?:;|$)/i.test(r.headers.get('content-type') || '') ||
+      Number(r.headers.get('content-length'))!==32 || !/^bytes 0-31\/[1-9]\d{2,}$/.test(r.headers.get('content-range') || ''))return false;
+    const reader=r.body.getReader(),prefix=new Uint8Array(32);let n=0;
+    try{while(n<32){const {value,done}=await reader.read();if(done || value.length>32-n)return false;prefix.set(value,n);n+=value.length;}}
+    finally{await reader.cancel().catch(()=>{});}
+    return String.fromCharCode(...prefix.subarray(4,8))==='ftyp';
+  }finally{if(!r.bodyUsed)await r.body?.cancel().catch(()=>{});}
+}
+
+async function resolvePublished(infoUrl,identity,duration) {
   const signal = AbortSignal.timeout(16000);
   try {
     const bytes = await readPublished(infoUrl, 256 * 1024, signal);
@@ -116,9 +173,19 @@ export async function resolveCctvPublicSource(frameUrl, infoUrl, privatePlaylist
     const info = JSON.parse(wrapped ? wrapped[1] : raw);
     if (info.ack !== 'yes' || info.status !== '001' || String(info.public) !== '1' ||
         [info.is_preview,info.is_invalid_copyright,info.is_protected].some(flag => String(flag) !== '0') ||
-        !(Number(info.video?.totalLength)>0) || Math.abs(Number(info.video.totalLength)-duration)>1.5) return null;
+        !(Number(info.video?.totalLength)>0) || !Number.isFinite(Number(info.video.totalLength)) ||
+        (duration!==undefined && Math.abs(Number(info.video.totalLength)-duration)>1.5) ||
+        (identity.title && info.title?.trim()!==identity.title) || (identity.image && info.image!==identity.image)) return null;
+    duration??=Number(info.video.totalLength);
+    if(identity.page){
+      const candidates=completeMp4(info,identity,duration);
+      for(const f of candidates.slice(0,8)){
+        if(await isMp4File(f.url,AbortSignal.any([signal,AbortSignal.timeout(2500)])).catch(()=>false))
+          return {kind:'mp4',pid:identity.pid,title:identity.title,url:f.url,duration};
+      }
+    }
     const master = cctvAsset(info.hls_url,'standard');
-    if (!master?.list || master.rate !== 'main' || master.channel !== signedInPlayer.channel || master.pid !== signedInPlayer.pid) return null;
+    if (!master?.list || master.rate !== 'main' || (identity.channel && master.channel !== identity.channel) || master.pid !== identity.pid) return null;
     const declared = playlistLines(await readPublished(master.url, 512 * 1024, signal));
     const variant = declared && chooseVariant(master,declared);
     if (!variant) return null;

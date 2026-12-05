@@ -24,7 +24,7 @@ import {bindWeiboPost,saveWeiboFile} from "./weibo.mjs";
 import {getTedMedia,tedFile} from "./ted.mjs";
 import {streamablePage} from "./streamable.mjs";
 import {mediaLink,isFileKind} from "./media-link.mjs";
-import {resolveCctvPublicSource} from "./cctv.mjs";
+import {resolveCctvPublicSource,resolveCctvShare} from "./cctv.mjs";
 import {isKnownHlsProbeUrl} from "./ts-compatibility.mjs";
 
 installDiscovery();
@@ -767,6 +767,18 @@ async function handlePopup(msg) {
       } finally { starting.delete(key); }
     }
     case "PUBLIC_PAGE_ENGINE": await ensureEngine();return {ok:true};
+    case "CCTV_LINK_SAVE": {
+      const f=await resolveCctvShare(msg.proof);
+      if(!f)throw Error('没有确认到这期节目的完整标准播放版。请打开节目页，播放后点「保存视频」。');
+      const tab=await chrome.tabs.get(tabId);
+      if(f.kind==='mp4'){
+        const id=await browserDownload(tabId,f.url,f.title,'mp4',false,undefined,undefined,undefined,tab.incognito?'private':'normal');
+        return {ok:true,accepted:true,id,file:true};
+      }
+      await ensureEngine();
+      const started=await engine('assemble',{tabId,kind:'hls',url:f.url,cctvPlaylist:f.lines,title:f.title+' · '+f.height+'p',linkScope:tab.incognito?'private':'normal'});
+      await syncBadge(tabId);return {ok:true,accepted:true,jobId:started.assembly?.id,height:f.height};
+    }
     case "TED_LINK_SAVE": {
       const f=tedFile(msg.page,msg.metadata);
       if(!f || f.url!==msg.url)throw Error('未能确认这场演讲的文件，请重新粘贴 TED 链接。');

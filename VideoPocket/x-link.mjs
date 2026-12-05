@@ -160,7 +160,7 @@ async function findPost(page,pickedUrl,showArchiveFiles=false,menuTab,resultBox,
       status.textContent='正在查找网页里列出的视频，请保持面板打开…';
       const controller=active;
       const tedPage=tedShare(webpage.href);
-      const {items,auto,direct,token,truncated,mastodon,peerTube,ted}=await lookupPage(tedPage?new URL(tedPage):webpage,controller.signal);
+      const {items,auto,direct,token,truncated,mastodon,peerTube,ted,cctv}=await lookupPage(tedPage?new URL(tedPage):webpage,controller.signal);
       if(generation!==version)return;
       async function saveItem(item,automatic=false){
         if(generation!==version)return;
@@ -173,11 +173,11 @@ async function findPost(page,pickedUrl,showArchiveFiles=false,menuTab,resultBox,
         try{
           const [tab]=await chrome.tabs.query({active:true,lastFocusedWindow:true});
           if(generation!==version)return;
-          const reply=await chrome.runtime.sendMessage(ted?{type:'TED_LINK_SAVE',tabId:tab?.id,page:tedPage,metadata:ted,url:item.url}:peerTube?{type:'PEERTUBE_LINK_SAVE',tabId:tab?.id,proof:peerTube,url:item.url,size:item.size,audio:item.audio,companion:item.companion}:mastodon?{type:'MASTODON_LINK_SAVE',tabId:tab?.id,proof:mastodon,id:item.mastodonId,
+          const reply=await chrome.runtime.sendMessage(cctv?{type:'CCTV_LINK_SAVE',tabId:tab?.id,proof:cctv}:ted?{type:'TED_LINK_SAVE',tabId:tab?.id,page:tedPage,metadata:ted,url:item.url}:peerTube?{type:'PEERTUBE_LINK_SAVE',tabId:tab?.id,proof:peerTube,url:item.url,size:item.size,audio:item.audio,companion:item.companion}:mastodon?{type:'MASTODON_LINK_SAVE',tabId:tab?.id,proof:mastodon,id:item.mastodonId,
             ordinal:item.ordinal,url:item.url,automatic}:{type:'MEDIA_LINK_SAVE',url:item.url,title:item.title,declaredType:item.mime,
             ...(token && {responseToken:token}),...(automatic && {declaredPage:webpage.href}),tabId:tab?.id});
           if(!reply?.ok || !reply.accepted)throw Error(reply?.error || '下载未开始，请重试。');
-          if(generation===version){status.textContent=ted?'已开始下载这场 TED 演讲的原声 MP4，可以关闭面板。':'已开始下载，可以关闭面板。';if(reply.jobId)status.dataset.jobId=reply.jobId;}
+          if(generation===version){status.textContent=cctv?(reply.file?'已开始下载央视提供的完整 MP4，可以关闭面板。':'正在下载央视提供的 '+reply.height+'p 标准播放版，可以关闭面板。'):ted?'已开始下载这场 TED 演讲的原声 MP4，可以关闭面板。':'已开始下载，可以关闭面板。';if(reply.jobId)status.dataset.jobId=reply.jobId;}
         }catch(error){if(token)controller.abort();if(generation===version)status.textContent=error.message;}
         finally{
           if(generation===version){input.disabled=false;submit.disabled=false;for(const b of choices.children)b.disabled=false;}

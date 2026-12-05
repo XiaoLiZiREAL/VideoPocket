@@ -5,6 +5,7 @@ import {streamableEmbed} from './streamable.mjs';
 import {archiveEmbed} from './archive.mjs';
 import {giphyGif} from './giphy.mjs';
 import {tedShare,readTedPage,tedFile} from './ted.mjs';
+import {cctvPage,cctvArticle} from './cctv.mjs';
 import {schemaVideoSources,microdataVideos} from './schema-video.mjs';
 import {peerPage,peerProof,readPeer} from './peertube.mjs';
 import {wikipediaOriginal} from './commons.mjs';
@@ -374,6 +375,12 @@ export async function readPageVideos(page,cancel,keepResponse,playerOnly=false) 
     const charset=/charset\s*=\s*["']?([\w-]+)/i.exec(response.headers.get('content-type'))?.[1];
     let decoder;try{decoder=new TextDecoder(charset || 'utf-8');}catch{decoder=new TextDecoder();}
     const html=decoder.decode(bytes);
+    if(cctvPage(page.href)){
+      const t=document.createElement('template');t.innerHTML=html;
+      const proof=cctvArticle(page.href,t.content.querySelector('title')?.textContent,
+        [...t.content.querySelectorAll('script:not([src])')].map(s=>s.textContent));
+      if(proof)return {items:[{kind:'cctv-program',url:proof.page,title:proof.title}],auto:true,cctv:proof};
+    }
     if(tedShare(page.href)===page.href){
       const t=document.createElement('template');t.innerHTML=html;
       if(t.content.querySelectorAll('script#__NEXT_DATA__').length===1 && t.content.querySelectorAll('link[rel="canonical"]').length===1){
