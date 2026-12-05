@@ -7,6 +7,15 @@ function talkPage(address) {
   } catch { return null; }
 }
 
+export function tedShare(address){
+  try{
+    const u=new URL(address);
+    if(u.username || u.password || !['https://www.ted.com','https://embed.ted.com'].includes(u.origin))return null;
+    const m=/^\/talks\/([a-z0-9][a-z0-9_-]{0,240})(?:\/(transcript))?\/?$/.exec(u.pathname);
+    return m && !(m[2] && u.hostname==='embed.ted.com')?'https://www.ted.com/talks/'+m[1]:null;
+  }catch{return null;}
+}
+
 function officialResource(address, origin, path) {
   if (typeof address !== 'string' || address.length > 16384) return null;
   try {
@@ -17,21 +26,22 @@ function officialResource(address, origin, path) {
 
 // Read only the main talk's data. Related talks, translated streams and advertising
 // resources are separate from the original-language MP4 in this publisher's player.
-function readTedPage() {
-  const next = document.querySelector('script#__NEXT_DATA__[type="application/json"]')?.textContent;
+export function readTedPage(root=document,pageUrl=location.href) {
+  const next = root.querySelector('script#__NEXT_DATA__[type="application/json"]')?.textContent;
   if (!next || next.length > 6 * 1024 * 1024) return null;
   try {
     const props = JSON.parse(next).props?.pageProps;
     const v = props?.videoData, p = v?.videoPlayerData;
     if (props?.preview || !p || v.__typename !== 'Video' || p.__typename !== 'VideoPlayerData') return null;
     const schemas = [];
-    for (const tag of document.querySelectorAll('script[type="application/ld+json"]')) {
+    for (const tag of root.querySelectorAll('script[type="application/ld+json"]')) {
       if (!tag.textContent || tag.textContent.length > 4 * 1024 * 1024) continue;
       let j;
       try { j = JSON.parse(tag.textContent); } catch { continue; }
       if (j?.['@type'] === 'VideoObject') schemas.push({id:j['@id'], stream:j.contentUrl});
     }
-    return {pageUrl:location.href, canonical:document.querySelector('link[rel="canonical"]')?.href,
+    const link=root.querySelector('link[rel="canonical"]');
+    return {pageUrl, canonical:link?.getAttribute?.('href') ?? link?.href,
       outerCanonical:v.canonicalUrl, playerCanonical:p.canonical, slug:v.slug, playerSlug:p.slug, title:p.name || v.title,
       duration:p.duration, stream:p.resources?.hls?.stream, project:v.hlsUrl, schemas,
       files:Array.isArray(p.resources?.h264) ? p.resources.h264.slice(0,32).map(f=>({file:f?.file,bitrate:f?.bitrate})) : []};

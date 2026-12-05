@@ -4,6 +4,7 @@ import {biliEmbed} from './bili-share.mjs';
 import {streamableEmbed} from './streamable.mjs';
 import {archiveEmbed} from './archive.mjs';
 import {giphyGif} from './giphy.mjs';
+import {tedShare,readTedPage,tedFile} from './ted.mjs';
 import {schemaVideoSources,microdataVideos} from './schema-video.mjs';
 import {peerPage,peerProof,readPeer} from './peertube.mjs';
 import {wikipediaOriginal} from './commons.mjs';
@@ -373,6 +374,14 @@ export async function readPageVideos(page,cancel,keepResponse,playerOnly=false) 
     const charset=/charset\s*=\s*["']?([\w-]+)/i.exec(response.headers.get('content-type'))?.[1];
     let decoder;try{decoder=new TextDecoder(charset || 'utf-8');}catch{decoder=new TextDecoder();}
     const html=decoder.decode(bytes);
+    if(tedShare(page.href)===page.href){
+      const t=document.createElement('template');t.innerHTML=html;
+      if(t.content.querySelectorAll('script#__NEXT_DATA__').length===1 && t.content.querySelectorAll('link[rel="canonical"]').length===1){
+        const ted=readTedPage(t.content,page.href),file=tedFile(page.href,ted);
+        if(file)return {items:[file],ted,auto:true};
+      }
+      // Preserve the ordinary webpage choices when the talk has no confirmed MP4.
+    }
     if(peerPage(page.href)){
       const t=document.createElement('template');t.innerHTML=html;
       const unique=(selector,attr)=>{const s=new Set([...t.content.querySelectorAll(selector)].map(e=>e.getAttribute(attr)));return s.size===1?[...s][0]:null;};

@@ -21,7 +21,7 @@ import {parseXUserLink, readXCardVideo, readXNumberedCard, readXPostLinkItems, r
 import {resolveTikTokFile,tikTokPostLink} from "./tiktok.mjs";
 import {bindBlueskyVideo, resolveBlueskyFile, blueskyPostLink, resolveBlueskyPost} from "./bsky.mjs";
 import {bindWeiboPost,saveWeiboFile} from "./weibo.mjs";
-import {getTedMedia} from "./ted.mjs";
+import {getTedMedia,tedFile} from "./ted.mjs";
 import {streamablePage} from "./streamable.mjs";
 import {mediaLink,isFileKind} from "./media-link.mjs";
 import {resolveCctvPublicSource} from "./cctv.mjs";
@@ -767,6 +767,13 @@ async function handlePopup(msg) {
       } finally { starting.delete(key); }
     }
     case "PUBLIC_PAGE_ENGINE": await ensureEngine();return {ok:true};
+    case "TED_LINK_SAVE": {
+      const f=tedFile(msg.page,msg.metadata);
+      if(!f || f.url!==msg.url)throw Error('未能确认这场演讲的文件，请重新粘贴 TED 链接。');
+      const tab=await chrome.tabs.get(tabId);
+      const id=await browserDownload(tabId,f.url,f.title,'mp4',false,undefined,undefined,undefined,tab.incognito?'private':'normal');
+      return {ok:true,accepted:true,id};
+    }
     case "PEERTUBE_LINK_SAVE": {
       const f=await readPeer(msg.proof);
       if(f.url!==msg.url || f.size!==msg.size || f.audio!==msg.audio || ['url','size','duration'].some(k=>f.companion?.[k]!==msg.companion?.[k]))throw Error('视频文件已变化，请重新粘贴链接。');
