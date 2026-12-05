@@ -150,6 +150,25 @@ export async function readXWidgetItems(frameUrl, source, revalidate = false) {
 // the video published inside the directly quoted post, with its own author.
 export async function readXPostLinkItems(postId,source,ordinal,revalidate = false,cancel,photoOrdinal) {
   const post = await readWidgetPost(publicWidgetUrl(postId),source,revalidate,cancel);
+  return postLinkItems(post,postId,ordinal,photoOrdinal);
+}
+
+// External pages are offered in the popup only. An explicit attachment link
+// must never silently resolve to a different video on another website.
+export async function readXShareResult(link,source,signal){
+  const {postId,ordinal,photo}=link;
+  const post=await readWidgetPost(publicWidgetUrl(postId),source,false,signal);
+  if(!post)throw Error('X 没有返回能核对到这条帖子的公开信息。如果你能在原帖播放，可以点画面上的保存按钮。');
+  const items=postLinkItems(post,postId,ordinal,photo?ordinal:undefined);
+  const external=Array.isArray(post.entities?.urls)?post.entities.urls:[];
+  const pages=!items.length && ordinal==null && !post.quoted_tweet && !post.video && !post.mediaDetails?.length &&
+    !post.entities?.media?.length ? external.slice(0,32).map(e=>e?.expanded_url).filter(u=>typeof u==='string'):[];
+  const photosOnly=Array.isArray(post.mediaDetails) && post.mediaDetails.length>0 &&
+    post.mediaDetails.every(m=>m?.type==='photo') && !post.video && !post.quoted_tweet;
+  return {items,pages,photosOnly};
+}
+
+function postLinkItems(post,postId,ordinal,photoOrdinal){
   if(photoOrdinal!==undefined){
     const media=post?.mediaDetails;
     if(!Number.isInteger(photoOrdinal) || photoOrdinal<1 || photoOrdinal>4 || !Array.isArray(media) ||

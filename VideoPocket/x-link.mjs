@@ -10,7 +10,8 @@ import {otherVideoPage,vimeoDownload} from './page-link.mjs';
 import {lookupPage} from './page-lookup.mjs';
 import {redditLink} from './reddit.mjs';
 import {waitForPublicPlayer} from './x-public-player.mjs';
-import {parseXUserLink as parseXPostLink, readXPostLinkItems} from './x-widget-source.mjs';
+import {parseXUserLink as parseXPostLink, readXShareResult} from './x-widget-source.mjs';
+import {xPublisherPages} from './x-publisher.mjs';
 import {isXChatHost,bareXChatLinks} from './x-chat-link.mjs';
 import {streamablePage} from './streamable.mjs';
 import {blueskyPostLink} from './bsky.mjs';
@@ -293,9 +294,19 @@ async function findPost(page,pickedUrl,showArchiveFiles=false,menuTab,resultBox,
     const signal=active.signal;
     const source = await waitForPublicPlayer(post.postId, signal);
     signal.throwIfAborted();
-    const items = await readXPostLinkItems(post.postId, source, post.ordinal,false,signal,post.photo?post.ordinal:undefined);
+    const {items,pages,photosOnly}=await readXShareResult(post,source,signal);
     if (generation !== version) return;
-    if (!items.length) throw Error(post.photo?'这条图片帖没有可直接保存的视频。':'这条公开帖子没有可直接保存的 MP4。');
+    if(!items.length){
+      const publishers=xPublisherPages(pages);
+      if(!publishers.length)throw Error(photosOnly?'X 只列出了图片，没有视频附件。':post.photo?'这条图片帖没有可直接保存的视频。':'这条公开帖子没有可直接保存的视频。');
+      for(const {page:target,label} of publishers){
+        const button=document.createElement('button');button.type='button';button.className='choice';
+        button.textContent=label;button.title=target;
+        button.addEventListener('click',()=>{if(version===generation && !submit.disabled)void findPost(null,target);});
+        choices.append(button);
+      }
+      status.textContent='这条帖子链接到了外站。点选后查找原站的视频。';return;
+    }
     const selected = post.ordinal === null ? items.find(i => i.onlyVideo)
       : items.find(i => i.videoOrder && i.index + 1 === post.ordinal);
     if (selected && !post.photo) { await download(selected, source, version, page, post.ordinal); return; }
