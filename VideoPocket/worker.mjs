@@ -13,7 +13,7 @@ import {findMangoPlayback,getMedia, installDiscovery, savePageBlob, setCaptureHu
 import {matchMangoFragment} from "./hls.mjs";
 import {resolveBiliShare} from './bili-share.mjs';
 import {biliPage,biliTargetMatches,getBiliMedia,readBiliPageRange,releaseBiliRead} from "./bili.mjs";
-import {isXPlayerFrame,widgetPoster} from "./x-player.mjs";
+import {isXPlayerFrame,widgetPoster,xPlaybackFile,withXPlaybackFile} from "./x-player.mjs";
 import {parseXUserLink, readXCardVideo, readXPostLinkItems, readXWidgetItems, saveWidgetPopupChoice, widgetPopupChoices} from "./x-widget-source.mjs";
 import {resolveTikTokFile,tikTokPostLink} from "./tiktok.mjs";
 import {bindBlueskyVideo, resolveBlueskyFile, blueskyPostLink, resolveBlueskyPost} from "./bsky.mjs";
@@ -886,22 +886,26 @@ const startXSegments=recoveryStarter(chrome.storage.session,async ({tabId,url,ti
   return started.assembly.id;
 });
 
-async function downloadXItem(tabId,item,owner,preferHls=false,retryOf,higher){
+async function downloadXItem(tabId,item,owner,preferHls=false,retryOf,higher,confirm){
   const title='X '+item.postId+' 第 '+(item.index+1)+' 段';
   const xRecovery=item.hlsUrl?{tabId,url:item.hlsUrl,title,owner,linkScope:(await chrome.tabs.get(tabId)).incognito?'private':'normal'}:null;
+  const changed={ok:true,playerChanged:true,message:'帖子或视频已切换，请在想保存的画面上再点一次。'};
   if(preferHls || item.kind==='hls'){
     if(!xRecovery)throw Error('X 已不再提供这段视频的分段片源。请重新打开帖子。');
+    if(confirm && !(await confirm())?.ok)return changed;
     return {ok:true,jobId:await startXSegments(retryOf,xRecovery),message:'已开始下载并合并分段，可以关闭面板。'};
   }
   if(higher){
     const available=await ensureEngine().then(()=>true,()=>false);
     if(available){
-      const start=await chrome.runtime.sendMessage({to:'engine',action:'assemble',kind:'mp4',url:item.url,title,tabId,exactFile:true,xQuality:higher,linkScope:xRecovery.linkScope});
+      if(confirm && !(await confirm())?.ok)return changed;
+      const start=await chrome.runtime.sendMessage({to:'engine',action:'assemble',kind:'mp4',url:item.url,title,tabId,owner,documentId:owner?.documentId,exactFile:true,xQuality:higher,linkScope:xRecovery.linkScope});
       if(start?.ok && start.assembly?.id)return {ok:true,jobId:start.assembly.id,message:'正在下载更高清的 '+higher.width+'×'+higher.height+' 版本并合并声音，可以关闭面板。'};
       if(start?.ok!==false)throw Error('未能确认高清任务的状态，请查看插件下载进度。');
     }
     // The merge engine may be occupied. The normal MP4 can still download.
   }
+  if(confirm && !(await confirm())?.ok)return changed;
   const id=await browserDownload(tabId,item.url,title,'mp4',false,undefined,undefined,owner || undefined,undefined,xRecovery);
   return {ok:true,id,width:item.width,height:item.height,message:'已开始下载第 '+(item.index+1)+' 段'+(item.width && item.height?'（'+item.width+'×'+item.height+'）':'')+'。'};
 }
@@ -922,14 +926,18 @@ async function handleXWidget(msg, sender) {
     const items = await readXWidgetItems(sender.url, msg.source, true);
     const item = items.find(i => i.index === msg.index && i.mediaId === msg.mediaId && i.poster === msg.poster);
     if (!item) throw new Error('这段视频已变化，请刷新页面后重试。');
-    const current = await chrome.tabs.sendMessage(tab.id, {type:'VP_X_WIDGET_CONFIRM', index:item.index, mediaId:item.mediaId,
-      poster:item.poster, attemptId:msg.attemptId}, {documentId}).catch(() => null);
-    if (current?.ok !== true) throw new Error('视频卡片已切换，请在想下载的那一段上再点一次。');
-    return await downloadXItem(tab.id,item,{documentId,attemptId:msg.attemptId});
+    const confirm = async () => {
+      const current=await chrome.tabs.sendMessage(tab.id,{type:'VP_X_WIDGET_CONFIRM',index:item.index,mediaId:item.mediaId,
+        poster:item.poster,attemptId:msg.attemptId},{documentId}).catch(()=>null);
+      if(!current?.ok)throw Error('视频卡片已切换，请在想下载的那一段上再点一次。');
+      return current;
+    };
+    const higher=await inspectXQuality(item);
+    return await downloadXItem(tab.id,item,{documentId,attemptId:msg.attemptId},false,undefined,higher,confirm);
   } finally { starting.delete(lock); }
 }
 
-async function savePublicXCard(msg,sender,hasObservedFile=false) {
+async function savePublicXCard(msg,sender,hasObservedFile=false,playingFile) {
   if(sender.frameId!==0 || !sender.documentId || !/^https:\/\/(?:(?:www|mobile)\.)?(?:x|twitter)\.com(?:\/|$)/.test(sender.url || '') ||
       !/^\d{1,22}$/.test(msg.xPost || '') || !/^[0-9a-f]{32}$/.test(msg.attemptId || ''))return;
   const poster=widgetPoster(msg.poster);
@@ -943,12 +951,11 @@ async function savePublicXCard(msg,sender,hasObservedFile=false) {
   try {
     await ensureEngine();
     const {source}=await engine('publicXSource',{postId:msg.xPost,hasObservedFile});
-    item=await readXCardVideo(msg.xPost,source,msg.poster);
+    item=withXPlaybackFile(await readXCardVideo(msg.xPost,source,msg.poster),playingFile);
   } catch { /* Continue to ordinary player saving options when the public widget is unavailable. */ }
-  if(!(await confirm())?.ok)return changed;
-  if(!item)return;
+  if(!item){if(!(await confirm())?.ok)return changed;return;}
   const owner={documentId:sender.documentId,attemptId:msg.attemptId};
-  return downloadXItem(tabId,item,owner);
+  return downloadXItem(tabId,item,owner,false,undefined,await inspectXQuality(item),confirm);
 }
 
 async function handlePage(msg, sender) {
@@ -981,8 +988,15 @@ async function handlePage(msg, sender) {
     const {documentId, frameId} = sender;
     if (!documentId || !/^[0-9a-f]{32}$/.test(msg.attemptId || '')) throw new Error('请在想下载的视频上重新点击。');
     const media = await listedMedia(tabId,false,{playerSrc:msg.url,documentId,frameId});
+    const playingFile=msg.xPost && !media.protected && xPlaybackFile(msg.url,msg.poster);
+    if(playingFile){
+      // The click can upgrade the playing file. Give the official widget its
+      // normal lookup window before falling back to the current rendition.
+      const result=await savePublicXCard({...msg,playerSrc:msg.url},sender,false,playingFile);
+      if(result)return result;
+    }
     const current = await chrome.tabs.sendMessage(tabId, {type:'VP_CONFIRM_PLAYER',playerSrc:msg.url,
-      attemptId:msg.attemptId,explicit:true}, {documentId}).catch(() => null);
+      attemptId:msg.attemptId,explicit:true,...(playingFile && {xPost:msg.xPost,poster:msg.poster})}, {documentId}).catch(() => null);
     if (!current?.ok) return {ok:true, playerChanged:true, message:"播放器已切换，请在想保存的视频上再点一次。"};
     return save(tabId,msg.url,media,sender,msg.attemptId);
   }

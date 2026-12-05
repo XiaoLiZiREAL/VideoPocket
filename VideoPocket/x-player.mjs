@@ -23,7 +23,19 @@ export function xProgressiveFile(address) {
   if (!url || url.hash || [...url.searchParams.keys()].some(key => key !== 'tag')) return null;
   const size = /^\/(?:amplify_video|ext_tw_video)\/\d{1,22}\/(?:pu\/)?vid\/(?:avc1\/)?([1-9]\d{0,4})x([1-9]\d{0,4})\/[\w-]+\.mp4$/.exec(url.pathname);
   if (!size || /(?:^|[/_.-])(?:seg(?:ment)?|chunks?|fragment|init(?:ialization)?|part)(?:[._/-]|\d|$)/i.test(url.pathname)) return null;
-  return {url:url.href, pixels:Number(size[1])*Number(size[2])};
+  return {url:url.href,width:Number(size[1]),height:Number(size[2]),pixels:Number(size[1])*Number(size[2])};
+}
+
+export function xPlaybackFile(address,poster){
+  const file=xProgressiveFile(address),asset=widgetPoster(poster)?.asset;
+  return file && asset && resourceAsset(file.url)===asset?file:null;
+}
+
+// The player may already have a larger progressive file than the widget lists.
+export function withXPlaybackFile(item,file){
+  if(!file)return item;
+  if(!item || resourceAsset(file.url)!==resourceAsset(item.url))return null;
+  return item.width*item.height>file.pixels?item:{...item,kind:'mp4',url:file.url,width:file.width,height:file.height};
 }
 
 export function xObservedFile(bound, entries, cutoff) {

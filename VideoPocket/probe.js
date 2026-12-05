@@ -734,8 +734,8 @@
         if(video===activeVideo)showMessage('帖子已切换，请在想保存的画面上再点一次。');
         return;
       }
-      const xPost = !url && clickedPost;
-      const response = await chrome.runtime.sendMessage(url ? {type: 'PAGE_SAVE', url, attemptId:attempt.id} :
+      const xPost = clickedPost;
+      const response = await chrome.runtime.sendMessage(url ? {type: 'PAGE_SAVE', url, attemptId:attempt.id,...(xPost && {xPost,poster:video.poster.split(/[?#]/,1)[0]})} :
         {type: 'PAGE_SAVE_CURRENT', playerSrc:source, attemptId:attempt.id,...(xPost && {xPost,poster:video.poster.split(/[?#]/,1)[0]})});
       if (attempt.failed) return;
       if (response?.playerChanged && video === activeVideo && video.isConnected && !hudHidden && !protectedVideo(video)) {
