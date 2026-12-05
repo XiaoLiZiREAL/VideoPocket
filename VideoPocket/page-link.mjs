@@ -16,7 +16,7 @@ export function otherVideoPage(value) {
   const specialized=/^(?:(?:www|mobile|platform)\.)?(?:x|twitter)\.com$|^(?:[\w-]+\.)*bilibili\.com$|^b23\.tv$|^(?:www\.)?(?:streamable\.com|bsky\.app)$|^(?:(?:www|old|new|m)\.)?reddit\.com$|^(?:v\.)?redd\.it$/i;
   if(/^(?:www\.)?tiktok\.com$/.test(host) && /^\/@[^/]+\/(?:video|photo)(?:\/|$)/.test(url.pathname))return null;
   if(host==='v.douyin.com' || (host==='www.iesdouyin.com' && /^\/share\//.test(url.pathname)))return null;
-  return specialized.test(host) || ['t.co','pic.twitter.com'].includes(host)?null:url;
+  return specialized.test(host) || ['t.co','pic.twitter.com','pic.x.com'].includes(host)?null:url;
 }
 
 const videoFilenameTypes=new Map([['mp4','video/mp4'],['m4v','video/mp4'],['webm','video/webm'],['m3u8','application/vnd.apple.mpegurl'],['mpd','application/dash+xml']]);

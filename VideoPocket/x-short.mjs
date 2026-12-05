@@ -2,11 +2,11 @@ import {readShortRedirect} from './short-redirect.mjs';
 import {parseXPostLink} from './x-widget-source.mjs';
 
 export function isXShortHost(value){
-  try{return ['t.co','pic.twitter.com'].includes(new URL(value).hostname.toLowerCase());}catch{return false;}
+  try{return ['t.co','pic.twitter.com','pic.x.com'].includes(new URL(value).hostname.toLowerCase());}catch{return false;}
 }
 export function xShortLink(text){
   if(typeof text!=='string' || text.length>2048)return null;
-  const match=/^(?:https?:\/\/)?(t\.co|pic\.twitter\.com)\/([a-z0-9]{1,32})\/?(?:[?#][^\s]*)?$/i.exec(text.trim());
+  const match=/^(?:https?:\/\/)?(t\.co|pic\.(?:twitter|x)\.com)\/([a-z0-9]{1,32})\/?(?:[?#][^\s]*)?$/i.exec(text.trim());
   return match?'https://'+match[1].toLowerCase()+'/'+match[2]:null;
 }
 

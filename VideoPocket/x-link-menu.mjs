@@ -1,10 +1,11 @@
 import {parseXPostLink} from './x-widget-source.mjs';
+import {xShortLink} from './x-short.mjs';
 
 export const menuId='video-pocket-x-post';
 const key=id=>'xLinkMenu:'+id;
 export function menuAddress(raw){
   const post=parseXPostLink(raw);
-  return post?'https://x.com/i/status/'+post.postId+(post.ordinal?'/video/'+post.ordinal:''):null;
+  return post?'https://x.com/i/status/'+post.postId+(post.ordinal?'/video/'+post.ordinal:''):(/^https:\/\//i.test(raw)?xShortLink(raw):null);
 }
 export async function openMenuLink(info,tab,api=chrome){
   if(info.menuItemId!==menuId || !Number.isInteger(tab?.id) || !Number.isInteger(tab.windowId) || !tab.active)return;
@@ -31,7 +32,7 @@ export function installLinkMenu(api=chrome){
     api.contextMenus.create({id:menuId,title:'下载这条 X 帖子的视频',contexts:['link'],
       documentUrlPatterns:['https://*/*','http://*/*'],
       targetUrlPatterns:['x.com','www.x.com','mobile.x.com','twitter.com','www.twitter.com','mobile.twitter.com']
-        .map(h=>'https://'+h+'/*/status/*')});
+        .map(h=>'https://'+h+'/*/status/*').concat(['https://t.co/*','https://pic.x.com/*','https://pic.twitter.com/*'])});
   });
   api.contextMenus.onClicked.addListener((info,tab)=>{void openMenuLink(info,tab,api).catch(()=>{});});
   api.tabs.onRemoved.addListener(id=>{void api.storage.session.remove(key(id)).catch(()=>{});});

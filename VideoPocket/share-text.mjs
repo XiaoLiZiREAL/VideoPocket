@@ -1,3 +1,14 @@
+import {xShortLink} from './x-short.mjs';
+
+export function bareXShortLinks(text){
+  if(typeof text!=='string' || text.length>32768)return [];
+  const result=[];
+  for(const m of text.matchAll(/(?:^|[\s（(【「“，。：])((?:pic\.(?:x|twitter)\.com|t\.co)\/[a-z\d]{1,32}\/?)(?=$|[\s）)】」”，。！？；!])/gi)){
+    const url=xShortLink(m[1]);if(url)result.push(url);
+  }
+  return result;
+}
+
 export function shareAddress(value) {
   if(typeof value!=='string' || value.length>32768)return '';
   const text=value.trim();
@@ -11,7 +22,8 @@ export function shareAddress(value) {
     if(end && link.endsWith(end))link=link.slice(0,-1);
     links.push(link);
   }
-  const unique=[...new Set(links)];
+  const bare=bareXShortLinks(text);
+  const unique=[...new Set([...links.map(link=>bare.length?(xShortLink(link) || link):link),...bare])];
   if(unique.length>1)throw Error('这段文字里有多个链接，请只粘贴想下载的那一个。');
   return unique[0] || text;
 }

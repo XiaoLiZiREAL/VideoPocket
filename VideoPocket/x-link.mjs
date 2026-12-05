@@ -13,7 +13,7 @@ import {parseXPostLink, readXPostLinkItems} from './x-widget-source.mjs';
 import {streamablePage} from './streamable.mjs';
 import {blueskyPostLink} from './bsky.mjs';
 import {biliShare} from './bili-share.mjs';
-import {shareAddress} from './share-text.mjs';
+import {bareXShortLinks,shareAddress} from './share-text.mjs';
 import {mediaLink} from './media-link.mjs';
 import {consumeMenuLink} from './x-link-menu.mjs';
 import {xChoiceThumbnail} from './x-player.mjs';
@@ -272,7 +272,7 @@ async function findPost(page,pickedUrl) {
     const selected = post.ordinal === null ? items.find(i => i.onlyVideo)
       : items.find(i => i.videoOrder && i.index + 1 === post.ordinal);
     if (selected) { await download(selected, source, version, page, post.ordinal); return; }
-    if (post.ordinal !== null && items.every(i => i.videoOrder)) throw Error('这个位置没有可直接下载的视频。请检查链接末尾的视频序号。');
+    const otherPosition=post.ordinal!==null && items.every(i=>i.videoOrder);
     for (const item of items) {
       const button = document.createElement('button');
       button.type = 'button'; button.className = 'choice';
@@ -287,10 +287,10 @@ async function findPost(page,pickedUrl) {
       }
       const caption=document.createElement('span');caption.className='x-clip-caption';caption.append(label,detail);
       button.append(caption);
-      button.addEventListener('click', () => { if (version === generation && !submit.disabled) void download(item,source,version,page); });
+      button.addEventListener('click', () => { if (version === generation && !submit.disabled) void download(item,source,version,page,otherPosition?item.index+1:undefined); });
       choices.append(button);
     }
-    status.textContent = '点想保存的那一段即可下载。';
+    status.textContent = otherPosition?'链接指向第 '+post.ordinal+' 项，这个位置没有可直接下载的视频。下面是同帖其他视频，点选后才会下载。':'点想保存的那一段即可下载。';
   } catch (error) {
     if (generation === version) status.textContent = error.message;
   } finally {
@@ -329,7 +329,7 @@ window.addEventListener('paste',event=>{
   if(event.defaultPrevented || submit.disabled || input.disabled ||
      event.target?.closest?.('input,textarea,[contenteditable]:not([contenteditable="false"])'))return;
   const text=event.clipboardData?.getData('text/plain');
-  if(!text || text.length>32768 || !(/https?:\/\/\S/i.test(text) || xShortLink(text) || douyinShort(text) || tikTokShort(text) || biliShare(text) || parseXPostLink(text)))return;
+  if(!text || text.length>32768 || !(/https?:\/\/\S/i.test(text) || xShortLink(text) || bareXShortLinks(text).length || douyinShort(text) || tikTokShort(text) || biliShare(text) || parseXPostLink(text)))return;
   event.preventDefault();
   reset();
   document.getElementById('x-links').open=true;
