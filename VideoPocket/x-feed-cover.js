@@ -21,20 +21,50 @@
       return /^\/(?:(?:amplify_video|ext_tw_video)_thumb\/\d{1,22}\/(?:pu\/)?img\/|tweet_video_thumb\/)[\w-]+(?:\.(?:jpe?g|png|webp)(?::(?:thumb|small|medium|large|orig))?)?$/i.test(u.pathname)?u.origin+u.pathname:null;
     }catch{return null;}
   }
+  function paintedCover(node,area,anchor,article,visible){
+    const root=area || anchor;
+    if(!root || !article || (anchor && !/^https?:$/.test(anchor.protocol)) || root.closest('article')!==article ||
+       root.querySelector('video,article,'+marker) || root.querySelectorAll('img').length!==1)return;
+    const thumb=root.querySelector('img'),image=poster(thumb);
+    if(!image || !thumb.complete || !thumb.naturalWidth || getComputedStyle(thumb).opacity!=='0' ||
+       thumb.closest('a[href]')!==anchor || thumb.closest('[hidden],[inert]'))return;
+    const concealed=thumb.closest('[aria-hidden="true"]');
+    if(concealed && (!anchor || concealed!==anchor.parentElement || concealed.parentElement?.closest('[aria-hidden="true"]')))return;
+    const key=u=>u?.replace(/\.(?:jpe?g|png|webp)(?::(?:thumb|small|medium|large|orig))?$/i,'');
+    const mates=[...thumb.parentElement.children].filter(el=>['DIV','SPAN'].includes(el.tagName) &&
+      !el.closest('[hidden],[inert]') && el.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}) &&
+      getComputedStyle(el).backgroundImage!=='none');
+    if(mates.length!==1)return;
+    const img=mates[0],r=img.getBoundingClientRect(),t=thumb.getBoundingClientRect();
+    if(key(poster({src:/^url\("([^"]+)"\)$/.exec(getComputedStyle(img).backgroundImage)?.[1]}))!==key(image) ||
+       img.closest('[aria-hidden="true"]')!==concealed)return;
+    if(['left','top','width','height'].some(k=>Math.abs(r[k]-t[k])>1) || r.width<100 || r.height<65)return;
+    const owns=(x,y)=>{const el=document.elementsFromPoint(x,y).find(el=>el!==host);return !!el && root.contains(el) && el.closest('a[href]')===anchor;};
+    const left=Math.max(0,r.left+8),top=Math.max(0,r.top+8);
+    if(visible && (left+80>r.right || top+28>r.bottom || !owns(left+4,top+4) || !owns(left+78,top+25)))return;
+    // X places a play glyph above the artwork. The pointer may hit that glyph,
+    // but text or another destination outside the painted rectangle is ineligible.
+    if(node!==img && (!pointer || pointer[0]<r.left || pointer[0]>=r.right || pointer[1]<r.top || pointer[1]>=r.bottom ||
+       !owns(...pointer)))return;
+    return {img,thumb,anchor,image};
+  }
   function identify(node,visible=true){
     const article=node?.closest?.('article'),anchor=node?.closest?.('a[href]');
     const area=node?.closest?.(marker) || (anchor?.querySelectorAll(marker).length===1 ? anchor.querySelector(marker) : null);
-    if(!article || !node.isConnected || area && (area.querySelector('video') || area.closest('article')!==article) || node.closest('a[href*="/photo/"]') ||
-       node.closest('[hidden],[inert],[aria-hidden="true"]'))return null;
+    if(!article || !node.isConnected || area && (area.querySelector('video') || area.closest('article')!==article) || node.closest('a[href*="/photo/"]'))return null;
     const match=anchor && /^\/(?:\w{1,15}|i\/web)\/status\/(\d{1,22})\/video\/([1-4])\/?$/.exec(anchor.pathname);
     const numbered=match && area && officialLink(anchor);
     if(match && !numbered)return null;
-    const img=numbered?anchor:node;
+    const paint=!match && (area || anchor) &&
+      (!(node instanceof HTMLImageElement) || !node.checkVisibility({checkOpacity:true,checkVisibilityCSS:true})) &&
+      paintedCover(node,area,anchor,article,visible);
+    if(!paint && node.closest('[hidden],[inert],[aria-hidden="true"]'))return null;
+    const img=numbered?anchor:paint?paint.img:node;
     const css=!numbered && img===area && !anchor && !area.querySelector('img') && globalThis.videoPocketCssCover?.(area);
-    if(!numbered && !(img instanceof HTMLImageElement) && !css)return null;
+    if(!numbered && !(img instanceof HTMLImageElement) && !css && !paint)return null;
     if(numbered && (anchor.querySelector('video') || area.closest('[hidden],[inert],[aria-hidden="true"]')))return null;
     const thumb=numbered?(anchor.querySelectorAll('img').length===1?anchor.querySelector('img'):null):img;
-    const image=css || (thumb?poster(thumb):null);if(!image && !numbered)return null;
+    const image=paint?.image || css || (thumb?poster(thumb):null);if(!image && !numbered)return null;
     const r=img.getBoundingClientRect();
     if(visible && (r.width<100 || r.height<65 || r.bottom<1 || r.right<1 || r.top>=innerHeight || r.left>=innerWidth ||
        !img.checkVisibility({checkOpacity:true,checkVisibilityCSS:true})))return null;
@@ -52,9 +82,9 @@
         ((!nested.length && anchor.closest(marker)===area) || nested.length===1 && nested[0]===area);
       return (ids.size?ids.has(match[1]):bound)?{img,area,article,poster:image || '',xPost:match[1],ordinal:Number(match[2])}:null;
     }
-    return ids.size===1?{img,area,article,poster:image,xPost:[...ids][0]}:null;
+    return ids.size===1?{img,area,article,poster:image,xPost:[...ids][0],...(paint && {thumb:paint.thumb,anchor})}:null;
   }
-  function same(a,b){return !!a && !!b && a.img===b.img && a.area===b.area && a.article===b.article && a.poster===b.poster && a.xPost===b.xPost && a.ordinal===b.ordinal;}
+  function same(a,b){return !!a && !!b && a.img===b.img && a.area===b.area && a.article===b.article && a.poster===b.poster && a.xPost===b.xPost && a.ordinal===b.ordinal && a.thumb===b.thumb && a.anchor===b.anchor;}
   function remove(){clearTimeout(hideTimer);if(coverFrame)cancelAnimationFrame(coverFrame);coverFrame=0;epoch++;shown=null;host?.remove();host=null;button=null;}
   function later(){if(!host)return;clearTimeout(hideTimer);hideTimer=setTimeout(remove,210);}
   function display(target){
@@ -114,7 +144,7 @@
       if(imgs.length===1)img=imgs[0];
       else if(!imgs.length && !node.closest('a[href]') && node.closest('article')===area.closest('article'))img=area;
     }
-    const target=img && identify(img);
+    const target=(img && identify(img)) || (node!==img && (area || node?.closest?.('a[href]')) && identify(node));
     if(!target){later();return;}clearTimeout(hideTimer);display(target);
   }
   document.addEventListener('pointerover',e=>{
