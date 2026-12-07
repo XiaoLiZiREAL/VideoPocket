@@ -48,6 +48,25 @@ export function xPlayedCoverFile(address,poster){
   return xPlaybackFile(address,poster);
 }
 
+export function xPlayedCoverHls(proof,poster){
+  const asset=widgetPoster(poster)?.asset;
+  if(!asset || proof?.kind!=='played-hls' || !Number.isFinite(proof.duration) || proof.duration<=0 ||
+      !Array.isArray(proof.urls) || !proof.urls.length || proof.urls.length>64)return null;
+  const masters=new Set(),evidence=[];
+  let child=false,fragment=false;
+  for(const raw of proof.urls){
+    const u=typeof raw==='string' && raw.length<=2048 && officialUrl(raw,'video.twimg.com');
+    if(!u || u.hash || resourceAsset(raw)!==asset)return null;
+    const path=u.pathname.slice(asset.length+2).replace(/^pu\//,'');
+    if(/^pl\/[\w-]+\.m3u8$/.test(path))masters.add(u.href);
+    else if(/^pl\/(?:[\w-]+\/)+[\w-]+\.m3u8$/.test(path))child=true;
+    else if(/^vid\/(?:[\w-]+\/)+[\w-]+\.m4s$/.test(path))fragment=true;
+    else if(!/^aud\/(?:[\w-]+\/)+[\w-]+\.m4s$/.test(path))return null;
+    evidence.push({url:u.href});
+  }
+  return masters.size===1 && child && fragment?{url:[...masters][0],duration:proof.duration,evidence,asset}:null;
+}
+
 // Only a completed VOD match from the clicked X player can wait off-page.
 export function xQueuedAsset(frame,item) {
   if (!isXPlayerFrame(frame) || item.kind!=='hls' || !item.soleFrameManifest || item.live || item.liveTimeline ||

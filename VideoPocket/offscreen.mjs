@@ -355,7 +355,7 @@ function startAssembly({tabId, resultTabId, helperToken, title, url, kind, pair,
   return {acceptedId:job.progress.id,queued};
 }
 
-async function matchManifest({kind, url, evidence, duration, compatibilityOnly, hlsGroup, liveTimeline, cctvPlayer, collectEdges}) {
+async function matchManifest({kind, url, evidence, duration, compatibilityOnly, hlsGroup, liveTimeline, cctvPlayer, collectEdges,anonymous}) {
   const match = kind === 'dash' ? matchDashEvidence : matchHlsEvidence;
   try {
     if (compatibilityOnly) {
@@ -376,7 +376,7 @@ async function matchManifest({kind, url, evidence, duration, compatibilityOnly, 
     if (kind === 'hls' && hlsGroup) {
       return {root: await matchHlsGroup(hlsGroup, urls, duration, AbortSignal.timeout(6500), ranges, liveObservations, cctvPlayer, onEdge), edges};
     }
-    return {matched: await match(url, urls, duration, AbortSignal.timeout(4500), ranges, liveObservations, cctvPlayer, onEdge), edges};
+    return {matched: await match(url, urls, duration, AbortSignal.timeout(4500), ranges, liveObservations, cctvPlayer, onEdge,anonymous===true), edges};
   } catch (error) {
     return {matched: false, protected: !compatibilityOnly && error.name === 'NotAllowedError', incompatible: error.name === 'IncompatibleMediaError'};
   }

@@ -739,10 +739,10 @@ async function matchesPlaylist(master, evidence, duration, ranges, options, read
   return false;
 }
 
-export async function matchHlsEvidence(url, evidence, duration, signal, ranges, liveObservations, cctvPlayer = false, onLiveEdge) {
+export async function matchHlsEvidence(url, evidence, duration, signal, ranges, liveObservations, cctvPlayer = false, onLiveEdge,anonymous=false) {
   if (!liveObservations && (!(duration > 0) || !Number.isFinite(duration))) return false;
   const selected = httpUrl(url);
-  const options = {signal, selectedUrl:selected, credentialOrigin: new URL(selected).origin, liveObservations, cctvPlayer, onLiveEdge,
+  const options = {signal, selectedUrl:selected, credentialOrigin: anonymous?null:new URL(selected).origin, liveObservations, cctvPlayer, onLiveEdge,
     cache: liveObservations ? 'no-store' : undefined};
   return matchesPlaylist(await readPlaylist(selected, options), evidence, duration, ranges, options, readPlaylist);
 }

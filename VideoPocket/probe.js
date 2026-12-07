@@ -42,25 +42,64 @@
     }
     document.addEventListener('loadstart',resetPreview,true);
     document.addEventListener('encrypted',resetPreview,true);
+    function playedSegments(entry){
+      const lists=new Set(),parts=new Set();
+      for(const r of performance.getEntriesByType('resource')){
+        if(!r.name.startsWith(entry.prefix) || r.name.length>2048 || !['fetch','xmlhttprequest','video'].includes(r.initiatorType) ||
+           r.responseEnd>entry.end || (r.responseStatus && ![200,206].includes(r.responseStatus)))continue;
+        const path=r.name.split('?',1)[0];
+        if(path.endsWith('.m3u8') && r.startTime>=entry.start-30000)lists.add(r.name);
+        else if(path.includes('/vid/') && path.endsWith('.m4s') && r.startTime>=entry.start-1000 && parts.size<40)parts.add(r.name);
+        if(lists.size>24)return;
+      }
+      if(lists.size && parts.size)return {kind:'played-hls',duration:entry.duration,urls:[...lists,...parts]};
+    }
+    document.addEventListener('timeupdate',e=>{
+      const v=e.target,entry=e.isTrusted && previousForVideo.get(v);
+      if(entry?.blob && !entry.revoked && v.isConnected && v.currentSrc===entry.blob && !v.paused){
+        if(protectedVideo(v) || movingTimeline(v))entry.revoked=true;
+        else{
+          entry.end=performance.now();
+          if(!entry.sampled && entry.end-entry.started>=3000){
+            entry.sampled=true;entry.early=playedSegments(entry);
+          }
+        }
+      }
+    },true);
     document.addEventListener('playing',event=>{
       const v=event.target;
       if(!event.isTrusted || !(v instanceof HTMLVideoElement))return;
       resetPreview(event);
       if(!v.isConnected || v.paused || v.srcObject || protectedVideo(v) || !v.videoWidth ||
-          !(v.duration>0) || !Number.isFinite(v.duration) || !v.currentSrc.startsWith('https://video.twimg.com/'))return;
+        !(v.duration>0) || !Number.isFinite(v.duration))return;
+      const mse=v.currentSrc.startsWith('blob:'+location.origin+'/');
+      if(mse?movingTimeline(v):!v.currentSrc.startsWith('https://video.twimg.com/'))return;
       const area=cardArea(v),article=v.closest('article');
       if(!area || !article || area.closest('article')!==article || area.querySelectorAll('video').length!==1)return;
       const poster=playerPoster(v).split(/[?#]/,1)[0],post=xPostForVideo(v);
       if(!post || !poster.startsWith('https://pbs.twimg.com/'))return;
       if(!observedPreview.has(v)){v.addEventListener('encrypted',revokePreview);observedPreview.add(v);}
       const entry={page:location.href,post,article,poster,ordinal:xHint(v,post).ordinal,url:v.currentSrc,video:new WeakRef(v)};
+      if(mse){
+        const match=/^https:\/\/pbs\.twimg\.com\/(ext_tw_video|amplify_video)_thumb\/(\d{1,22})\//.exec(poster);
+        const start=loadTimes.get(v);if(!match || !start)return;
+        const now=performance.now();
+        Object.assign(entry,{blob:v.currentSrc,prefix:'https://video.twimg.com/'+match[1]+'/'+match[2]+'/',duration:v.duration,
+          start:start-performance.timeOrigin,started:now,end:now});
+      }
       previews.set(area,entry);previousForVideo.set(v,entry);
     },true);
     globalThis.videoPocketPlayedCover=target=>{
       const entry=target?.area && previews.get(target.area),v=entry?.video.deref();
-      return entry && !entry.revoked && (!v || !protectedVideo(v)) && entry.page===location.href &&
+      if(!(entry && !entry.revoked && (!v || !protectedVideo(v)) && entry.page===location.href &&
         entry.post===target.xPost && entry.article===target.article && entry.poster===target.poster &&
-        (!target.ordinal || target.ordinal===entry.ordinal)?entry.url:undefined;
+        (!target.ordinal || target.ordinal===entry.ordinal)))return;
+      if(!entry.blob)return entry.url;
+      if(entry.proof)return entry.proof;
+      // Keep an early sample for long videos whose timing entries have expired.
+      // Both confirmations use the same evidence from before the player left.
+      entry.proof=entry.early || playedSegments(entry);
+      return entry.proof;
     };
     addEventListener('pagehide',()=>{previews=new WeakMap();});
     document.addEventListener('click',event=>{
