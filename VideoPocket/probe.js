@@ -64,7 +64,7 @@
            r.responseEnd>entry.end || (r.responseStatus && ![200,206].includes(r.responseStatus)))continue;
         const path=r.name.split('?',1)[0];
         if(path.endsWith('.m3u8') && r.startTime>=entry.start-30000)lists.add(r.name);
-        else if(path.includes('/vid/') && path.endsWith('.m4s') && r.startTime>=entry.start-1000 && parts.size<40)parts.add(r.name);
+          else if((path.includes('/vid/') || (entry.includeAudio && path.includes('/aud/'))) && path.endsWith('.m4s') && r.startTime>=entry.start-1000 && parts.size<40)parts.add(r.name);
         if(lists.size>24)return;
       }
       if(lists.size && parts.size)return {kind:'played-hls',duration:entry.duration,urls:[...lists,...parts]};
@@ -110,6 +110,14 @@
       }
       previews.set(area,entry);previousForVideo.set(v,entry);
     },true);
+    globalThis.videoPocketClickedHls=(v,binding)=>{
+      const entry=previousForVideo.get(v);
+      if(!entry?.blob || entry.revoked || entry.video.deref()!==v || entry.blob!==v.currentSrc ||
+         entry!==previews.get(cardArea(v)) || entry.article!==v.closest('article') || entry.page!==location.href ||
+         entry.post!==binding.xPost || entry.poster!==binding.poster || entry.ordinal!==binding.ordinal ||
+         !v.isConnected || protectedVideo(v) || movingTimeline(v) || entry.start!==loadTimes.get(v)-performance.timeOrigin)return;
+      return playedSegments({...entry,includeAudio:true,end:performance.now()}) || entry.early;
+    };
     globalThis.videoPocketPlayedCover=target=>{
       let entry=target?.area ? previews.get(target.area) : undefined;
       if(!entry){
@@ -707,7 +715,7 @@
       return;
     }
     if (message?.type === 'VP_CONFIRM_PLAYER') {
-      if(scrolledXPlayer(message)){respond({ok:false,scrolledPlayer:true});return;}
+      if(scrolledXPlayer(message)){respond({ok:false,scrolledPlayer:true,played:xPlayerClicks.get(message.attemptId).played});return;}
       const videos = [];
       videosIn(document, videos);
       const same = videos.filter(v => {
@@ -1019,7 +1027,8 @@
     const invalidate=()=>xPlayerClicks.delete(attempt.id);
     for(const type of ['loadstart','emptied','encrypted'])video.addEventListener(type,invalidate);
     xPlayerClicks.set(attempt.id,{video,article,area,thumb,thumbSrc:thumb?.src,thumbSet:thumb?.srcset,poster:video.poster,
-      src:video.getAttribute('src'),stamp,binding,page:location.href,at:performance.now(),scroll:xScroll});
+      src:video.getAttribute('src'),stamp,binding,page:location.href,at:performance.now(),scroll:xScroll,
+      played:stamp.url.startsWith('blob:')?globalThis.videoPocketClickedHls?.(video,binding):undefined});
     return ()=>{invalidate();for(const type of ['loadstart','emptied','encrypted'])video.removeEventListener(type,invalidate);};
   }
   function scrolledXPlayer(m){

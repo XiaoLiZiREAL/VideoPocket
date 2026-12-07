@@ -1080,17 +1080,18 @@ async function savePublicXCard(msg,sender,hasObservedFile=false,playingFile,scro
     attemptId:msg.attemptId,playerSrc:msg.playerSrc,poster:msg.poster,ordinal:msg.ordinal,...(sole && {solePlayer:true})},{documentId:sender.documentId}).catch(()=>null);
   const changed={ok:true,playerChanged:true,message:'帖子或视频已切换，请在想保存的画面上再点一次。'};
   // After scrolling, only the original public attachment or the exact
-  // progressive file bound to this player at click time may be saved.
+  // file or verified playlist bound to this player at click time may be saved.
   const removed=r=>!!poster?.asset && (msg.type==='PAGE_X_FEED_COVER'?r?.scrolledAway===true:r?.scrolledPlayer===true);
   const lookupConfirm=async()=>{const r=await confirm();return {ok:!!r?.ok || removed(r)};};
   const first=await confirm();if((scrolledOnly || !first?.ok) && !removed(first))return changed;
   const preview=msg.type==='PAGE_X_FEED_COVER' && xPlayedCoverFile(first.played,msg.poster);
   const stream=msg.type==='PAGE_X_FEED_COVER' && xPlayedCoverHls(first.played,msg.poster);
   const direct=playingFile && msg.type==='PAGE_SAVE' && msg.url===msg.playerSrc && msg.url===playingFile.url && xPlaybackFile(msg.url,msg.poster);
+  const mse=msg.type==='PAGE_SAVE_CURRENT' && poster?.asset && msg.playerSrc?.startsWith('blob:'+new URL(sender.url).origin+'/');
   let item,official,temporary=false,usePreview=false,unavailableRead=false;
   try {
     await ensureEngine();
-    const {source,temporary:unavailable}=await engine('publicXSource',{postId:msg.xPost,hasObservedFile,...((preview || stream || direct) && {recoverCover:true})});
+    const {source,temporary:unavailable}=await engine('publicXSource',{postId:msg.xPost,hasObservedFile,...((preview || stream || direct || mse) && {recoverCover:true})});
     if(unavailable===true)temporary=true;
     else item=await readOnXClick(()=>sole && !numbered?readXSolePlayerVideo(msg.xPost,source):
       numbered?readXNumberedCard(msg.xPost,source,msg.ordinal,msg.poster):readXCardVideo(msg.xPost,source,msg.poster),lookupConfirm);
@@ -1121,6 +1122,16 @@ async function savePublicXCard(msg,sender,hasObservedFile=false,playingFile,scro
   }
   if(!item){
     const last=await confirm();
+    const played=temporary && mse && removed(last) && xPlayedCoverHls(last.played,msg.poster);
+    if(played){
+      const match=await engine('matchManifest',{kind:'hls',...played,anonymous:true,xPlaybackStart:true});
+      if(!match.matched || match.protected || match.incompatible)return changed;
+      const final=await confirm(),again=removed(final) && xPlayedCoverHls(final.played,msg.poster);
+      if(!again || again.url!==played.url || again.duration!==played.duration || JSON.stringify(again.evidence)!==JSON.stringify(played.evidence))return changed;
+      const saved=await beginXSegments({tabId,url:played.url,title:'X '+msg.xPost+' · '+played.asset.split('/')[1],
+        queueAsset:played.asset,owner:{documentId:sender.documentId,attemptId:msg.attemptId},linkScope:sender.tab.incognito?'private':'normal'});
+      return {ok:true,...saved,message:saved.queued?'已排队，前一条保存后会自动下载。':'正在保存刚才播放的分段视频。'};
+    }
     if(temporary && direct && removed(last)){
       const size=direct.width+'×'+direct.height,title='X '+msg.xPost+(numbered?' 第 '+msg.ordinal+' 段':'');
       const id=await browserDownload(tabId,direct.url,title,'mp4',false,undefined,'帖子信息暂时不可用，保存的是刚才播放的 '+size+' MP4。',

@@ -267,8 +267,8 @@ function segmentPlan(lines, base, live) {
   return {init, segments, duration, targetDuration, sequence, ended:lines.includes('#EXT-X-ENDLIST')};
 }
 
-async function readPlaylist(url, {signal, credentialOrigin, cache}) {
-  const { bytes, finalUrl } = await readBytes(url, {signal, limit: MAX_PLAYLIST, credentialOrigin, cache});
+async function readPlaylist(url, {signal, credentialOrigin, cache},exactPublicUrl=false) {
+  const { bytes, finalUrl } = await readBytes(url, {signal, limit: MAX_PLAYLIST, credentialOrigin, cache,exactPublicUrl});
   const lines = new TextDecoder().decode(bytes).split(/\r?\n/).map(line => line.trim()).filter(Boolean);
   if (lines[0] !== '#EXTM3U') throw unsupported('网站返回的内容不是 HLS 播放列表');
   if (lines.some(line => line.startsWith('#EXT-X-SESSION-KEY:') ||
@@ -745,6 +745,29 @@ export async function matchHlsEvidence(url, evidence, duration, signal, ranges, 
   const options = {signal, selectedUrl:selected, credentialOrigin: anonymous?null:new URL(selected).origin, liveObservations, cctvPlayer, onLiveEdge,
     cache: liveObservations ? 'no-store' : undefined};
   return matchesPlaylist(await readPlaylist(selected, options), evidence, duration, ranges, options, readPlaylist);
+}
+
+// At playback start X may have delivered one picture fragment and one audio
+// fragment. Check both first fragments against the exact declared VOD pair.
+export async function matchXPlaybackStart({url,asset,evidence,duration},signal){
+  if(!Number.isFinite(duration) || duration<=0 || !/^(?:ext_tw_video|amplify_video)\/\d{1,22}$/.test(asset) ||
+     !Array.isArray(evidence) || evidence.length>64)return false;
+  const path='https://video.twimg.com/'+asset+'/',u=new URL(url);
+  if(!u.href.startsWith(path) || !/^(?:pu\/)?pl\/[\w-]+\.m3u8$/.test(u.pathname.slice(asset.length+2)) || u.hash)return false;
+  const seen=new Set(evidence.map(e=>e.url));
+  if(!seen.has(url) || [...seen].some(s=>typeof s!=='string' || !s.startsWith(path)))return false;
+  const options={signal};
+  const master=await readPlaylist(url,options,true);
+  const pairs=variants(master.lines,master.finalUrl).filter(v=>v.audioUrl && v.url!==v.audioUrl && seen.has(v.url) && seen.has(v.audioUrl));
+  if(pairs.length!==1)return false;
+  const tracks=await Promise.all([pairs[0].url,pairs[0].audioUrl].map(async address=>{
+    const list=await readPlaylist(address,options,true);return mediaPlan(list.lines,list.finalUrl);
+  }));
+  return tracks.every((t,i)=>{
+    const first=t.segments[0],prefix=path+(u.pathname.slice(asset.length+2).startsWith('pu/')?'pu/':'')+(i?'aud/':'vid/');
+    return t.init && !first.range && first.url.startsWith(prefix) && first.url.split('?',1)[0].endsWith('.m4s') &&
+      seen.has(first.url) && Math.abs(duration-t.duration)<=Math.min(3,Math.max(.6,duration*.01));
+  });
 }
 
 export async function matchMangoFragment(url, playing, duration, signal) {

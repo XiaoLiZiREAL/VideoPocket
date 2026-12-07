@@ -8,7 +8,7 @@ import {saveDouyinPost} from './douyin.mjs';
 import {listenForPages} from './page-lookup.mjs';
 const takeResponse=listenForPages();
 import {waitForPublicPlayer} from './x-public-player.mjs';
-import {saveHls,saveXHigherPair, matchHlsEvidence, matchHlsGroup, checkHlsCompatibility} from './hls.mjs';
+import {saveHls,saveXHigherPair, matchHlsEvidence, matchHlsGroup, matchXPlaybackStart, checkHlsCompatibility} from './hls.mjs';
 import {saveDash, saveDeclaredPair, canReadDeclaredPair, matchDashEvidence} from './dash.mjs';
 import {TabRecording,createRecordingSink} from './tab-recording.mjs';
 import {readTikTokFile,saveTikTokShare} from './tiktok.mjs';
@@ -356,7 +356,7 @@ function startAssembly({tabId, resultTabId, helperToken, title, url, kind, pair,
   return {acceptedId:job.progress.id,queued};
 }
 
-async function matchManifest({kind, url, evidence, duration, compatibilityOnly, hlsGroup, liveTimeline, cctvPlayer, collectEdges,anonymous}) {
+async function matchManifest({kind, url, evidence, duration, compatibilityOnly, hlsGroup, liveTimeline, cctvPlayer, collectEdges,anonymous,xPlaybackStart,asset}) {
   const match = kind === 'dash' ? matchDashEvidence : matchHlsEvidence;
   try {
     if (compatibilityOnly) {
@@ -377,7 +377,9 @@ async function matchManifest({kind, url, evidence, duration, compatibilityOnly, 
     if (kind === 'hls' && hlsGroup) {
       return {root: await matchHlsGroup(hlsGroup, urls, duration, AbortSignal.timeout(6500), ranges, liveObservations, cctvPlayer, onEdge), edges};
     }
-    return {matched: await match(url, urls, duration, AbortSignal.timeout(4500), ranges, liveObservations, cctvPlayer, onEdge,anonymous===true), edges};
+    const matched=await match(url, urls, duration, AbortSignal.timeout(4500), ranges, liveObservations, cctvPlayer, onEdge,anonymous===true);
+    return {matched:matched || (xPlaybackStart===true && anonymous===true && kind==='hls' && !liveObservations &&
+      await matchXPlaybackStart({url,asset,evidence,duration},AbortSignal.timeout(6500))),edges};
   } catch (error) {
     return {matched: false, protected: !compatibilityOnly && error.name === 'NotAllowedError', incompatible: error.name === 'IncompatibleMediaError'};
   }
