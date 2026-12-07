@@ -160,12 +160,24 @@
           Math.min(box.right, card.box.right) - Math.max(box.left, card.box.left) > 1 &&
           Math.min(box.bottom, card.box.bottom) - Math.max(box.top, card.box.top) > 1)) cards.delete(index);
     }
+    if(!cards.size && !videos.length && items.length===1 && items[0].pollVideo){
+      const articles=document.querySelectorAll('article');
+      const article=articles.length===1 && articles[0];
+      if(!article || article.closest('[hidden],[inert],[aria-hidden="true"]'))return cards;
+      const texts=article.querySelectorAll('[data-testid="tweetText"]'),times=article.querySelectorAll('a[href] time');
+      const surface=texts.length===1 && texts[0],link=times.length===1 && times[0].closest('a');
+      if(surface && !surface.closest('a,button,[hidden],[inert],[aria-hidden="true"]') && visible(surface) &&
+         link && visible(link) && /^https:\/\/(?:x|twitter)\.com$/.test(link.origin) &&
+         new RegExp('^/(?:[a-zA-Z0-9_]{1,15}|i/web)/status/'+postId+'/?$').test(link.pathname))
+        cards.set(items[0].index,{item:items[0],surface,img:link,poll:true});
+    }
     return cards;
   }
 
   function stillOnCard(state, card) {
     if (!card || card.img !== state.img || card.surface !== state.surface || !state.button.isConnected) return false;
     const rect = state.button.getBoundingClientRect();
+    if(card.poll)return state.button.previousElementSibling===card.surface && visible(state.button) && rect.width>0 && rect.height>0;
     const box = card.box;
     return rect.width > 0 && rect.height > 0 && rect.left >= box.left && rect.right <= box.right &&
       rect.top >= box.top && rect.bottom <= box.bottom;
@@ -197,7 +209,7 @@
       label('正在获取');
       try {
         const result = await chrome.runtime.sendMessage({type:'PAGE_X_WIDGET_SAVE', source,
-          index:item.index, mediaId:item.mediaId, poster:item.poster, attemptId,...(card.watch && {soleAttachment:true})});
+          index:item.index, mediaId:item.mediaId, poster:item.poster, attemptId,...(card.watch && {soleAttachment:true}),...(card.poll && {pollVideo:true})});
         if (!result?.ok || !(Number.isInteger(result.id) || result.jobId)) throw Error(result?.error || '下载未开始，请重试');
         if(!state.result){
           label(result.queued?'已排队':'已开始下载');
@@ -219,7 +231,9 @@
       if (event.isTrusted) void state.save();
     });
     resize.observe(surface);
-    document.body.append(button);
+    if(card.poll){
+      button.style.position='relative';button.style.alignSelf='flex-start';button.style.margin='4px 0';surface.after(button);
+    }else document.body.append(button);
     return state;
   }
 
@@ -228,7 +242,8 @@
     const cards = currentCards();
     for (const [index, state] of controls) {
       const card = cards.get(index);
-      if (card?.img === state.img && card.surface === state.surface && state.button.isConnected) continue;
+      if (card?.img === state.img && card.surface === state.surface && state.button.isConnected &&
+          (!card.poll || state.button.previousElementSibling===card.surface)) continue;
       resize.unobserve(state.surface);
       state.button.remove();
       controls.delete(index);
@@ -236,6 +251,7 @@
     for (const [index, card] of cards) {
       if (!card) continue;
       if (!controls.has(index)) controls.set(index, createControl(card));
+      if(card.poll)continue;
       const {button} = controls.get(index);
       button.style.right = Math.round(innerWidth - card.box.right + 5) + 'px';
       button.style.top = Math.round(card.box.top + 5) + 'px';

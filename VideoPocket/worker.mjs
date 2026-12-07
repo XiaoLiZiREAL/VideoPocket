@@ -1008,6 +1008,13 @@ async function beginXSegments({tabId,url,title,owner,linkScope,queueAsset}){
 const startXSegments=recoveryStarter(chrome.storage.session,async request=>(await beginXSegments(request)).jobId);
 
 async function downloadXItem(tabId,item,owner,preferHls=false,retryOf,higher,confirm){
+  if(item.pollMap && item.kind==='hls' && !preferHls){
+    try{
+      await ensureEngine();
+      const {file}=await engine('pollFile',{map:item.pollMap,id:item.mediaId});
+      if(file){item={...item,...file,kind:'mp4'};higher=await inspectXQuality(item);}
+    }catch{/* The poll also declares its own independent HLS source. */}
+  }
   const title='X '+item.postId+' 第 '+(item.index+1)+' 段';
   const xRecovery=item.hlsUrl?{tabId,url:item.hlsUrl,title,owner,queueAsset:item.queueAsset,linkScope:(await chrome.tabs.get(tabId)).incognito?'private':'normal'}:null;
   const changed={ok:true,playerChanged:true,message:'帖子或视频已切换，请在想保存的画面上再点一次。'};
@@ -1039,7 +1046,7 @@ async function handleXWidget(msg, sender) {
   if (!documentId || !Number.isInteger(frameId) || !Number.isInteger(tab?.id)) throw new Error('这张 X 视频卡片已关闭。');
   if (msg.type === 'PAGE_X_WIDGET_LIST') {
     const items = await readXWidgetItems(sender.url, msg.source, msg.retry === true);
-    return {ok:true, items:items.map(({index,mediaId,poster,label,detail,soleAttachment,linkedCover}) => ({index,mediaId,poster,label,detail,...(soleAttachment && {soleAttachment:true}),...(linkedCover && {linkedCover:true})}))};
+    return {ok:true, items:items.map(({index,mediaId,poster,label,detail,soleAttachment,linkedCover,pollVideo}) => ({index,mediaId,poster,label,detail,...(soleAttachment && {soleAttachment:true}),...(linkedCover && {linkedCover:true}),...(pollVideo && {pollVideo:true})}))};
   }
   if (!Number.isSafeInteger(msg.index) || msg.index < 0 || !/^[0-9a-f]{32}$/.test(msg.attemptId || '') ||
       typeof msg.mediaId !== 'string' || typeof msg.poster !== 'string') throw new Error('请再点一次想下载的视频。');
@@ -1055,7 +1062,7 @@ async function handleXWidget(msg, sender) {
     };
     const items=await readOnXClick(()=>readXWidgetItems(sender.url,msg.source,true),confirm);
     const item=items.find(i=>i.index===msg.index && i.mediaId===msg.mediaId && i.poster===msg.poster);
-    if(!item || (msg.soleAttachment && !item.soleAttachment))throw Error('这段视频已变化，请刷新页面后重试。');
+    if(!item || (msg.soleAttachment && !item.soleAttachment) || (msg.pollVideo && !item.pollVideo))throw Error('这段视频已变化，请刷新页面后重试。');
     const higher=await inspectXQuality(item);
     return await downloadXItem(tab.id,item,{documentId,attemptId:msg.attemptId},false,undefined,higher,confirm);
   } finally { starting.delete(lock); }

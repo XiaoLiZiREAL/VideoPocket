@@ -108,8 +108,29 @@ export async function readOnXClick(read,confirm){
 // Use the declared layout. Destination links and unreferenced media are
 // unrelated to the clicked cover and must never supply a download URL.
 const cardPost=Symbol('X card');
+function pollSource(post,item){
+  if(!item || post?.[cardPost]!=='poll')return item;
+  const field=post.card.binding_values.player_stream_url;
+  const match=/^https:\/\/video\.twimg\.com\/(ext_tw_video|amplify_video)\/vmap\/(\d{1,22})\.vmap$/.exec(field?.type==='STRING' && field.string_value);
+  return match && match[2]===item.mediaId && item.hlsUrl?.startsWith('https://video.twimg.com/'+match[1]+'/'+item.mediaId+'/')?
+    {...item,pollMap:field.string_value}:item;
+}
+function withPollMedia(post){
+  const fields=post.card.binding_values;
+  const val=k=>fields?.[k]?.type==='STRING' && fields[k].string_value;
+  const id=val('player_content_id'),url=val('player_hls_url');
+  const m=typeof url==='string' && /^https:\/\/video\.twimg\.com\/(amplify_video|ext_tw_video)\/(\d{1,22})\/(?:pu\/)?pl\/[\w-]+\.m3u8(?:\?tag=\d{1,10})?$/.exec(url);
+  const img=fields?.player_image,poster=img?.type==='IMAGE' && widgetPoster(img.image_value?.url);
+  if(!m || m[2]!==id || !poster || (poster.asset && poster.asset!==m[1]+'/'+id))return post;
+  const seconds=val('content_duration_seconds');
+  const info={variants:[{content_type:'application/x-mpegURL',url}]};
+  if(typeof seconds==='string' && /^\d{1,6}$/.test(seconds))info.duration_millis=Number(seconds)*1000;
+  return {...post,[cardPost]:'poll',mediaDetails:[{type:'video',id_str:id,media_url_https:poster.url,video_info:info}]};
+}
 function withCardMedia(post){
-  if(post.mediaDetails!==undefined || post.video || post.card?.name!=='unified_card')return post;
+  if(post.mediaDetails!==undefined || post.video)return post;
+  if(/^poll[234]choice_video$/.test(post.card?.name))return withPollMedia(post);
+  if(post.card?.name!=='unified_card')return post;
   const raw=post.card.binding_values?.unified_card?.string_value;
   if(typeof raw!=='string')return post;
   let card;try{card=JSON.parse(raw);}catch{return post;}
@@ -191,14 +212,15 @@ function describeVideos(post, postId, onlyVideo, fromPost=false) {
     const durationLabel = seconds ? Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0') : '';
     const dimensions = item.width && item.height ? item.width + '×' + item.height : '';
     const detail = [durationLabel,dimensions,item.kind==='hls'?'分段视频':'MP4'].filter(Boolean).join(' · ');
-    return {...item, label, detail, onlyVideo, videoOrder};
+    return {...pollSource(post,item), label, detail, onlyVideo, videoOrder};
   });
 }
 
 export async function readXWidgetItems(frameUrl, source, revalidate = false) {
   const post = await readWidgetPost(frameUrl,source,revalidate);
   const items=describeVideos(post,widgetPost(frameUrl),countVideos(post) === 1);
-  if(post?.[cardPost] && post.mediaDetails.length===1 && items.length===1)items[0].linkedCover=true;
+  if(post?.[cardPost]===true && post.mediaDetails.length===1 && items.length===1)items[0].linkedCover=true;
+  if(post?.[cardPost]==='poll' && !post.quoted_tweet && items.length===1)items[0].pollVideo=true;
   if(!post?.quoted_tweet && post?.mediaDetails?.length===1 && items.length===1)
     items[0].soleAttachment=true;
   return items;
@@ -277,7 +299,7 @@ export async function readXCardVideo(postId,source,poster,signal) {
   const {entry,index}=candidates[0];
   const id=entry===post ? postId : entry.id_str ?? String(entry.id);
   if(entry!==post && id===postId)return null;
-  return xWidgetItems(entry,id).find(item=>item.index===index) || null;
+  return pollSource(entry,xWidgetItems(entry,id).find(item=>item.index===index)) || null;
 }
 
 export async function readXSolePlayerVideo(postId,source){
