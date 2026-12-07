@@ -3,6 +3,15 @@
   globalThis.__videoPocketXFeedCover=true;
   const marker='[data-testid="videoPlayer"],[data-testid="videoComponent"]';
   const requests=new Map();
+  // Store only card identifiers and outcomes, never DOM nodes from a scrolled feed.
+  const receipts=new Map();
+  const key=t=>JSON.stringify([t.xPost,t.poster,t.ordinal]);
+  function paintResult(record){
+    if(!record?.message || !button)return false;
+    button.textContent=record.failed?'重试下载':'已保存';button.title=record.message;
+    if(record.failed && !requests.has(record.id))button.disabled=false;
+    return true;
+  }
   let shown,host,button,epoch=0,hideTimer,pointer,frame=0;
   function poster(img){
     try{
@@ -49,6 +58,7 @@
     const r=target.img.getBoundingClientRect();host.style.left=Math.max(0,r.left+8)+'px';host.style.top=Math.max(0,r.top+8)+'px';
     const shadow=host.attachShadow({mode:'closed'});
     button=document.createElement('button');button.type='button';button.textContent=target.ordinal?'下载第 '+target.ordinal+' 段':'下载视频';
+    paintResult(receipts.get(key(target)));
     button.style.cssText='border:1px solid #fff8;border-radius:16px;background:#18232c;color:white;padding:6px 12px;font:600 13px/18px system-ui;cursor:pointer;box-shadow:0 1px 5px #0005';
     host.addEventListener('pointerenter',()=>clearTimeout(hideTimer));
     host.addEventListener('pointerleave',later);
@@ -58,11 +68,15 @@
       const now=target.img.getBoundingClientRect();
       if(Math.abs(now.left-r.left)>3 || Math.abs(now.top-r.top)>3){remove();return;}
       const id=crypto.randomUUID().replaceAll('-',''),v=epoch;requests.set(id,target);button.disabled=true;button.textContent='正在查找…';
+      const k=key(target),record={id};receipts.delete(k);receipts.set(k,record);
+      if(receipts.size>64)receipts.delete(receipts.keys().next().value);
+      button.title='';
       try{
         const reply=await chrome.runtime.sendMessage({type:'PAGE_X_FEED_COVER',xPost:target.xPost,poster:target.poster,ordinal:target.ordinal,attemptId:id});
-        if(epoch===v)button.textContent=(Number.isInteger(reply?.id) || reply?.jobId)?'已开始下载':reply?.playerChanged?'视频已切换，请重新点选':'请播放后重试';
+        record.accepted=Number.isInteger(reply?.id) || !!reply?.jobId;
+        if(epoch===v && !paintResult(record))button.textContent=(Number.isInteger(reply?.id) || reply?.jobId)?'已开始下载':reply?.playerChanged?'视频已切换，请重新点选':'请播放后重试';
       }catch{if(epoch===v)button.textContent='请播放后重试';}
-      finally{requests.delete(id);if(epoch===v){clearTimeout(hideTimer);hideTimer=setTimeout(remove,1800);}}
+      finally{requests.delete(id);if(epoch===v){button.disabled=!!record.accepted && !record.failed;clearTimeout(hideTimer);hideTimer=setTimeout(remove,1800);}}
     });
     shadow.append(button);document.documentElement.append(host);
   }
@@ -90,8 +104,16 @@
     if(host)remove();
     if(pointer && !frame)frame=requestAnimationFrame(()=>{frame=0;if(pointer)hover(document.elementFromPoint(...pointer));});
   },{capture:true,passive:true});
-  addEventListener('resize',remove);addEventListener('pagehide',()=>{pointer=null;requests.clear();remove();});
+  addEventListener('resize',remove);addEventListener('pagehide',()=>{pointer=null;requests.clear();receipts.clear();remove();});
   chrome.runtime.onMessage.addListener((m,_s,reply)=>{
+    if(m?.type==='VP_X_FILE_RESULT' && _s?.id===chrome.runtime.id){
+      for(const [k,r] of receipts)if(r.id===m.attemptId){
+        r.message=m.message;r.failed=m.failed;
+        if(shown && key(shown)===k && same(shown,identify(shown.img)))paintResult(r);
+        break;
+      }
+      return;
+    }
     if(m?.type!=='VP_CONFIRM_X_COVER')return;
     const target=requests.get(m.attemptId);
     reply({ok:!!target && target.xPost===m.xPost && target.poster===m.poster && target.ordinal===m.ordinal && same(target,identify(target.img,false))});

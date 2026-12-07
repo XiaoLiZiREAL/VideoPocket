@@ -181,13 +181,16 @@
       }
       const attemptId = crypto.randomUUID().replaceAll('-', '');
       state.attemptId = attemptId;
+      state.latestId=attemptId;state.result=null;
       label('正在获取');
       try {
         const result = await chrome.runtime.sendMessage({type:'PAGE_X_WIDGET_SAVE', source,
           index:item.index, mediaId:item.mediaId, poster:item.poster, attemptId,...(card.watch && {soleAttachment:true})});
         if (!result?.ok || !(Number.isInteger(result.id) || result.jobId)) throw Error(result?.error || '下载未开始，请重试');
-        label('已开始下载');
-        button.title = result.jobId?'打开视频口袋查看分段下载进度':'按 Ctrl+J 查看下载进度';
+        if(!state.result){
+          label('已开始下载');
+          button.title = result.jobId?'打开视频口袋查看分段下载进度':'按 Ctrl+J 查看下载进度';
+        }
         return result;
       } catch (error) {
         label('重试下载');
@@ -195,9 +198,10 @@
         return {ok:false, error:error.message};
       } finally {
         state.attemptId = null;
-        setTimeout(() => { if (button.isConnected && !state.attemptId && button.textContent === '已开始下载') label('下载视频'); }, 2600);
+        setTimeout(() => { if (button.isConnected && state.latestId===attemptId && !state.result && button.textContent === '已开始下载') label('下载视频'); }, 2600);
       }
     };
+    state.finished=m=>{state.result=m.message;label(m.failed?'重试下载':'已保存');button.title=m.message;};
     button.addEventListener('click', event => {
       event.stopPropagation();
       if (event.isTrusted) void state.save();
@@ -249,7 +253,9 @@
   addEventListener('online', retryVisible);
   chrome.runtime.onMessage.addListener((message, sender, respond) => {
     if (sender.id !== chrome.runtime.id) return;
-    if (message?.type === 'VP_CAPTURE_HUD') {
+    if(message?.type==='VP_X_FILE_RESULT'){
+      for(const [index,state] of controls)if(state.latestId && state.latestId===message.attemptId && stillOnCard(state,currentCards().get(index)))state.finished(message);
+    }else if (message?.type === 'VP_CAPTURE_HUD') {
       ++hudVersion;
       hidden = !!message.hidden;
       render();

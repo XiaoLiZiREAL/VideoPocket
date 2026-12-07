@@ -17,7 +17,7 @@ import {findMangoPlayback,getMedia, installDiscovery, savePageBlob, setCaptureHu
 import {matchMangoFragment} from "./hls.mjs";
 import {resolveBiliShare} from './bili-share.mjs';
 import {biliPage,biliTargetMatches,getBiliMedia,readBiliPageRange,releaseBiliRead} from "./bili.mjs";
-import {isXPlayerFrame,widgetPoster,xProgressiveFile,xPlaybackFile,withXPlaybackFile,xQueuedAsset} from "./x-player.mjs";
+import {isXPlayerFrame,widgetPoster,xProgressiveFile,xGifAsset,xPlaybackFile,withXPlaybackFile,xQueuedAsset} from "./x-player.mjs";
 import {parseXUserLink, readXCardVideo, readXSolePlayerVideo, readXNumberedCard, readXPostLinkItems, readXWidgetItems, saveWidgetPopupChoice, widgetPopupChoices} from "./x-widget-source.mjs";
 import {resolveTikTokFile,tikTokPostLink} from "./tiktok.mjs";
 import {bindBlueskyVideo, resolveBlueskyFile, blueskyPostLink, resolveBlueskyPost} from "./bsky.mjs";
@@ -169,6 +169,12 @@ async function offerAfterFailure(tabId, owner) {
     {documentId:owner.documentId}).catch(() => {});
 }
 
+async function xFileResult(task,message,failed){
+  if(!task.xNativeFile || !task.owner?.documentId || !task.owner.attemptId)return;
+  await chrome.tabs.sendMessage(task.tabId,{type:'VP_X_FILE_RESULT',attemptId:task.owner.attemptId,message,failed},
+    {documentId:task.owner.documentId}).catch(()=>{});
+}
+
 async function finishDownload(id) {
   // A completion event may arrive during the initial "still in progress"
   // lookup. Queue a fresh lookup so that the last event always takes effect.
@@ -186,8 +192,8 @@ async function finishDownload(id) {
       }
       return;
     }
-    const recovery=xRecoveryAction(task,download);
-    if(recovery && await startXSegments.has(id)){
+    const recovery=wrongType?null:xRecoveryAction(task,download);
+    if(recovery && task.xRecovery && await startXSegments.has(id)){
       await chrome.storage.session.remove(key);
       return;
     }
@@ -199,32 +205,61 @@ async function finishDownload(id) {
       void finishDownload(id).catch(console.error);
       return;
     }
-    if (!recovery && !task.rejectedType && download?.state === "interrupted" && download.canResume && download.error !== "USER_CANCELED") {
+    if (!recovery && !task.rejectedType && !wrongType && download?.state === "interrupted" && download.canResume && !['USER_CANCELED','FILE_NO_SPACE','FILE_ACCESS_DENIED'].includes(download.error)) {
       await notice(task.tabId, "下载已中断。可在浏览器下载记录中继续，请先保持浏览器打开。", true, id, task.jobId, task.linkScope);
       if (task.owner && !task.offered && /^(?:NETWORK_|SERVER_)/.test(download.error || "")) {
         await chrome.storage.session.set({[key]:{...task,offered:true}});
-        await offerAfterFailure(task.tabId,task.owner);
+        if(task.xNativeFile)await xFileResult(task,'下载中断，可在浏览器下载记录里继续',true);
+        else await offerAfterFailure(task.tabId,task.owner);
       }
       return;
     }
+    if(recovery==='restart'){
+      const [current]=await chrome.downloads.search({id});
+      if(xRecoveryAction(task,current)!=='restart' || current.url!==download.url || current.finalUrl!==download.finalUrl){
+        void finishDownload(id).catch(console.error);return;
+      }
+    }
     try {
-      if (task.rejectedType || (download?.state === "complete" && wrongType)) {
+      if (task.rejectedType || wrongType) {
         await notice(task.tabId, "网站返回了网页，视频保存失败。", true, id, task.jobId, task.linkScope);
-        await offerAfterFailure(task.tabId,task.owner);
+        if(task.xNativeFile)await xFileResult(task,'网站返回了网页，视频未保存',true);
+        else await offerAfterFailure(task.tabId,task.owner);
       } else if (download?.state === "complete") {
+        if(Number.isInteger(task.xReplaces)){
+          const [prior]=await chrome.downloads.search({id:task.xReplaces});
+          if(prior?.state==='interrupted' && prior.url===download.url && prior.byExtensionId===chrome.runtime.id)
+            await chrome.downloads.cancel(prior.id).catch(()=>{});
+        }
         const message = "已保存到下载文件夹";
         await notice(task.tabId, task.warning ? message + "。" + task.warning : message, false, id, task.jobId, task.linkScope);
+        await xFileResult(task,message,false);
+      } else if(recovery==='restart' && (xProgressiveFile(download.url) || xGifAsset(download.url)) &&
+          (!download.finalUrl || download.finalUrl===download.url) && (!download.incognito || chrome.extension?.inIncognitoContext)){
+        // Chromium may still show interrupted after downloads.resume returns.
+        // Allow one fresh GET for the same complete file.
+        await chrome.storage.session.set({[key]:{...task,xRestarted:true}});
+        try{
+          await browserDownload(task.tabId,download.url,task.xName,'mp4',false,task.jobId,task.warning,task.owner,task.linkScope,undefined,id);
+        }catch{
+          await notice(task.tabId,'这条 X 视频重新下载失败，请回到视频上重试。',true,id,task.jobId,task.linkScope);
+          await xFileResult(task,'重新下载失败，请重试',true);
+        }
       } else if(recovery==='segments'){
         try{
           const jobId=await startXSegments(id,task.xRecovery);
           await notice(task.tabId,'MP4 下载中断，已改用同一段视频的分段片源。',false,null,jobId,task.xRecovery.linkScope);
-        }catch(e){await notice(task.tabId,'MP4 下载中断，分段下载未启动。'+(e.message || '请稍后重试。'),true,id,undefined,task.xRecovery.linkScope);}
+        }catch(e){await notice(task.tabId,'MP4 下载中断，分段下载未启动。'+(e.message || '请稍后重试。'),true,id,undefined,task.xRecovery.linkScope);await xFileResult(task,'下载中断，请重试',true);}
       } else {
         const message = download?.error === "USER_CANCELED" ? "下载已取消"
+          : download?.error === "FILE_NO_SPACE" ? "下载文件夹所在的磁盘空间不足。请腾出空间或更换下载文件夹后重试。"
+          : download?.error === "FILE_ACCESS_DENIED" ? "浏览器无法写入下载文件夹。请选择可写入的下载位置后重试。"
+          : task.xNativeFile ? "这条 X 视频下载中断。请在原视频上再点一次下载。"
           : task.blob ? "成品保存失败，请检查下载文件夹和磁盘空间后重新保存。"
           : "下载中断，可在浏览器下载记录中重试，也可以录制。";
         await notice(task.tabId, message, true, id, task.jobId, task.linkScope);
-        if (!task.offered && /^(?:NETWORK_|SERVER_)/.test(download?.error || "")) await offerAfterFailure(task.tabId,task.owner);
+        if(task.xNativeFile)await xFileResult(task,message,true);
+        else if (!task.offered && /^(?:NETWORK_|SERVER_)/.test(download?.error || "")) await offerAfterFailure(task.tabId,task.owner);
       }
     } finally {
       await release(task.blob);
@@ -242,12 +277,13 @@ chrome.downloads.onChanged.addListener(delta => {
 });
 chrome.downloads.onErased.addListener(id => { finishDownload(id).finally(()=>chrome.storage.session.remove('xRetry:'+id)).catch(console.error); });
 
-async function browserDownload(tabId, url, title, ext, blob = false, jobId, warning, owner, linkScope,xRecovery) {
+async function browserDownload(tabId, url, title, ext, blob = false, jobId, warning, owner, linkScope,xRecovery,xReplaces) {
   const args = {url, conflictAction: "uniquify", saveAs: false};
   if (/^[a-z0-9]{1,8}$/i.test(ext)) args.filename = filename(title, ext.toLowerCase());
   const id = await chrome.downloads.download(args);
   await notice(tabId, "正在下载，可在浏览器下载记录中查看进度", false, id, jobId, linkScope);
-  await chrome.storage.session.set({[taskKey(id)]: {tabId, blob: blob ? url : null, jobId, warning, owner, linkScope,...(xRecovery && {xRecovery})}});
+  const xNativeFile=!blob && (xProgressiveFile(url) || xGifAsset(url));
+  await chrome.storage.session.set({[taskKey(id)]: {tabId, blob: blob ? url : null, jobId, warning, owner, linkScope,...(xNativeFile && {xNativeFile:true,xName:args.filename,...(Number.isInteger(xReplaces) && {xRestarted:true,xReplaces})}),...(xRecovery && {xRecovery})}});
   // A small file can finish before the tracking entry is written.
   await finishDownload(id);
   return id;

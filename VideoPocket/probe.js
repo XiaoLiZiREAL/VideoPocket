@@ -533,6 +533,14 @@
       saveBoundVideo(video,stamp.url,stamp.stream,stamp,stamp.xPost).then(r=>respond(r || {error:'播放器已切换，请再点一次。'}),e=>respond({error:e.message})).finally(()=>pendingClicks.delete(video));
       return true;
     }
+    if(message?.type==='VP_X_FILE_RESULT'){
+      const attempt=activeVideo && downloadAttempts.get(activeVideo);
+      if(attempt && attempt.id===message.attemptId && sameVideo(activeVideo,attempt.stamp)){
+        attempt.fileResult=message.message;
+        if(!hudHidden)showMessage(message.message);
+      }
+      return;
+    }
     if (message?.type === 'VP_DOWNLOAD_FAILED') {
       const videos = [];
       videosIn(document,videos);
@@ -541,7 +549,7 @@
         const attempt = downloadAttempts.get(video);
         attempt.failed = true;
         if(/^https:\/\/(?:(?:www|mobile)\.)?(?:x|twitter)\.com$/.test(location.origin)){
-          if(video===activeVideo)showMessage('下载中断了，可以再点一次下载。');
+          if(video===activeVideo && sameVideo(video,attempt.stamp))showMessage('下载中断了，可以再点一次下载。');
           respond({ok:true});return;
         }
         const offered = offerRecording(video,attempt.stamp,true);
@@ -905,7 +913,7 @@
         /^https:\/\/(?:(?:www|mobile)\.)?(?:x|twitter)\.com$/.test(location.origin)?stamp:undefined);
       if (response?.offerPlayerRecording && offerRecording(video,stamp)) return;
       if (video === activeVideo && sameVideo(video,stamp)) {
-        showMessage(response?.message || response?.error || (response?.ok ? '已提交' : '请打开工具栏中的扩展查看'));
+        showMessage(attempt.fileResult || response?.message || response?.error || (response?.ok ? '已提交' : '请打开工具栏中的扩展查看'));
       }
       return response;
   }
