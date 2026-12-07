@@ -96,6 +96,7 @@
       try{
         const reply=await chrome.runtime.sendMessage({type:'PAGE_X_FEED_COVER',xPost:target.xPost,poster:target.poster,ordinal:target.ordinal,attemptId:id});
         record.accepted=Number.isInteger(reply?.id) || !!reply?.jobId;
+        if(!record.accepted && reply?.temporary && reply.error){record.message=reply.error;record.failed=true;}
         if(epoch===v && !paintResult(record))button.textContent=reply?.queued?'已排队':record.accepted?'已开始下载':reply?.playerChanged?'视频已切换，请重新点选':'请播放后重试';
       }catch{if(epoch===v)button.textContent='请播放后重试';}
       finally{requests.delete(id);if(epoch===v){button.disabled=!!record.accepted && !record.failed;clearTimeout(hideTimer);hideTimer=setTimeout(remove,1800);}}

@@ -18,7 +18,7 @@ import {matchMangoFragment} from "./hls.mjs";
 import {resolveBiliShare} from './bili-share.mjs';
 import {biliPage,biliTargetMatches,getBiliMedia,readBiliPageRange,releaseBiliRead} from "./bili.mjs";
 import {isXPlayerFrame,widgetPoster,xProgressiveFile,xGifAsset,xPlaybackFile,withXPlaybackFile,xQueuedAsset} from "./x-player.mjs";
-import {parseXUserLink, readXCardVideo, readXSolePlayerVideo, readXNumberedCard, readXPostLinkItems, readXWidgetItems, saveWidgetPopupChoice, widgetPopupChoices} from "./x-widget-source.mjs";
+import {parseXUserLink, readXCardVideo, readXSolePlayerVideo, readXNumberedCard, readXPostLinkItems, readXWidgetItems, readOnXClick, saveWidgetPopupChoice, widgetPopupChoices} from "./x-widget-source.mjs";
 import {resolveTikTokFile,tikTokPostLink} from "./tiktok.mjs";
 import {bindBlueskyVideo, resolveBlueskyFile, blueskyPostLink, resolveBlueskyPost} from "./bsky.mjs";
 import {bindWeiboPost,saveWeiboFile} from "./weibo.mjs";
@@ -1047,15 +1047,15 @@ async function handleXWidget(msg, sender) {
   if (starting.has(lock)) throw new Error('这段视频正在核对中，请稍后再试。');
   starting.add(lock);
   try {
-    const items = await readXWidgetItems(sender.url, msg.source, true);
-    const item = items.find(i => i.index === msg.index && i.mediaId === msg.mediaId && i.poster === msg.poster);
-    if (!item || (msg.soleAttachment && !item.soleAttachment)) throw new Error('这段视频已变化，请刷新页面后重试。');
     const confirm = async () => {
-      const current=await chrome.tabs.sendMessage(tab.id,{type:'VP_X_WIDGET_CONFIRM',index:item.index,mediaId:item.mediaId,
-        poster:item.poster,attemptId:msg.attemptId},{documentId}).catch(()=>null);
+      const current=await chrome.tabs.sendMessage(tab.id,{type:'VP_X_WIDGET_CONFIRM',index:msg.index,mediaId:msg.mediaId,
+        poster:msg.poster,attemptId:msg.attemptId},{documentId}).catch(()=>null);
       if(!current?.ok)throw Error('视频卡片已切换，请在想下载的那一段上再点一次。');
       return current;
     };
+    const items=await readOnXClick(()=>readXWidgetItems(sender.url,msg.source,true),confirm);
+    const item=items.find(i=>i.index===msg.index && i.mediaId===msg.mediaId && i.poster===msg.poster);
+    if(!item || (msg.soleAttachment && !item.soleAttachment))throw Error('这段视频已变化，请刷新页面后重试。');
     const higher=await inspectXQuality(item);
     return await downloadXItem(tab.id,item,{documentId,attemptId:msg.attemptId},false,undefined,higher,confirm);
   } finally { starting.delete(lock); }
@@ -1074,19 +1074,18 @@ async function savePublicXCard(msg,sender,hasObservedFile=false,playingFile) {
   const changed={ok:true,playerChanged:true,message:'帖子或视频已切换，请在想保存的画面上再点一次。'};
   const first=await confirm();if(!first?.ok)return changed;
   const preview=msg.type==='PAGE_X_FEED_COVER' && xPlaybackFile(first.played,msg.poster);
-  let item,temporary=false,usePreview=false;
+  let item,temporary=false,usePreview=false,unavailableRead=false;
   try {
     await ensureEngine();
     const {source,temporary:unavailable}=await engine('publicXSource',{postId:msg.xPost,hasObservedFile,...(preview && {recoverCover:true})});
     if(unavailable===true)temporary=true;
-    else if(sole && !numbered){
-      item=await readXSolePlayerVideo(msg.xPost,source);
-    }else item=numbered?await readXNumberedCard(msg.xPost,source,msg.ordinal,msg.poster):await readXCardVideo(msg.xPost,source,msg.poster);
+    else item=await readOnXClick(()=>sole && !numbered?readXSolePlayerVideo(msg.xPost,source):
+      numbered?readXNumberedCard(msg.xPost,source,msg.ordinal,msg.poster):readXCardVideo(msg.xPost,source,msg.poster),confirm);
     item=withXPlaybackFile(item,playingFile);
     if(item && item.kind!=='hls' && preview && preview.pixels>item.width*item.height && xPlaybackFile(item.url,msg.poster)){
       item=withXPlaybackFile(item,preview);usePreview=true;
     }
-  } catch(e){temporary=e.temporary===true;}
+  } catch(e){temporary=e.temporary===true;unavailableRead=temporary || Number.isFinite(e.retryMs);}
   if(!item && preview && temporary){
     const last=await confirm();
     if(!last?.ok || last.played!==preview.url)return changed;
@@ -1094,7 +1093,11 @@ async function savePublicXCard(msg,sender,hasObservedFile=false,playingFile) {
     const id=await browserDownload(tabId,preview.url,title,'mp4',false,undefined,undefined,{documentId:sender.documentId,attemptId:msg.attemptId});
     return {ok:true,id,width:preview.width,height:preview.height,message:'已开始下载这张卡片播放过的 '+preview.width+'×'+preview.height+' MP4。'};
   }
-  if(!item){if(!(await confirm())?.ok)return changed;return;}
+  if(!item){
+    if(!(await confirm())?.ok)return changed;
+    if(msg.type==='PAGE_X_FEED_COVER' && unavailableRead)return {ok:false,temporary:true,error:'X 暂时没有返回视频信息，稍后可以直接点「重试下载」。'};
+    return;
+  }
   const owner={documentId:sender.documentId,attemptId:msg.attemptId};
   const confirmFile=usePreview?async()=>{const current=await confirm();return {ok:!!current?.ok && current.played===preview.url};}:confirm;
   return downloadXItem(tabId,item,owner,false,undefined,await inspectXQuality(item),confirmFile);

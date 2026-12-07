@@ -87,6 +87,23 @@ function orderedAttachments(media, postId) {
   });
 }
 
+function retryDelay(header){
+  if(header===null)return 500;
+  const value=header.trim(),ms=/^\d+$/.test(value)?Number(value)*1000:Date.parse(value)-Date.now();
+  return Number.isFinite(ms) && ms<=3000?Math.max(500,ms):undefined;
+}
+
+// Recheck the clicked document after the delay. Each click can make at most
+// one extra request to the exact same official metadata URL.
+export async function readOnXClick(read,confirm){
+  try{return await read();}catch(error){
+    if(!Number.isFinite(error?.retryMs))throw error;
+    await new Promise(done=>setTimeout(done,error.retryMs));
+    if(!(await confirm())?.ok)throw Error('视频卡片已切换，请在想下载的那一段上再点一次。');
+    return read();
+  }
+}
+
 async function readWidgetPost(frameUrl, source, revalidate, cancel) {
   const {postId, url} = widgetRequest(frameUrl, source);
   const controller = new AbortController();
@@ -96,8 +113,8 @@ async function readWidgetPost(frameUrl, source, revalidate, cancel) {
   try {
     const response = await fetch(url, {credentials: 'omit', referrerPolicy: 'no-referrer', redirect: 'error',
       signal, cache: revalidate ? 'no-cache' : 'default'});
-    if([408,502,503,504].includes(response.status) && !response.redirected && (!response.url || response.url===url))
-      throw Object.assign(Error(),{temporary:true});
+    if([408,500,502,503,504].includes(response.status) && !response.redirected && (!response.url || response.url===url))
+      throw Object.assign(Error(),{temporary:response.status!==500,retryMs:retryDelay(response.headers.get('retry-after'))});
     if (response.status !== 200 || response.redirected || (response.url && response.url !== url) || !response.body ||
         !/^application\/json(?:\s*;|$)/i.test(response.headers.get('content-type') || '') ||
         Number(response.headers.get('content-length')) > maxMetadataBytes) throw new Error();
@@ -115,7 +132,8 @@ async function readWidgetPost(frameUrl, source, revalidate, cancel) {
     return matchesPost(post,postId) ? post : null;
   } catch (e) {
     cancel?.throwIfAborted();
-    throw Object.assign(new Error('暂时未能读取 X 提供的视频信息，请稍后重试。'),{temporary:e?.temporary===true || controller.signal.aborted});
+    throw Object.assign(new Error('暂时未能读取 X 提供的视频信息，请稍后重试。'),{temporary:e?.temporary===true || controller.signal.aborted,
+      retryMs:controller.signal.aborted || e instanceof TypeError?500:e?.retryMs});
   } finally {
     clearTimeout(timeout);
     controller.abort();
