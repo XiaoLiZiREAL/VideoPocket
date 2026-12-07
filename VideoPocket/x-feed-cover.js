@@ -216,10 +216,20 @@
     const first=!pointer;pointer=[e.clientX,e.clientY];if(first)hover(e.target);
   },{capture:true,passive:true});
   document.addEventListener('pointerout',e=>{if(!e.relatedTarget)pointer=null;if(host)later();},{capture:true,passive:true});
+  function refreshAtPointer(){
+    if(pointer && !frame)frame=requestAnimationFrame(()=>{frame=0;if(pointer)hover(document.elementFromPoint(...pointer));});
+  }
+  // A timeline can replace a placeholder without another pointerover event.
+  document.addEventListener('load',e=>{
+    const img=e.target;
+    if(!pointer || !(img instanceof HTMLImageElement) || !poster(img) || !img.closest('article'))return;
+    const r=img.getBoundingClientRect(),[x,y]=pointer;
+    if(x>=r.left && x<r.right && y>=r.top && y<r.bottom)refreshAtPointer();
+  },{capture:true,passive:true});
   addEventListener('scroll',e=>{
     if(e?.isTrusted)scrollCount++;
     if(host)remove();
-    if(pointer && !frame)frame=requestAnimationFrame(()=>{frame=0;if(pointer)hover(document.elementFromPoint(...pointer));});
+    refreshAtPointer();
   },{capture:true,passive:true});
   addEventListener('resize',remove);addEventListener('pagehide',()=>{pointer=null;requests.clear();receipts.clear();remove();});
   chrome.runtime.onMessage.addListener((m,_s,reply)=>{
