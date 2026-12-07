@@ -1079,17 +1079,18 @@ async function savePublicXCard(msg,sender,hasObservedFile=false,playingFile,scro
   const confirm=()=>chrome.tabs.sendMessage(tabId,{type:msg.type==='PAGE_X_FEED_COVER'?'VP_CONFIRM_X_COVER':'VP_CONFIRM_PLAYER',xPost:msg.xPost,
     attemptId:msg.attemptId,playerSrc:msg.playerSrc,poster:msg.poster,ordinal:msg.ordinal,...(sole && {solePlayer:true})},{documentId:sender.documentId}).catch(()=>null);
   const changed={ok:true,playerChanged:true,message:'帖子或视频已切换，请在想保存的画面上再点一次。'};
-  // A trusted click can outlive the feed card during a scroll. Its
-  // receipt only authorizes an exact match in the original public post.
+  // After scrolling, only the original public attachment or the exact
+  // progressive file bound to this player at click time may be saved.
   const removed=r=>!!poster?.asset && (msg.type==='PAGE_X_FEED_COVER'?r?.scrolledAway===true:r?.scrolledPlayer===true);
   const lookupConfirm=async()=>{const r=await confirm();return {ok:!!r?.ok || removed(r)};};
   const first=await confirm();if((scrolledOnly || !first?.ok) && !removed(first))return changed;
   const preview=msg.type==='PAGE_X_FEED_COVER' && xPlayedCoverFile(first.played,msg.poster);
   const stream=msg.type==='PAGE_X_FEED_COVER' && xPlayedCoverHls(first.played,msg.poster);
+  const direct=playingFile && msg.type==='PAGE_SAVE' && msg.url===msg.playerSrc && msg.url===playingFile.url && xPlaybackFile(msg.url,msg.poster);
   let item,official,temporary=false,usePreview=false,unavailableRead=false;
   try {
     await ensureEngine();
-    const {source,temporary:unavailable}=await engine('publicXSource',{postId:msg.xPost,hasObservedFile,...((preview || stream) && {recoverCover:true})});
+    const {source,temporary:unavailable}=await engine('publicXSource',{postId:msg.xPost,hasObservedFile,...((preview || stream || direct) && {recoverCover:true})});
     if(unavailable===true)temporary=true;
     else item=await readOnXClick(()=>sole && !numbered?readXSolePlayerVideo(msg.xPost,source):
       numbered?readXNumberedCard(msg.xPost,source,msg.ordinal,msg.poster):readXCardVideo(msg.xPost,source,msg.poster),lookupConfirm);
@@ -1119,7 +1120,14 @@ async function savePublicXCard(msg,sender,hasObservedFile=false,playingFile,scro
     }
   }
   if(!item){
-    if(!(await confirm())?.ok)return changed;
+    const last=await confirm();
+    if(temporary && direct && removed(last)){
+      const size=direct.width+'×'+direct.height,title='X '+msg.xPost+(numbered?' 第 '+msg.ordinal+' 段':'');
+      const id=await browserDownload(tabId,direct.url,title,'mp4',false,undefined,'帖子信息暂时不可用，保存的是刚才播放的 '+size+' MP4。',
+        {documentId:sender.documentId,attemptId:msg.attemptId});
+      return {ok:true,id,width:direct.width,height:direct.height,message:'正在保存刚才播放的 '+size+' MP4。'};
+    }
+    if(!last?.ok)return changed;
     if(msg.type==='PAGE_X_FEED_COVER' && unavailableRead)return {ok:false,temporary:true,error:'X 暂时没有返回视频信息，稍后可以直接点「重试下载」。'};
     return;
   }
