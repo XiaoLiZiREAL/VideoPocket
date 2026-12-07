@@ -1148,7 +1148,8 @@ async function savePublicXCard(msg,sender,hasObservedFile=false,playingFile,scro
   const confirmFile=async()=>{
     const current=await confirm();
     if(usePreview)return {ok:!!current?.ok && current.played===preview.url};
-    return {ok:!!current?.ok || (removed(current) && item.url===official?.url && item.postId===msg.xPost &&
+    const fromPost=official?.postId===msg.xPost || (!numbered && official?.parentPostId===msg.xPost);
+    return {ok:!!current?.ok || (removed(current) && item.url===official?.url && fromPost &&
       widgetPoster(item.poster)?.key===poster.key && (!numbered || item.index===msg.ordinal-1))};
   };
   const result=await downloadXItem(tabId,item,owner,false,undefined,await inspectXQuality(item),confirmFile);

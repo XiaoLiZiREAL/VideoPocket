@@ -311,7 +311,8 @@ export async function readXCardVideo(postId,source,poster,signal) {
   const {entry,index}=candidates[0];
   const id=entry===post ? postId : entry.id_str ?? String(entry.id);
   if(entry!==post && id===postId)return null;
-  return pollSource(entry,xWidgetItems(entry,id).find(item=>item.index===index)) || null;
+  const item=pollSource(entry,xWidgetItems(entry,id).find(item=>item.index===index));
+  return item && entry!==post?{...item,parentPostId:postId}:item || null;
 }
 
 export async function readXSolePlayerVideo(postId,source){
