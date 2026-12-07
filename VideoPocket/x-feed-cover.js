@@ -23,7 +23,7 @@
   }
   function identify(node,visible=true){
     const article=node?.closest?.('article'),anchor=node?.closest?.('a[href]');
-    const area=node?.closest?.(marker) || (anchor?.querySelectorAll(marker).length===1 && anchor.querySelector(marker));
+    const area=node?.closest?.(marker) || (anchor?.querySelectorAll(marker).length===1 ? anchor.querySelector(marker) : null);
     if(!article || !node.isConnected || area && (area.querySelector('video') || area.closest('article')!==article) || node.closest('a[href*="/photo/"]') ||
        node.closest('[hidden],[inert],[aria-hidden="true"]'))return null;
     const match=anchor && /^\/(?:\w{1,15}|i\/web)\/status\/(\d{1,22})\/video\/([1-4])\/?$/.exec(anchor.pathname);
