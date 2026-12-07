@@ -485,7 +485,7 @@ async function save(tabId, url, currentMedia, sender, attemptId, report) {
         if(item.kind==='bili' && !await biliTabAvailable(tabId,report?.helperToken))
           throw Object.assign(Error('后台标签页的用途已变化。'),{code:'BILI_SOURCE_CHANGED'});
         started = await engine("assemble", {...source, pageToken, title: item.title, tabId, ...report, kind: item.kind, cctvPlayer: item.cctvPlayer,
-          liveEdges: item.liveEdges, owner, xAsset:owner && !media.protected && sender.documentId===item.documentId ? xQueuedAsset(sender.url,item) : '',
+          liveEdges: item.liveEdges, owner, xBackup:item.xBackup, xAsset:owner && !media.protected && sender.documentId===item.documentId ? xQueuedAsset(sender.url,item) : '',
           xScope:sender?.tab?.incognito===true?'private':sender?.tab?.incognito===false?'normal':undefined,
           documentId: sender?.documentId || item.documentId, frameId: sender?.frameId ?? item.frameId});
       } catch (error) {
@@ -1171,6 +1171,11 @@ async function handlePage(msg, sender) {
         poster: selected.boundPoster, mangoVideoId,
         attemptId:isXPlayerFrame(sender.url) ? msg.attemptId : undefined}, {documentId: sender.documentId}).catch(() => null);
       if (!current?.ok) return {ok:true, playerChanged:true, message:"播放器已切换，请在想保存的视频上再点一次。"};
+      if(!media.protected && /^[0-9a-f]{32}$/.test(msg.attemptId || '') && xQueuedAsset(sender.url,selected)){
+        const file=media.xObserved?.poster===selected.boundPoster && xPlaybackFile(media.xObserved.url,selected.boundPoster);
+        const postId=sender.frameId===0 && /^\d{1,22}$/.test(msg.xPost || '') && msg.poster===selected.boundPoster ? msg.xPost : '';
+        if(file || postId)selected.xBackup={poster:selected.boundPoster,file:file?.url,postId};
+      }
       if (selected.live && clicked.edges.size) selected.liveEdges = [...clicked.edges.values()];
       return save(tabId, selected.url, media, sender,msg.attemptId);
     }

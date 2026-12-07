@@ -105,9 +105,9 @@ function draw() {
     symbol = "■";
     action = assembly.phase === "live" ? finishLive : null;
   } else if (assembly) {
-    const file=isFileKind(assembly.kind);
+    const file=isFileKind(assembly.kind) || assembly.xFile;
     if (file) {
-      title=(assembly.tabId===tab?.id?'正在下载 ':'另一个标签页正在下载 ')+assembly.kind.toUpperCase();
+      title=(assembly.tabId===tab?.id?'正在下载 ':'另一个标签页正在下载 ')+(assembly.xFile?'同一视频的备用 MP4':assembly.kind.toUpperCase());
       desc=fileProgress(assembly);
     } else {
       title = assembly.tabId === tab?.id ? "正在合并分段视频" : "另一个标签页正在合并视频";

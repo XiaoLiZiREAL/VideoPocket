@@ -1,6 +1,7 @@
 import {isFileKind} from './media-link.mjs';
 import {savePeerPair} from './peer-pair.mjs';
-import {canQueueXAssets} from './x-player.mjs';
+import {canQueueXAssets,widgetPoster,xPlaybackFile} from './x-player.mjs';
+import {readXCardVideo} from './x-widget-source.mjs';
 import {offscreenTemporary} from './temporary-files.mjs';
 import {saveDouyinPost} from './douyin.mjs';
 import {listenForPages} from './page-lookup.mjs';
@@ -178,12 +179,14 @@ async function assemble(job, source) {
   const tabId=job.resultTabId ?? job.progress.tabId;
   let message, failed = false, offerRecording = false;
   try {
-    const save = job.redditTrack?saveRedditSelection:isFileKind(job.progress.kind)?saveFileLink:{dash: saveDash, hls: saveHls, bili: saveDeclaredPair}[job.progress.kind];
+    const save = job.xBackup?saveXStream:job.redditTrack?saveRedditSelection:isFileKind(job.progress.kind)?saveFileLink:{dash: saveDash, hls: saveHls, bili: saveDeclaredPair}[job.progress.kind];
     const file = await save(source, {
       signal,
       transmuxTs,
       anonymous:!!job.progress.linkScope,
       vodOnly:!!job.xAsset,
+      xBackup:job.xBackup,
+      onXFile(active){Object.assign(job.progress,{xFile:active,done:0,total:0});},
       redditTrack:job.redditTrack,
       cctvPlayer: job.cctvPlayer,
       cctvPlaylist: job.cctvPlaylist,
@@ -225,6 +228,50 @@ async function assemble(job, source) {
     if(job.helperToken)void tellWorker({type:'ENGINE_BILI_TAB_DONE',tabId:job.progress.tabId,token:job.helperToken}).catch(()=>{});
     if (job.progress.tabId!==tabId) notice(job.progress.tabId,'');
     notice(tabId, message || '', failed, job.progress.id, offerRecording ? job.owner : undefined, job.progress.linkScope);
+  }
+}
+
+async function saveXStream(url,options){
+  const {poster,file,postId}=options.xBackup;
+  const observed=xPlaybackFile(file,poster),tried=new Set();
+  let lookup;
+  async function published(){
+      const signal=options.signal;
+      try{
+        const source=await waitForPublicPlayer(postId,signal);
+        const card=await readXCardVideo(postId,source,poster,signal);
+        return xPlaybackFile(card?.url,poster);
+      }catch{options.signal.throwIfAborted();}
+  }
+  async function alternate(variant){
+    options.signal.throwIfAborted();
+    const fits=f=>f && !tried.has(f.url) && (!variant || (f.width>=variant.width && f.height>=variant.height));
+    let mp4=observed;
+    if(!fits(mp4) && postId){
+      lookup ??= published();
+      const other=await lookup;
+      if(fits(other))mp4=other;
+    }
+    if(!fits(mp4))return;
+    options.signal.throwIfAborted();
+    tried.add(mp4.url);
+    options.onXFile(true);
+    let result;
+    try{result=await saveFileLink({url:mp4.url,kind:'mp4',exactFile:true,peer:{audio:variant?.allowSilent?undefined:true}},options);}
+    catch(error){options.onXFile(false);throw error;}
+    return {...result,warning:'视频分段未能下载，已保存同一段的 '+mp4.width+'×'+mp4.height+' MP4。'};
+  }
+  let alternateError;
+  try{return await saveHls(url,{...options,trySameQualityFile:async variant=>{
+    try{return await alternate(variant);}
+    catch(error){options.signal.throwIfAborted();alternateError=error;}
+  }});}
+  catch(error){
+    options.signal.throwIfAborted();
+    if(!error.vodPartUnavailable)throw error;
+    const result=await alternate();
+    if(result)return result;
+    throw alternateError || error;
   }
 }
 
@@ -282,7 +329,7 @@ function runAssembly(job,source) {
   void assemble(job,source);
 }
 
-function startAssembly({tabId, resultTabId, helperToken, title, url, kind, pair, original, exactFile, tikTokPage, douyinPage, commonsPage, peer, xQuality, redditTrack, responseToken, linkScope = false, pageToken, documentId, frameId, cctvPlayer, cctvPlaylist, liveEdges, owner, xAsset, xScope}) {
+function startAssembly({tabId, resultTabId, helperToken, title, url, kind, pair, original, exactFile, tikTokPage, douyinPage, commonsPage, peer, xQuality, redditTrack, responseToken, linkScope = false, pageToken, documentId, frameId, cctvPlayer, cctvPlaylist, liveEdges, owner, xAsset, xScope,xBackup}) {
   const queued=!!assembly;
   if(queued){
     if(!canQueueXAssets(assembly.xAsset,assembly.progress.xScope,xAsset,xScope))
@@ -298,6 +345,7 @@ function startAssembly({tabId, resultTabId, helperToken, title, url, kind, pair,
   const job = {control: new AbortController(), finish: new AbortController(), resultTabId, helperToken, pageToken, cctvPlayer, cctvPlaylist, liveEdges, owner, redditTrack, xAsset, progress: {
     id: crypto.randomUUID(), tabId, title, kind, linkScope, ...(xAsset && {xScope}), startedAt:Date.now(), documentId, frameId, needsPage: !!pageToken && !helperToken, done: 0, total: 0, phase: 'fetching'
   }};
+  if(kind==='hls' && xAsset && widgetPoster(xBackup?.poster)?.asset===xAsset)job.xBackup=xBackup;
   const pending=responseToken?takeResponse(responseToken,url,kind):null;
   const source=kind === 'bili' ? pair : isFileKind(kind) ? {url,original,kind,exactFile,pending,tikTokPage,douyinPage,commonsPage,peer,xQuality} : url;
   if(queued){job.progress.phase='queued';waiting.push({job,source});}

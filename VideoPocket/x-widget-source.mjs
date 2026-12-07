@@ -207,10 +207,10 @@ export async function readXNumberedCard(postId,source,ordinal,poster){
   }
   return match;
 }
-export async function readXCardVideo(postId,source,poster) {
+export async function readXCardVideo(postId,source,poster,signal) {
   const key=widgetPoster(poster)?.key;
   if(!key)return null;
-  const post=await readWidgetPost(publicWidgetUrl(postId),source,true);
+  const post=await readWidgetPost(publicWidgetUrl(postId),source,true,signal);
   const candidates=[];
   for(const entry of [post,post?.quoted_tweet]){
     if(!Array.isArray(entry?.mediaDetails))continue;

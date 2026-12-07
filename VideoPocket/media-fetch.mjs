@@ -67,6 +67,7 @@ export async function readBytes(url, { signal, limit, range, credentialOrigin, c
     if(requireJson && (response.status!==200 || !/^application\/json(?:\s*;|$)/i.test(response.headers.get('content-type') || '')))throw unsupported('网站未提供完整的视频信息');
     if (!response.ok || !response.body) {
       const error=unsupported('网站未返回可用的视频数据（HTTP ' + response.status + '）');
+      error.httpStatus=response.status;
       if([408,500,502,503,504].includes(response.status)){
         const after=response.headers.get('Retry-After');
         const ms=after==null?0:/^\d+$/.test(after)?Number(after)*1000:Date.parse(after)-Date.now();
@@ -142,7 +143,10 @@ export async function readVodPart(url,options) {
     catch(error){
       const {signal}=options;
       signal?.throwIfAborted();
-      if(attempt>=2 || !Number.isFinite(error.retryAfterMs))throw error;
+      if(attempt>=2 || !Number.isFinite(error.retryAfterMs)){
+        if(Number.isFinite(error.retryAfterMs) || [404,410].includes(error.httpStatus))error.vodPartUnavailable=true;
+        throw error;
+      }
       await new Promise((resolve,reject)=>{
         const abort=()=>{clearTimeout(timer);reject(signal.reason);};
         const timer=setTimeout(()=>{

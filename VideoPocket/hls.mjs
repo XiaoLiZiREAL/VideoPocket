@@ -425,17 +425,24 @@ async function downloadPlaylist(url, options, seen = new Set(), depth = 0, allow
     }
     return downloadMedia(mediaPlan(lines, finalUrl), options, allowSilent);
   }
-  let firstError;
+  let firstError, unavailablePixels=0;
   for (const variant of variants(lines, finalUrl).slice(0, 24)) {
     try {
-      if (variant.audioUrl) return await downloadPair(variant.url, variant.audioUrl, {
+      const file=variant.audioUrl ? await downloadPair(variant.url, variant.audioUrl, {
         ...options, independent:lines.includes('#EXT-X-INDEPENDENT-SEGMENTS')
-      });
-      return await downloadPlaylist(variant.url, options, seen, depth + 1, variant.allowSilent);
+      }) : await downloadPlaylist(variant.url, options, seen, depth + 1, variant.allowSilent);
+      if(unavailablePixels>variant.pixels && variant.pixels && !file.warning)
+        file.warning='更高清的版本未能下载，已保存 '+variant.width+'×'+variant.height+' 的同一段视频。';
+      return file;
     } catch (err) {
       signal?.throwIfAborted();
       if (err instanceof LiveStorageError || err.liveStarted || options.finishSignal?.aborted) throw err;
       if (!firstError || err.name === 'NotAllowedError') firstError = err;
+      if(err.vodPartUnavailable && firstError.name!=='NotAllowedError' && variant.pixels && options.trySameQualityFile){
+        unavailablePixels=Math.max(unavailablePixels,variant.pixels);
+        const file=await options.trySameQualityFile(variant);
+        if(file)return file;
+      }
       if (seen.size >= 24) break;
     }
   }
