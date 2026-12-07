@@ -1,3 +1,4 @@
+import {publicReplaySource,readReplayPage} from './x-replay-page.mjs';
 import {xRecoveryAction,recoveryStarter} from './x-recovery.mjs';
 import {attachOpenXTabs,watchXTabThaw,xPendingTabKey} from './x-open-tabs.mjs';
 import {giphyGif} from './giphy.mjs';
@@ -1006,9 +1007,9 @@ async function handlePlayerRecording(msg, sender) {
 function xAssemblyOwner(owner,queueAsset,linkScope){
   return owner?{owner,documentId:owner.documentId,xReceipt:true,...(queueAsset && {xAsset:queueAsset,xScope:linkScope})}:{};
 }
-async function beginXSegments({tabId,url,title,owner,linkScope,queueAsset}){
+async function beginXSegments({tabId,url,title,owner,linkScope,queueAsset,replayDuration}){
   await ensureEngine();
-  const started=await engine('assemble',{kind:'hls',url,title,tabId,linkScope,...xAssemblyOwner(owner,queueAsset,linkScope)});
+  const started=await engine('assemble',{kind:'hls',url,title,tabId,linkScope,...(replayDuration && {replayDuration}),...xAssemblyOwner(owner,queueAsset,linkScope)});
   if(!started.acceptedId)throw Error('分段任务没有启动。');
   return {jobId:started.acceptedId,queued:!!started.queued};
 }
@@ -1164,6 +1165,27 @@ async function savePublicXCard(msg,sender,hasObservedFile=false,playingFile,scro
   return result;
 }
 
+async function saveEndedXReplay(msg,sender){
+  if(sender.frameId!==0 || !sender.documentId || !/^https:\/\/x\.com\/i\/broadcasts\/[A-Za-z0-9]{13}\/?(?:[?#]|$)/.test(sender.url) ||
+     !/^[a-f0-9]{32}$/.test(msg.attemptId || ''))return null;
+  const tabId=sender.tab.id,documentId=sender.documentId,playerSrc=msg.playerSrc || msg.url;
+  const read=async()=>{
+    const rows=await chrome.scripting.executeScript({target:{tabId,documentIds:[documentId]},func:readReplayPage}).catch(()=>[]);
+    return rows.length===1 && publicReplaySource(sender.url,rows[0].result);
+  };
+  const replay=await read();if(!replay)return null;
+  const confirm=()=>chrome.tabs.sendMessage(tabId,{type:'VP_CONFIRM_PLAYER',attemptId:msg.attemptId,playerSrc,
+    replay,page:sender.url},{documentId}).catch(()=>null);
+  if(!(await confirm())?.ok)return null;
+  await ensureEngine();
+  const latest=await read();
+  if(!latest || latest.url!==replay.url || latest.duration!==replay.duration || latest.poster!==replay.poster || !(await confirm())?.ok)
+    return {ok:true,playerChanged:true,message:'回放已切换，请在想保存的视频上再点一次。'};
+  const job=await beginXSegments({tabId,url:replay.url,title:'X 回放 '+replay.id,owner:{documentId,attemptId:msg.attemptId},
+    linkScope:sender.tab.incognito?'private':'normal',queueAsset:'broadcast/'+replay.id,replayDuration:replay.duration});
+  return {ok:true,...job,message:job.queued?'这场回放已加入下载队列。':'正在下载这场回放。'};
+}
+
 async function handlePage(msg, sender) {
   const tabId = sender.tab.id;
   if(msg.type==='PAGE_X_FILE_STATUS'){
@@ -1180,6 +1202,7 @@ async function handlePage(msg, sender) {
     return {ok:true,active:true,id,paused:!!file.paused,message:file.paused?'这条视频的下载已暂停，可在浏览器下载记录里继续。':'这条视频正在下载。'};
   }
   if(msg.type==='PAGE_SAVE' || msg.type==='PAGE_SAVE_CURRENT'){
+    const replay=await saveEndedXReplay(msg,sender);if(replay)return replay;
     const source=msg.type==='PAGE_SAVE'?msg.url:msg.playerSrc,p=vimeoPlayback(source);
     if(p && sender.documentId && /^[0-9a-f]{32}$/.test(msg.attemptId || '')){
       const confirm=()=>chrome.tabs.sendMessage(tabId,{type:'VP_CONFIRM_PLAYER',playerSrc:source,attemptId:msg.attemptId,vimeoId:p.id,explicit:true},{documentId:sender.documentId}).catch(()=>null);

@@ -744,6 +744,14 @@
         (!!message.poster || !!message.ordinal || !!message.solePlayer || !!message.explicit);
       const explicit = same.length === 1 && message.explicit && message.attemptId &&
         (explicitUrl(same[0]) === message.playerSrc || message.playerSrc.startsWith('blob:'));
+      if(message.replay){
+        const r=message.replay,v=same[0];
+        const matches=downloadAttempts.get(v)?.page===message.page && location.href===message.page && window===top && !!message.attemptId && videos.length===1 && same.length===1 &&
+          v.readyState>=2 && v.videoWidth>0 && !v.srcObject && !protectedVideo(v) && !movingTimeline(v) &&
+          Math.abs(v.duration-r.duration)<=Math.min(2,Math.max(0.25,r.duration*0.01)) &&
+          (v.currentSrc===r.url || (v.currentSrc.startsWith('blob:'+location.origin+'/') && !!r.poster && v.poster===r.poster));
+        respond({ok:matches});return;
+      }
       if(message.vimeoId){
         if(!/^\d{1,22}$/.test(message.vimeoId) || same.length!==1 || !message.attemptId || protectedVideo(same[0]) || (!explicit && !same[0].videoWidth)){
           respond({ok:false});return;

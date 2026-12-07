@@ -185,7 +185,7 @@ async function assemble(job, source) {
       signal,
       transmuxTs,
       anonymous:!!job.progress.linkScope,
-      vodOnly:!!job.xAsset,
+      vodOnly:!!job.xAsset,replayDuration:job.replayDuration,
       xBackup:job.xBackup,
       onXFile(active){Object.assign(job.progress,{xFile:active,done:0,total:0});},
       redditTrack:job.redditTrack,
@@ -331,7 +331,7 @@ function runAssembly(job,source) {
   void assemble(job,source);
 }
 
-function startAssembly({tabId, resultTabId, helperToken, title, url, kind, pair, original, exactFile, tikTokPage, douyinPage, commonsPage, peer, xQuality, redditTrack, responseToken, linkScope = false, pageToken, documentId, frameId, cctvPlayer, cctvPlaylist, liveEdges, owner, xAsset, xScope,xBackup,xReceipt}) {
+function startAssembly({tabId, resultTabId, helperToken, title, url, kind, pair, original, exactFile, tikTokPage, douyinPage, commonsPage, peer, xQuality, redditTrack, responseToken, linkScope = false, pageToken, documentId, frameId, cctvPlayer, cctvPlaylist, liveEdges, owner, xAsset, xScope,xBackup,xReceipt,replayDuration}) {
   const queued=!!assembly;
   if(queued){
     if(!canQueueXAssets(assembly.xAsset,assembly.progress.xScope,xAsset,xScope))
@@ -347,6 +347,7 @@ function startAssembly({tabId, resultTabId, helperToken, title, url, kind, pair,
   const job = {control: new AbortController(), finish: new AbortController(), resultTabId, helperToken, pageToken, cctvPlayer, cctvPlaylist, liveEdges, owner, redditTrack, xAsset, progress: {
     id: crypto.randomUUID(), tabId, title, kind, linkScope, ...(xAsset && {xScope}), startedAt:Date.now(), documentId, frameId, needsPage: !!pageToken && !helperToken, done: 0, total: 0, phase: 'fetching'
   }};
+  if(kind==='hls' && /^broadcast\/[a-zA-Z0-9]{13}$/.test(xAsset) && Number.isFinite(replayDuration) && replayDuration>0)job.replayDuration=replayDuration;
   if(kind==='hls' && xAsset && widgetPoster(xBackup?.poster)?.asset===xAsset)job.xBackup=xBackup;
   if(xReceipt===true && (kind==='hls' || kind==='mp4' && xQuality) && owner?.documentId===documentId && /^[a-f0-9]{32}$/.test(owner?.attemptId || ''))job.xReceipt=owner;
   const pending=responseToken?takeResponse(responseToken,url,kind):null;

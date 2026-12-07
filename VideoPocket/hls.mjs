@@ -279,6 +279,12 @@ async function readPlaylist(url, {signal, credentialOrigin, cache},exactPublicUr
   return {lines, finalUrl};
 }
 
+function checkReplayDuration(plan,expected){
+  if(expected!==undefined && Math.abs(plan.duration-expected)>Math.min(2,Math.max(.25,expected*.01)))
+    throw unsupported('下载清单和这场回放的时长不一致，请刷新回放后重试。');
+  return plan;
+}
+
 async function downloadPair(videoUrl, audioUrl, options) {
   const urls = [videoUrl,audioUrl];
   const edges = urls.map(url => options.liveEdges?.find(edge => edge.playlist === url));
@@ -310,7 +316,7 @@ async function downloadPair(videoUrl, audioUrl, options) {
   const plans = [];
   for (const {lines, finalUrl} of lists) {
     const plan = mediaPlan(lines, finalUrl);
-    plans.push(plan);
+    plans.push(checkReplayDuration(plan,options.replayDuration));
   }
   const [video, audio] = plans;
   if (!!video.init !== !!audio.init) throw unsupported('这种独立音轨采用了不同的分段格式');
@@ -423,7 +429,7 @@ async function downloadPlaylist(url, options, seen = new Set(), depth = 0, allow
         },
       });
     }
-    return downloadMedia(mediaPlan(lines, finalUrl), options, allowSilent);
+    return downloadMedia(checkReplayDuration(mediaPlan(lines, finalUrl),options.replayDuration), options, allowSilent);
   }
   let firstError, unavailablePixels=0;
   for (const variant of variants(lines, finalUrl).slice(0, 24)) {
@@ -438,6 +444,7 @@ async function downloadPlaylist(url, options, seen = new Set(), depth = 0, allow
       signal?.throwIfAborted();
       if (err instanceof LiveStorageError || err.liveStarted || options.finishSignal?.aborted) throw err;
       if (!firstError || err.name === 'NotAllowedError') firstError = err;
+      if(options.replayDuration && variant.pixels)unavailablePixels=Math.max(unavailablePixels,variant.pixels);
       if(err.vodPartUnavailable && firstError.name!=='NotAllowedError' && variant.pixels && options.trySameQualityFile){
         unavailablePixels=Math.max(unavailablePixels,variant.pixels);
         const file=await options.trySameQualityFile(variant);
