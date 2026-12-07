@@ -257,6 +257,30 @@
     return null;
   }
 
+  function playerPoster(video) {
+    if (video.poster) return video.poster;
+    if (!/^https:\/\/(?:(?:www|mobile)\.)?(?:x|twitter)\.com$/.test(location.origin)) return '';
+    const marker='[data-testid="videoPlayer"],[data-testid="videoComponent"]';
+    const area=video.closest(marker);
+    if (!area || area.querySelectorAll('video').length!==1) return '';
+    const r=video.getBoundingClientRect();
+    if (r.width<100 || r.height<64) return '';
+    let poster='';
+    for (const img of area.querySelectorAll('img')) {
+      if (img.closest(marker)!==area || img.closest('[hidden],[inert],[aria-hidden="true"]') ||
+          !img.checkVisibility({checkOpacity:true,checkVisibilityCSS:true})) continue;
+      const b=img.getBoundingClientRect();
+      if (Math.max(Math.abs(b.top-r.top),Math.abs(b.left-r.left),Math.abs(b.bottom-r.bottom),Math.abs(b.right-r.right))>3) continue;
+      const src=img.currentSrc;
+      if (!img.complete || !img.naturalWidth) return '';
+      if (!/^https:\/\/pbs\.twimg\.com\/(?:amplify_video|ext_tw_video)_thumb\/\d{1,22}\/(?:pu\/)?img\/[\w-]+(?:\.(?:jpe?g|png|webp)(?::(?:thumb|small|medium|large|orig))?)?$/.test(src.split(/[?#]/,1)[0])) continue;
+      const path=src.split(/[?#]/,1)[0];
+      if (poster && path!==poster) return '';
+      poster=path;
+    }
+    return poster;
+  }
+
   function xHint(video,id){
     if(!id)return {};
     const a=video.closest('a[href]'),article=video.closest('article'),viewer=xViewerSelection(video);
@@ -264,7 +288,7 @@
     const n=(a?.origin===location.origin && !a.username && !a.password && re.exec(a.pathname)?.[1]) ||
       (viewer?.id===id && viewer.ordinal);
     if(n)return {ordinal:Number(n)};
-    return !video.poster && article?.querySelectorAll('video').length===1 && !article.querySelector('article')?{solePlayer:true}:{};
+    return !playerPoster(video) && article?.querySelectorAll('video').length===1 && !article.querySelector('article')?{solePlayer:true}:{};
   }
 
   function playerTitle(video) {
@@ -339,14 +363,15 @@
         }
         playerRecordKey = target.key;
       }
+      const poster=playerPoster(video);
       return {
         tikTokPost:decoded ? tikTokPostLink(video,videos.length) : undefined,
         visiblePlayback, liveTimeline, playerRecordKey, preferTabRecording:visible.has(video) && needsTabRecording(video),
         playerCanRewind:!!playerRecordKey && canRecordFromStart(video),
         recordKey: canWatchEnd ? recordKeys.get(video) : null,
-        poster: (/^https:\/\/pbs\.twimg\.com\/(?:amplify_video|ext_tw_video)_thumb\//.test(video.poster) ||
-          (location.origin === 'https://bsky.app' && video.poster.startsWith('https://video.bsky.app/watch/')))
-          ? video.poster.split(/[?#]/,1)[0] : '',
+        poster: (/^https:\/\/pbs\.twimg\.com\/(?:amplify_video|ext_tw_video)_thumb\//.test(poster) ||
+          (location.origin === 'https://bsky.app' && poster.startsWith('https://video.bsky.app/watch/')))
+          ? poster.split(/[?#]/,1)[0] : '',
         ...source, blobExt: ext && mediaSource(video).url === source.url ? ext : '', mseLike,
         sourceStarted: loadTimes.get(video) || 0,
         title: playerTitle(video),
@@ -514,7 +539,7 @@
       const videos = [];
       videosIn(document, videos);
       const same = videos.filter(v => {
-        if (mediaSource(v).url !== message.playerSrc || (message.poster && v.poster.split(/[?#]/,1)[0] !== message.poster)) return false;
+        if (mediaSource(v).url !== message.playerSrc || (message.poster && playerPoster(v).split(/[?#]/,1)[0] !== message.poster)) return false;
         const attempt = downloadAttempts.get(v);
         return !message.attemptId || (attempt?.id === message.attemptId && sameVideo(v,attempt.stamp));
       });
@@ -581,12 +606,12 @@
   }
 
   function sourceStamp(video) {
-    return {url:mediaSource(video).url, stream:video.srcObject, poster:video.poster, since:loadTimes.get(video)};
+    return {url:mediaSource(video).url, stream:video.srcObject, poster:playerPoster(video), since:loadTimes.get(video)};
   }
 
   function sameVideo(video, stamp) {
     return !!stamp && video.isConnected && mediaSource(video).url === stamp.url &&
-      video.srcObject === stamp.stream && video.poster === stamp.poster && loadTimes.get(video) === stamp.since &&
+      video.srcObject === stamp.stream && playerPoster(video) === stamp.poster && loadTimes.get(video) === stamp.since &&
       (stamp.xPost==null || (stamp.xPost===xPostForVideo(video) && xHint(video,stamp.xPost).ordinal===stamp.ordinal));
   }
 
@@ -815,7 +840,7 @@
         return;
       }
       const xPost = clickedPost;
-      const binding=xPost?{xPost,poster:video.poster.split(/[?#]/,1)[0],...xHint(video,xPost)}:{};
+      const binding=xPost?{xPost,poster:playerPoster(video).split(/[?#]/,1)[0],...xHint(video,xPost)}:{};
       const response = await chrome.runtime.sendMessage(url ? {type: 'PAGE_SAVE', url, attemptId:attempt.id,...binding} :
         {type: 'PAGE_SAVE_CURRENT', playerSrc:source, attemptId:attempt.id,...binding});
       if (attempt.failed) return {error:'文件下载中断，请重试。'};
