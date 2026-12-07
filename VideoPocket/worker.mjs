@@ -1,4 +1,4 @@
-import {publicReplaySource,readReplayPage} from './x-replay-page.mjs';
+import {publicReplaySource,readReplayPage,sameReplayPoster} from './x-replay-page.mjs';
 import {xRecoveryAction,recoveryStarter} from './x-recovery.mjs';
 import {attachOpenXTabs,watchXTabThaw,xPendingTabKey} from './x-open-tabs.mjs';
 import {giphyGif} from './giphy.mjs';
@@ -1174,12 +1174,15 @@ async function saveEndedXReplay(msg,sender){
     return rows.length===1 && publicReplaySource(sender.url,rows[0].result);
   };
   const replay=await read();if(!replay)return null;
-  const confirm=()=>chrome.tabs.sendMessage(tabId,{type:'VP_CONFIRM_PLAYER',attemptId:msg.attemptId,playerSrc,
-    replay,page:sender.url},{documentId}).catch(()=>null);
-  if(!(await confirm())?.ok)return null;
+  const confirm=async()=>{
+    const result=await chrome.tabs.sendMessage(tabId,{type:'VP_CONFIRM_PLAYER',attemptId:msg.attemptId,playerSrc,
+      replay,page:sender.url},{documentId}).catch(()=>null);
+    return result?.ok && (playerSrc===replay.url || sameReplayPoster(replay.poster,result.poster));
+  };
+  if(!await confirm())return null;
   await ensureEngine();
   const latest=await read();
-  if(!latest || latest.url!==replay.url || latest.duration!==replay.duration || latest.poster!==replay.poster || !(await confirm())?.ok)
+  if(!latest || latest.url!==replay.url || latest.duration!==replay.duration || (latest.poster!==replay.poster && !sameReplayPoster(replay.poster,latest.poster)) || !await confirm())
     return {ok:true,playerChanged:true,message:'回放已切换，请在想保存的视频上再点一次。'};
   const job=await beginXSegments({tabId,url:replay.url,title:'X 回放 '+replay.id,owner:{documentId,attemptId:msg.attemptId},
     linkScope:sender.tab.incognito?'private':'normal',queueAsset:'broadcast/'+replay.id,replayDuration:replay.duration});

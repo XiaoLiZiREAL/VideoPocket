@@ -13,6 +13,27 @@ export function readReplayPage(){
     type:meta('property','og:video:type'),stream:meta('property','og:video:url'),secure:meta('property','og:video:secure_url')};
 }
 
+// Only X's known image representations can vary. Unknown parameters retain
+// the exact-URL behavior used by older releases.
+export function sameReplayPoster(left,right){
+  const official=/^https:\/\/pbs\.twimg\.com\/media\/([\w-]+)(?:\.(?:jpe?g|png|webp))?(?:\?[^#]*)?$/;
+  if(typeof left!=='string' || typeof right!=='string')return false;
+  const a=official.exec(left),b=official.exec(right);
+  if(!a || !b || a[1]!==b[1])return false;
+  if(left===right)return true;
+  if(left.length>2048 || right.length>2048)return false;
+  const rendition=url=>{
+    const query=new URL(url).searchParams,seen=new Set();
+    for(const [key,value] of query){
+      if(seen.has(key) || !(key==='format' && /^(?:jpe?g|png|webp)$/.test(value) ||
+         key==='name' && /^(?:thumb|small|medium|large|orig|[1-9]\d{0,3}x[1-9]\d{0,3})$/.test(value)))return false;
+      seen.add(key);
+    }
+    return true;
+  };
+  return rendition(left) && rendition(right);
+}
+
 export function publicReplaySource(address,tags){
   let page,source;try{page=new URL(address);source=new URL(tags?.stream);}catch{return null;}
   const id=/^\/i\/broadcasts\/([a-zA-Z0-9]{13})\/?$/.exec(page.pathname)?.[1];
@@ -22,6 +43,6 @@ export function publicReplaySource(address,tags){
      source.protocol!=='https:' || source.username || source.password || source.port || source.hash || !/^[a-z0-9-]+\.video\.pscp\.tv$/.test(source.hostname) ||
      !/^\/Transcoding\/v1\/hls\/[A-Za-z0-9_/-]+\/master_dynamic_\d+\.m3u8$/.test(source.pathname) ||
      !/^\d{13}$/.test(tags.start) || !/^\d{13}$/.test(tags.end) || Number(tags.end)<=Number(tags.start))return null;
-  const poster=tags.poster===tags.thumbnail && /^https:\/\/pbs\.twimg\.com\/media\/[\w-]+(?:\.(?:jpe?g|png|webp))?(?:\?[^#]*)?$/.test(tags.poster) ? tags.poster : '';
+  const poster=sameReplayPoster(tags.poster,tags.thumbnail)?tags.poster:'';
   return {id,url:source.href,poster,duration:(Number(tags.end)-Number(tags.start))/1000};
 }
