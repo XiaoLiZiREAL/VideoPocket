@@ -265,16 +265,32 @@
     if (!area || area.querySelectorAll('video').length!==1) return '';
     const r=video.getBoundingClientRect();
     if (r.width<100 || r.height<64) return '';
+    const visible=node=>node.checkVisibility({checkOpacity:true,checkVisibilityCSS:true});
+    const aligned=node=>{
+      const b=node.getBoundingClientRect();
+      return Math.max(Math.abs(b.top-r.top),Math.abs(b.left-r.left),Math.abs(b.bottom-r.bottom),Math.abs(b.right-r.right))<=3;
+    };
+    const officialCover=/^https:\/\/pbs\.twimg\.com\/(?:amplify_video|ext_tw_video)_thumb\/\d{1,22}\/(?:pu\/)?img\/[\w-]+(?:\.(?:jpe?g|png|webp)(?::(?:thumb|small|medium|large|orig))?)?$/;
     let poster='';
     for (const img of area.querySelectorAll('img')) {
-      if (img.closest(marker)!==area || img.closest('[hidden],[inert],[aria-hidden="true"]') ||
-          !img.checkVisibility({checkOpacity:true,checkVisibilityCSS:true})) continue;
-      const b=img.getBoundingClientRect();
-      if (Math.max(Math.abs(b.top-r.top),Math.abs(b.left-r.left),Math.abs(b.bottom-r.bottom),Math.abs(b.right-r.right))>3) continue;
-      const src=img.currentSrc;
+      if (img.closest(marker)!==area || img.closest('[hidden],[inert],[aria-hidden="true"]') || !aligned(img)) continue;
+      const path=img.currentSrc.split(/[?#]/,1)[0];
+      if (!visible(img)) {
+        // A transparent image can label the sibling that actually paints X's cover.
+        if (!officialCover.test(path) || getComputedStyle(img).opacity!=='0' ||
+            !img.checkVisibility({checkVisibilityCSS:true})) continue;
+        const paints=[];
+        for (const node of img.parentElement.children) {
+          if (!['DIV','SPAN'].includes(node.tagName) || node.closest(marker)!==area ||
+              node.closest('[hidden],[inert],[aria-hidden="true"]') || !aligned(node) || !visible(node)) continue;
+          const paint=/^url\("([^"]+)"\)$/.exec(getComputedStyle(node).backgroundImage)?.[1]?.split(/[?#]/,1)[0];
+          if (paint && officialCover.test(paint)) paints.push(paint);
+        }
+        if (!paints.length) continue;
+        if (paints.length!==1 || paints[0]!==path) return '';
+      }
       if (!img.complete || !img.naturalWidth) return '';
-      if (!/^https:\/\/pbs\.twimg\.com\/(?:amplify_video|ext_tw_video)_thumb\/\d{1,22}\/(?:pu\/)?img\/[\w-]+(?:\.(?:jpe?g|png|webp)(?::(?:thumb|small|medium|large|orig))?)?$/.test(src.split(/[?#]/,1)[0])) continue;
-      const path=src.split(/[?#]/,1)[0];
+      if (!officialCover.test(path)) continue;
       if (poster && path!==poster) return '';
       poster=path;
     }
