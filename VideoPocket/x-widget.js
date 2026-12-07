@@ -75,8 +75,16 @@
   }
 
   const visible = node => node.checkVisibility({opacityProperty:true, visibilityProperty:true});
-  function posterSurface(image, key) {
-    if (image.closest('[hidden],[aria-hidden="true"]')) return null;
+  function posterSurface(image, key, slide) {
+    if (image.closest('[hidden],[inert]')) return null;
+    const concealed=image.closest('[aria-hidden="true"]');
+    if(concealed){
+      // In X's carousel the active slide also marks its decorative artwork
+      // aria-hidden. Only this one wrapper may be hidden from assistive tech.
+      const wrapper=image.closest('[data-testid="mediaWrapper"]');
+      if(!slide || !wrapper || wrapper.parentElement!==concealed || !slide.contains(concealed) ||
+         concealed.parentElement?.closest('[aria-hidden="true"]'))return null;
+    }
     if (visible(image)) return image;
     // X pairs its transparent img with a sibling that paints the same cover.
     const matches = Array.from(image.parentElement.children).filter(node => {
@@ -133,12 +141,14 @@
       if (!key) continue;
       const item = items.find(i => posterKey(i.poster) === key);
       if (!item) continue;
-      const surface = posterSurface(img, key);
+      const slide=img.closest('[data-testid="LayoutCardCarousel-slide"]');
+      const surface = posterSurface(img, key, slide);
       const box = surface && visibleBox(surface);
       if (!box) continue;
       covers.push(box);
       // The ordinary player HUD takes over when X replaces a cover with a player.
       const x = (box.left + box.right) / 2, y = (box.top + box.bottom) / 2;
+      if(slide && !slide.contains(document.elementFromPoint(x,y)))continue;
       if (videos.some(v => x >= v.left && x < v.right && y >= v.top && y < v.bottom)) continue;
       cards.set(item.index, cards.has(item.index) ? null : {item, img, surface, box});
     }
