@@ -165,11 +165,12 @@ async function readWidgetPost(frameUrl, source, revalidate, cancel) {
   cancel?.throwIfAborted();
   const signal=cancel?AbortSignal.any([cancel,controller.signal]):controller.signal;
   const timeout = setTimeout(() => controller.abort(), 10000);
+  let readingBody=false;
   try {
     const response = await fetch(url, {credentials: 'omit', referrerPolicy: 'no-referrer', redirect: 'error',
       signal, cache: revalidate ? 'no-cache' : 'default'});
     if([408,500,502,503,504].includes(response.status) && !response.redirected && (!response.url || response.url===url))
-      throw Object.assign(Error(),{temporary:response.status!==500,retryMs:retryDelay(response.headers.get('retry-after'))});
+      throw Object.assign(Error(),{temporary:true,retryMs:retryDelay(response.headers.get('retry-after'))});
     if (response.status !== 200 || response.redirected || (response.url && response.url !== url) || !response.body ||
         !/^application\/json(?:\s*;|$)/i.test(response.headers.get('content-type') || '') ||
         Number(response.headers.get('content-length')) > maxMetadataBytes) throw new Error();
@@ -177,7 +178,9 @@ async function readWidgetPost(frameUrl, source, revalidate, cancel) {
     const decoder = new TextDecoder();
     let bytes = 0, text = '';
     while (true) {
+      readingBody=true;
       const {done, value} = await reader.read();
+      readingBody=false;
       if (done) break;
       bytes += value.byteLength;
       if (bytes > maxMetadataBytes) throw new Error();
@@ -187,7 +190,8 @@ async function readWidgetPost(frameUrl, source, revalidate, cancel) {
     return matchesPost(post,postId) ? withCardMedia(post) : null;
   } catch (e) {
     cancel?.throwIfAborted();
-    throw Object.assign(new Error('暂时未能读取 X 提供的视频信息，请稍后重试。'),{temporary:e?.temporary===true || controller.signal.aborted,
+    throw Object.assign(new Error('暂时未能读取 X 提供的视频信息，请稍后重试。'),{temporary:e?.temporary===true || controller.signal.aborted ||
+      (readingBody && e instanceof TypeError),
       retryMs:controller.signal.aborted || e instanceof TypeError?500:e?.retryMs});
   } finally {
     clearTimeout(timeout);
