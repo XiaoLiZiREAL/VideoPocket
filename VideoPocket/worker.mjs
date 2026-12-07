@@ -1068,7 +1068,7 @@ async function handleXWidget(msg, sender) {
   } finally { starting.delete(lock); }
 }
 
-async function savePublicXCard(msg,sender,hasObservedFile=false,playingFile) {
+async function savePublicXCard(msg,sender,hasObservedFile=false,playingFile,scrolledOnly=false) {
   if(sender.frameId!==0 || !sender.documentId || !/^https:\/\/(?:(?:www|mobile)\.)?(?:x|twitter)\.com(?:\/|$)/.test(sender.url || '') ||
       !/^\d{1,22}$/.test(msg.xPost || '') || !/^[0-9a-f]{32}$/.test(msg.attemptId || ''))return;
   const poster=widgetPoster(msg.poster);
@@ -1079,21 +1079,22 @@ async function savePublicXCard(msg,sender,hasObservedFile=false,playingFile) {
   const confirm=()=>chrome.tabs.sendMessage(tabId,{type:msg.type==='PAGE_X_FEED_COVER'?'VP_CONFIRM_X_COVER':'VP_CONFIRM_PLAYER',xPost:msg.xPost,
     attemptId:msg.attemptId,playerSrc:msg.playerSrc,poster:msg.poster,ordinal:msg.ordinal,...(sole && {solePlayer:true})},{documentId:sender.documentId}).catch(()=>null);
   const changed={ok:true,playerChanged:true,message:'帖子或视频已切换，请在想保存的画面上再点一次。'};
-  // A trusted cover click can outlive the feed card during a scroll. Its
+  // A trusted click can outlive the feed card during a scroll. Its
   // receipt only authorizes an exact match in the original public post.
-  const removed=r=>msg.type==='PAGE_X_FEED_COVER' && !!poster?.asset && r?.scrolledAway===true;
+  const removed=r=>!!poster?.asset && (msg.type==='PAGE_X_FEED_COVER'?r?.scrolledAway===true:r?.scrolledPlayer===true);
   const lookupConfirm=async()=>{const r=await confirm();return {ok:!!r?.ok || removed(r)};};
-  const first=await confirm();if(!first?.ok && !removed(first))return changed;
+  const first=await confirm();if((scrolledOnly || !first?.ok) && !removed(first))return changed;
   const preview=msg.type==='PAGE_X_FEED_COVER' && xPlayedCoverFile(first.played,msg.poster);
   const stream=msg.type==='PAGE_X_FEED_COVER' && xPlayedCoverHls(first.played,msg.poster);
-  let item,temporary=false,usePreview=false,unavailableRead=false;
+  let item,official,temporary=false,usePreview=false,unavailableRead=false;
   try {
     await ensureEngine();
     const {source,temporary:unavailable}=await engine('publicXSource',{postId:msg.xPost,hasObservedFile,...((preview || stream) && {recoverCover:true})});
     if(unavailable===true)temporary=true;
     else item=await readOnXClick(()=>sole && !numbered?readXSolePlayerVideo(msg.xPost,source):
       numbered?readXNumberedCard(msg.xPost,source,msg.ordinal,msg.poster):readXCardVideo(msg.xPost,source,msg.poster),lookupConfirm);
-    item=withXPlaybackFile(item,playingFile);
+    official=item;
+    if(!removed(first))item=withXPlaybackFile(item,playingFile);
     if(item && item.kind!=='hls' && preview && !preview.animated && preview.pixels>item.width*item.height && xPlaybackFile(item.url,msg.poster)){
       item=withXPlaybackFile(item,preview);usePreview=true;
     }
@@ -1126,10 +1127,14 @@ async function savePublicXCard(msg,sender,hasObservedFile=false,playingFile) {
   const confirmFile=async()=>{
     const current=await confirm();
     if(usePreview)return {ok:!!current?.ok && current.played===preview.url};
-    return {ok:!!current?.ok || (removed(current) && item.postId===msg.xPost &&
+    return {ok:!!current?.ok || (removed(current) && item.url===official?.url && item.postId===msg.xPost &&
       widgetPoster(item.poster)?.key===poster.key && (!numbered || item.index===msg.ordinal-1))};
   };
-  return downloadXItem(tabId,item,owner,false,undefined,await inspectXQuality(item),confirmFile);
+  const result=await downloadXItem(tabId,item,owner,false,undefined,await inspectXQuality(item),confirmFile);
+  if(result?.playerChanged && !usePreview && official && official.url!==item.url && removed(await confirm())){
+    item=official;return downloadXItem(tabId,item,owner,false,undefined,await inspectXQuality(item),confirmFile);
+  }
+  return result;
 }
 
 async function handlePage(msg, sender) {
@@ -1239,6 +1244,12 @@ async function handlePage(msg, sender) {
     const elapsed = Date.now() - checkedAt;
     const boundList = media.items.find(i => i.kind === 'hls' && i.boundPoster && i.playerSrc === clicked.playerSrc &&
       i.documentId === sender.documentId && i.frameId === sender.frameId && (i.soleFrameCandidate || i.hlsGroup?.length));
+    const scrolledOrChanged=async boundPoster=>{
+      if(!media.protected && sender.frameId===0 && msg.xPost && boundPoster && boundPoster===msg.poster && isXPlayerFrame(sender.url)){
+        const result=await savePublicXCard(msg,sender,false,undefined,true);if(result)return result;
+      }
+      return {ok:true,playerChanged:true,message:'播放器已切换，请在想保存的视频上再点一次。'};
+    };
     if (!selected && !media.xObserved && !media.protected && !media.incompatibleSource && clicked.playerSrc?.startsWith('blob:') &&
         isXPlayerFrame(sender.url) && (elapsed < 1800 || (boundList && /^[0-9a-f]{32}$/.test(msg.attemptId || '')))) {
       // Allow evidence to arrive on a new player. A slow first playlist check
@@ -1247,7 +1258,7 @@ async function handlePage(msg, sender) {
       if (boundList && msg.attemptId) {
         const current = await chrome.tabs.sendMessage(tabId, {type:'VP_CONFIRM_PLAYER', playerSrc:msg.playerSrc,
           poster:boundList.boundPoster, attemptId:msg.attemptId}, {documentId:sender.documentId}).catch(()=>null);
-        if (!current?.ok) return {ok:true, playerChanged:true, message:'播放器已切换，请在想保存的视频上再点一次。'};
+        if (!current?.ok)return scrolledOrChanged(boundList.boundPoster);
       }
       media = await checkedMedia(tabId, false, clicked);
       selected = pick();
@@ -1259,7 +1270,7 @@ async function handlePage(msg, sender) {
       const current = await chrome.tabs.sendMessage(tabId, {type: "VP_CONFIRM_PLAYER", playerSrc: msg.playerSrc,
         poster: selected.boundPoster, mangoVideoId,
         attemptId:isXPlayerFrame(sender.url) ? msg.attemptId : undefined}, {documentId: sender.documentId}).catch(() => null);
-      if (!current?.ok) return {ok:true, playerChanged:true, message:"播放器已切换，请在想保存的视频上再点一次。"};
+      if (!current?.ok)return scrolledOrChanged(selected.boundPoster);
       if(!media.protected && /^[0-9a-f]{32}$/.test(msg.attemptId || '') && xQueuedAsset(sender.url,selected)){
         const file=media.xObserved?.poster===selected.boundPoster && xPlaybackFile(media.xObserved.url,selected.boundPoster);
         const postId=sender.frameId===0 && /^\d{1,22}$/.test(msg.xPost || '') && msg.poster===selected.boundPoster ? msg.xPost : '';

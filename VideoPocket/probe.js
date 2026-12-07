@@ -27,6 +27,8 @@
   const captureDenied = new WeakMap();
   const downloadAttempts = new WeakMap();
   const pendingClicks = new WeakSet();
+  const xPlayerClicks=new Map();
+  let xScroll=0;
   let xChoice,xChoiceTimer;
   const forgetXChoice=()=>{clearTimeout(xChoiceTimer);xChoice=undefined;};
   if(/^https:\/\/(?:(?:www|mobile)\.)?(?:x|twitter)\.com$/.test(location.origin) && window===window.top){
@@ -149,8 +151,8 @@
       xChoice={video:new WeakRef(video),stamp,page:location.href,at:performance.now()};
       xChoiceTimer=setTimeout(forgetXChoice,30000);
     },true);
-    addEventListener('scroll',forgetXChoice,{capture:true,passive:true});
-    addEventListener('pagehide',forgetXChoice);
+    addEventListener('scroll',e=>{if(e.isTrusted)xScroll++;forgetXChoice();},{capture:true,passive:true});
+    addEventListener('pagehide',()=>{xPlayerClicks.clear();forgetXChoice();});
     addEventListener('popstate',forgetXChoice);
   }
   let playerCapture;
@@ -705,6 +707,7 @@
       return;
     }
     if (message?.type === 'VP_CONFIRM_PLAYER') {
+      if(scrolledXPlayer(message)){respond({ok:false,scrolledPlayer:true});return;}
       const videos = [];
       videosIn(document, videos);
       const same = videos.filter(v => {
@@ -1000,13 +1003,38 @@
     }
   }
 
+  function rememberXPlayer(video,attempt,binding){
+    const {stamp}=attempt,article=video.closest('article');
+    if(!binding.xPost || !article || !video.isConnected || video.srcObject || protectedVideo(video) ||
+       !video.videoWidth || movingTimeline(video) || video.currentSrc!==stamp.url ||
+       !(stamp.url.startsWith('https://video.twimg.com/') || stamp.url.startsWith('blob:'+location.origin+'/')) ||
+       !/^https:\/\/pbs\.twimg\.com\/(?:(?:amplify_video|ext_tw_video)_thumb\/\d+\/|tweet_video_thumb\/)/.test(binding.poster))return;
+    const area=video.closest('[data-testid="videoPlayer"],[data-testid="videoComponent"]');
+    let thumb;
+    if(!video.poster){
+      const imgs=area?.querySelectorAll('img');
+      if(imgs?.length!==1 || imgs[0].currentSrc.split(/[?#]/,1)[0]!==binding.poster)return;
+      thumb=imgs[0];
+    }
+    const invalidate=()=>xPlayerClicks.delete(attempt.id);
+    for(const type of ['loadstart','emptied','encrypted'])video.addEventListener(type,invalidate);
+    xPlayerClicks.set(attempt.id,{video,article,area,thumb,thumbSrc:thumb?.src,thumbSet:thumb?.srcset,poster:video.poster,
+      src:video.getAttribute('src'),stamp,binding,page:location.href,at:performance.now(),scroll:xScroll});
+    return ()=>{invalidate();for(const type of ['loadstart','emptied','encrypted'])video.removeEventListener(type,invalidate);};
+  }
+  function scrolledXPlayer(m){
+    const c=xPlayerClicks.get(m.attemptId);
+    if(!c || c.scroll===xScroll || c.page!==location.href || performance.now()-c.at>90000 ||
+       m.playerSrc!==c.stamp.url || m.poster!==c.binding.poster || m.xPost!==c.binding.xPost || m.ordinal!==c.binding.ordinal)return false;
+    const {video:v,article,area,thumb,stamp}=c;
+    if(v.isConnected || article.isConnected || v.closest('article')!==article || protectedVideo(v) ||
+       v.srcObject || v.poster!==c.poster || v.currentSrc!==stamp.url || v.getAttribute('src')!==c.src ||
+       loadTimes.get(v)!==stamp.since || xPostForVideo(v)!==m.xPost || xHint(v,m.xPost).ordinal!==m.ordinal)return false;
+    return !thumb || (thumb.closest('article')===article && v.closest('[data-testid="videoPlayer"],[data-testid="videoComponent"]')===area &&
+      area.querySelectorAll('img').length===1 && area.querySelector('img')===thumb && thumb.src===c.thumbSrc && thumb.srcset===c.thumbSet &&
+      (thumb.currentSrc || thumb.src).split(/[?#]/,1)[0]===m.poster);
+  }
   async function saveBoundVideo(video,source,stream,stamp,clickedPost){
-      let url = explicitUrl(video);
-      if (!url) {
-        if (await blobFormat(video, source)) url = source;
-        if (!sameVideo(video,stamp)) return;
-      }
-      if (!url && video === activeVideo) showMessage('正在查找这条视频…');
       const attempt = {id:localId(),stamp};
       downloadAttempts.set(video,attempt);
       if(clickedPost!==xPostForVideo(video)){
@@ -1015,8 +1043,21 @@
       }
       const xPost = clickedPost;
       const binding=xPost?{xPost,poster:playerPoster(video).split(/[?#]/,1)[0],...xHint(video,xPost)}:{};
-      const response = await chrome.runtime.sendMessage(url ? {type: 'PAGE_SAVE', url, attemptId:attempt.id,...binding} :
-        {type: 'PAGE_SAVE_CURRENT', playerSrc:source, attemptId:attempt.id,...binding});
+      const clear=xPost && rememberXPlayer(video,attempt,binding);
+      let response;
+      try{
+        let url=explicitUrl(video);
+        if(!url){
+          if(await blobFormat(video,source))url=source;
+          if(!sameVideo(video,stamp)){
+            if(!scrolledXPlayer({attemptId:attempt.id,playerSrc:source,...binding}))return;
+            url='';
+          }
+        }
+        if(!url && video===activeVideo)showMessage('正在查找这条视频…');
+        response=await chrome.runtime.sendMessage(url?{type:'PAGE_SAVE',url,attemptId:attempt.id,...binding}:
+          {type:'PAGE_SAVE_CURRENT',playerSrc:source,attemptId:attempt.id,...binding});
+      }finally{if(clear)clear();}
       if (attempt.failed) return {error:'文件下载中断，请重试。'};
       if (response?.playerChanged && video === activeVideo && video.isConnected && !hudHidden && !protectedVideo(video)) {
         show(video);
