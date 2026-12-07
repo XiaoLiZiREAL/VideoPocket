@@ -270,7 +270,7 @@
       const b=node.getBoundingClientRect();
       return Math.max(Math.abs(b.top-r.top),Math.abs(b.left-r.left),Math.abs(b.bottom-r.bottom),Math.abs(b.right-r.right))<=3;
     };
-    const officialCover=/^https:\/\/pbs\.twimg\.com\/(?:amplify_video|ext_tw_video)_thumb\/\d{1,22}\/(?:pu\/)?img\/[\w-]+(?:\.(?:jpe?g|png|webp)(?::(?:thumb|small|medium|large|orig))?)?$/;
+    const officialCover=/^https:\/\/pbs\.twimg\.com\/(?:(?:amplify_video|ext_tw_video)_thumb\/\d{1,22}\/(?:pu\/)?img\/|tweet_video_thumb\/)[\w-]+(?:\.(?:jpe?g|png|webp)(?::(?:thumb|small|medium|large|orig))?)?$/;
     let poster='';
     for (const img of area.querySelectorAll('img')) {
       if (img.closest(marker)!==area || img.closest('[hidden],[inert],[aria-hidden="true"]') || !aligned(img)) continue;
@@ -385,7 +385,7 @@
         visiblePlayback, liveTimeline, playerRecordKey, preferTabRecording:visible.has(video) && needsTabRecording(video),
         playerCanRewind:!!playerRecordKey && canRecordFromStart(video),
         recordKey: canWatchEnd ? recordKeys.get(video) : null,
-        poster: (/^https:\/\/pbs\.twimg\.com\/(?:amplify_video|ext_tw_video)_thumb\//.test(poster) ||
+        poster: (/^https:\/\/pbs\.twimg\.com\/(?:amplify_video|ext_tw_video|tweet_video)_thumb\//.test(poster) ||
           (location.origin === 'https://bsky.app' && poster.startsWith('https://video.bsky.app/watch/')))
           ? poster.split(/[?#]/,1)[0] : '',
         ...source, blobExt: ext && mediaSource(video).url === source.url ? ext : '', mseLike,

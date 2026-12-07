@@ -1,4 +1,4 @@
-import {bindXPlayer,isXPlayerFrame,xProgressiveFile,xObservedFile} from './x-player.mjs';
+import {bindXPlayer,isXPlayerFrame,xProgressiveFile,xGifAsset,xObservedFile} from './x-player.mjs';
 import {bindBlueskyVideo} from './bsky.mjs';
 import {bindCctvPlayback} from './cctv.mjs';
 import {bindWeiboPost} from './weibo.mjs';
@@ -136,7 +136,7 @@ function navigated({tabId, frameId, timeStamp}) {
 export function installDiscovery() {
   chrome.webRequest.onCompleted.addListener(r => {
     if (r.tabId<0 || !r.documentId || !isXPlayerFrame(r.initiator) || ![200,206].includes(r.statusCode) ||
-        !xProgressiveFile(r.url) || !r.responseHeaders?.some(h => h.name.toLowerCase()==='content-type' &&
+        (!xProgressiveFile(r.url) && !xGifAsset(r.url)) || !r.responseHeaders?.some(h => h.name.toLowerCase()==='content-type' &&
           /^video\/mp4(?:\s*;|$)/i.test(h.value || ''))) return;
     change(r.tabId, state => {
       if (r.timeStamp < Math.max(state.cutoffs[0] || 0,state.cutoffs[r.frameId] || 0)) return state;

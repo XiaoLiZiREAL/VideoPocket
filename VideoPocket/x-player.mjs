@@ -16,6 +16,15 @@ function resourceAsset(address) {
   } catch { return ''; }
 }
 
+// X's animated GIFs are complete MP4s keyed by the same token as the poster.
+// They have no resolution directory and must not participate in quality ranking.
+export function xGifAsset(address) {
+  const url=officialUrl(address,'video.twimg.com');
+  if(!url || url.hash || (url.search && !/^\?tag=\d{1,10}$/.test(url.search)))return '';
+  const key=/^\/tweet_video\/([\w-]{1,128})\.mp4$/.exec(url.pathname)?.[1];
+  return key?'tweet_video/'+key:'';
+}
+
 // Progressive files use a resolution directory. Init fragments and HLS tracks
 // may also end in .mp4 but do not describe a complete rendition.
 export function xProgressiveFile(address) {
@@ -52,8 +61,12 @@ export function withXPlaybackFile(item,file){
 
 export function xObservedFile(bound, entries, cutoff) {
   if (!bound || bound.video.liveTimeline || !(bound.video.duration>0) || !(bound.video.height>0)) return null;
-  const files = entries.filter(e => e.xFile && e.timeStamp >= cutoff && bound.accepts(e.url))
-    .map(e => xProgressiveFile(e.url)).filter(Boolean).sort((a,b) => b.pixels-a.pixels);
+  const observed = entries.filter(e => e.xFile && e.timeStamp >= cutoff && bound.accepts(e.url));
+  if(bound.gifAsset){
+    const urls=new Set(observed.filter(e=>xGifAsset(e.url)===bound.gifAsset).map(e=>e.url));
+    return urls.size===1?[...urls][0]:null;
+  }
+  const files = observed.map(e => xProgressiveFile(e.url)).filter(Boolean).sort((a,b) => b.pixels-a.pixels);
   if (!files.length || files.some(f => f.pixels===files[0].pixels && f.url!==files[0].url)) return null;
   return files[0].url;
 }
@@ -71,7 +84,11 @@ export function bindXPlayer(frame, current, clicked) {
     const poster = new URL(video.poster);
     if (poster.origin !== 'https://pbs.twimg.com' || poster.username || poster.password) return null;
     const match = /^\/(amplify_video|ext_tw_video)_thumb\/(\d{1,22})\//.exec(poster.pathname);
-    if (!match) return null;
+    if (!match) {
+      const gifAsset=widgetPoster(poster.href)?.asset;
+      if(!gifAsset?.startsWith('tweet_video/'))return null;
+      return {video,gifAsset,accepts:url=>xGifAsset(url)===gifAsset};
+    }
     const asset = match[1] + '/' + match[2];
     return {video, accepts: url => resourceAsset(url) === asset};
   } catch { return null; }
