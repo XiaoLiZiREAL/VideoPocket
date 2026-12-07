@@ -22,7 +22,7 @@
   let hudKnown = false;
   let hudHidden = false;
   let hudQuery;
-  let pageJob;
+  const pageJobs=new WeakMap();
   const recordingOffers = new WeakMap();
   const captureDenied = new WeakMap();
   const downloadAttempts = new WeakMap();
@@ -736,32 +736,36 @@
   }
 
   function jobLabel(video) {
-    if (pageJob?.video !== video || pageJob.source !== mediaSource(video).url || pageJob.stream !== video.srcObject) return '';
+    const pageJob=pageJobs.get(video);
+    if (!pageJob || pageJob.source !== mediaSource(video).url || pageJob.stream !== video.srcObject ||
+        (pageJob.stamp && !sameVideo(video,pageJob.stamp))) return '';
     if (pageJob.phase === 'live') return '停止并保存';
+    if (pageJob.phase === 'queued') return '已排队';
     if (pageJob.phase === 'saving' || pageJob.phase === 'finishing') return '正在保存…';
     return pageJob.total ? '保存中 ' + Math.floor(100 * pageJob.done / pageJob.total) + '%' : '正在读取…';
   }
 
-  function trackJob(id, video, source, stream) {
-    const watch = {id, video, source, stream, finalChecks:0};
-    pageJob = watch;
+  function trackJob(id, video, source, stream, stamp) {
+    const watch = {id, video, source, stream, stamp, finalChecks:0};
+    pageJobs.set(video,watch);
     async function poll() {
-      if (pageJob !== watch) return;
-      if (!video.isConnected || source !== mediaSource(video).url || stream !== video.srcObject) {
-        pageJob = null;
+      if (pageJobs.get(video) !== watch) return;
+      if (!video.isConnected || source !== mediaSource(video).url || stream !== video.srcObject ||
+          (stamp && !sameVideo(video,stamp))) {
+        pageJobs.delete(video);
         chrome.runtime.sendMessage({type:'PAGE_FINISH_LIVE', jobId:id, sourceClosed:true}).catch(() => {});
         return;
       }
       let result;
       try { result = await chrome.runtime.sendMessage({type:'PAGE_JOB', jobId:id}); }
       catch { /* A superseded extension context cannot receive further updates. */ }
-      if (pageJob !== watch) return;
+      if (pageJobs.get(video) !== watch) return;
       if (!result?.job) {
         if (result?.ok && !result.message && ++watch.finalChecks <= 2) {
           setTimeout(poll, 350);
           return;
         }
-        pageJob = null;
+        pageJobs.delete(video);
         if (activeVideo === video) {
           show(video);
           if ((result?.message || result?.error) && !sameVideo(video,recordingOffers.get(video))) showMessage(result.message || result.error);
@@ -825,12 +829,13 @@
         return;
       }
       if (jobLabel(video)) {
+        const pageJob=pageJobs.get(video);
         if (pageJob.phase === 'live') {
           const current = pageJob;
           const result = await chrome.runtime.sendMessage({type:'PAGE_FINISH_LIVE', jobId:current.id});
-          if (result?.ok && pageJob === current) current.phase = 'finishing';
+          if (result?.ok && pageJobs.get(video) === current) current.phase = 'finishing';
           if (video === activeVideo && sameVideo(video,stamp)) showMessage(result?.error || '正在生成直播文件…');
-        } else showMessage('正在保存，可在视频口袋里查看进度');
+        } else showMessage(pageJob.phase==='queued'?'已排队，前一条保存后会自动下载':'正在保存，可在视频口袋里查看进度');
         return;
       }
       await saveBoundVideo(video,source,stream,stamp,clickedPost);
@@ -865,7 +870,8 @@
         showMessage(response.message);
         return response;
       }
-      if (response?.jobId) trackJob(response.jobId, video, source, stream);
+      if (response?.jobId) trackJob(response.jobId, video, source, stream,
+        /^https:\/\/(?:(?:www|mobile)\.)?(?:x|twitter)\.com$/.test(location.origin)?stamp:undefined);
       if (response?.offerPlayerRecording && offerRecording(video,stamp)) return;
       if (video === activeVideo && sameVideo(video,stamp)) {
         showMessage(response?.message || response?.error || (response?.ok ? '已提交' : '请打开工具栏中的扩展查看'));

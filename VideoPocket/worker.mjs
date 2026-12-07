@@ -16,7 +16,7 @@ import {findMangoPlayback,getMedia, installDiscovery, savePageBlob, setCaptureHu
 import {matchMangoFragment} from "./hls.mjs";
 import {resolveBiliShare} from './bili-share.mjs';
 import {biliPage,biliTargetMatches,getBiliMedia,readBiliPageRange,releaseBiliRead} from "./bili.mjs";
-import {isXPlayerFrame,widgetPoster,xProgressiveFile,xPlaybackFile,withXPlaybackFile} from "./x-player.mjs";
+import {isXPlayerFrame,widgetPoster,xProgressiveFile,xPlaybackFile,withXPlaybackFile,xQueuedAsset} from "./x-player.mjs";
 import {parseXUserLink, readXCardVideo, readXSolePlayerVideo, readXNumberedCard, readXPostLinkItems, readXWidgetItems, saveWidgetPopupChoice, widgetPopupChoices} from "./x-widget-source.mjs";
 import {resolveTikTokFile,tikTokPostLink} from "./tiktok.mjs";
 import {bindBlueskyVideo, resolveBlueskyFile, blueskyPostLink, resolveBlueskyPost} from "./bsky.mjs";
@@ -485,13 +485,14 @@ async function save(tabId, url, currentMedia, sender, attemptId, report) {
         if(item.kind==='bili' && !await biliTabAvailable(tabId,report?.helperToken))
           throw Object.assign(Error('后台标签页的用途已变化。'),{code:'BILI_SOURCE_CHANGED'});
         started = await engine("assemble", {...source, pageToken, title: item.title, tabId, ...report, kind: item.kind, cctvPlayer: item.cctvPlayer,
-          liveEdges: item.liveEdges, owner, documentId: sender?.documentId || item.documentId, frameId: sender?.frameId ?? item.frameId});
+          liveEdges: item.liveEdges, owner, xAsset:owner && !media.protected && sender.documentId===item.documentId ? xQueuedAsset(sender.url,item) : '',
+          documentId: sender?.documentId || item.documentId, frameId: sender?.frameId ?? item.frameId});
       } catch (error) {
         if (pageToken) await chrome.storage.session.remove("pageRead:" + pageToken);
         throw error;
       }
       await syncBadge(tabId);
-      return {ok: true, jobId: started.assembly?.id, message: item.live ? "正在保存直播" : "正在处理分段视频"};
+      return {ok: true, jobId: started.acceptedId || started.assembly?.id, message: started.queued ? "已排队，前一条保存后会自动下载" : item.live ? "正在保存直播" : "正在处理分段视频"};
     }
     if (!/^https?:\/\//i.test(item.url)) throw new Error("视频地址无效。请播放视频后重试。");
     if (item.tikTokPost) {
@@ -870,7 +871,7 @@ async function handlePopup(msg) {
       const [state, tab] = await Promise.all([engineState(),chrome.tabs.get(tabId)]);
       const job=state.assembly;
       const scope=tab.incognito ? 'private' : 'normal';
-      return {ok:true,recording:state.recording,assembly:job?.linkScope && job.linkScope!==scope ? null : job,notice:await getNotice(tabId,tab)};
+      return {ok:true,recording:state.recording,assembly:job?.linkScope && job.linkScope!==scope ? null : job,waiting:(state.waiting || []).filter(j=>j.tabId===tabId),notice:await getNotice(tabId,tab)};
     }
     case "SAVE": return typeof msg.url === 'string' && msg.url.startsWith('vp-x-widget:')
       ? saveWidgetPopupChoice(tabId, msg.url) : save(tabId, msg.url);
@@ -902,7 +903,8 @@ async function handlePopup(msg) {
     case "FINISH_LIVE":
     case "CANCEL_HLS":
     case "CANCEL_ASSEMBLY": {
-      const {assembly:job}=await engineState();
+      const {assembly:job,waiting=[]}=await engineState();
+      if(msg.type==='CANCEL_ASSEMBLY' && waiting.some(j=>j.id===msg.jobId && j.tabId===tabId))return engine('cancelAssembly',{tabId,jobId:msg.jobId});
       if (!job || (msg.jobId && msg.jobId !== job.id)) return {ok:true};
       if (job.linkScope) {
         const tab=await chrome.tabs.get(tabId);
@@ -1064,12 +1066,14 @@ async function handlePage(msg, sender) {
   if (msg.type.startsWith("PAGE_PLAYER_")) return handlePlayerRecording(msg,sender);
   if (msg.type === "PAGE_JOB" || msg.type === "PAGE_FINISH_LIVE") {
     if (typeof msg.jobId !== "string" || !msg.jobId) return {ok:false, error:"这次保存已结束"};
-    const {assembly} = await engineState();
+    const state = await engineState();
+    const assembly = state.assembly?.id===msg.jobId ? state.assembly : (state.waiting || []).find(j=>j.id===msg.jobId);
     if (!assembly || assembly.tabId !== tabId || assembly.id !== msg.jobId || assembly.documentId !== sender.documentId) {
       const latest = await getNotice(tabId);
       return {ok:true, message: latest?.jobId === msg.jobId ? latest.message : ""};
     }
     if (msg.type === "PAGE_FINISH_LIVE") {
+      if (assembly.phase==='queued') return {ok:true};
       await engine("finishLive", {tabId, jobId: assembly.id, sourceClosed: !!msg.sourceClosed});
       return {ok:true};
     }
@@ -1111,7 +1115,7 @@ async function handlePage(msg, sender) {
           {documentId:rec.documentId}).catch(() => {});
       }
     }
-    if (state.assembly?.tabId === tabId && state.assembly.kind !== 'mp4' && (!state.assembly.linkScope || state.assembly.kind==='bili')) await engine("cancelAssembly", {tabId,jobId:state.assembly.id});
+    if (state.assembly?.tabId === tabId && state.assembly.kind !== 'mp4' && (!state.assembly.linkScope || state.assembly.kind==='bili')) await engine("cancelAssembly", {tabId,jobId:state.assembly.id,discardWaiting:true});
     return {ok: true};
   }
   const clicked = msg.type === "PAGE_SAVE_CURRENT" ? {playerSrc: msg.playerSrc,

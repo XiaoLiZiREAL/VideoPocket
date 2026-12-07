@@ -19,6 +19,7 @@ import {LiveStorageError} from './live-hls.mjs';
 
 let recordingJob = null;
 let assembly = null;
+const waiting = [];
 const files = new Map();
 const streamableTransfers = new Set();
 
@@ -27,7 +28,8 @@ function status() {
     transferring: streamableTransfers.size > 0 || files.size > 0,
     recording: recordingJob ? {...recordingJob.capture.status(), captureId: recordingJob.captureId,
       target: recordingJob.target} : null,
-    assembly: assembly ? {...assembly.progress} : null
+    assembly: assembly ? {...assembly.progress} : null,
+    waiting:waiting.map(({job})=>({...job.progress}))
   };
 }
 
@@ -180,6 +182,7 @@ async function assemble(job, source) {
       signal,
       transmuxTs,
       anonymous:!!job.progress.linkScope,
+      vodOnly:!!job.xAsset,
       redditTrack:job.redditTrack,
       cctvPlayer: job.cctvPlayer,
       cctvPlaylist: job.cctvPlaylist,
@@ -209,7 +212,11 @@ async function assemble(job, source) {
     offerRecording = failed && !job.finish.signal.aborted && job.progress.phase !== 'saving' &&
       !(error instanceof LiveStorageError) && error.name !== 'NotAllowedError' && !/受保护|加密|播放保护/.test(message);
   } finally {
-    if (assembly === job) assembly = null;
+    if (assembly === job) {
+      assembly = null;
+      const next=waiting.shift();
+      if(next)runAssembly(next.job,next.source);
+    }
     if (job.pageToken) void tellWorker({type: 'ENGINE_RANGE_END', token: job.pageToken}).catch(() => {});
     if(job.helperToken)void tellWorker({type:'ENGINE_BILI_TAB_DONE',tabId:job.progress.tabId,token:job.helperToken}).catch(()=>{});
     if (job.progress.tabId!==tabId) notice(job.progress.tabId,'');
@@ -265,18 +272,33 @@ async function saveFileLink({url,original,kind,exactFile,pending,tikTokPage,douy
   return {blob:file.blob.slice(0,file.blob.size,kind==='ogv'?'video/ogg':kind==='mov'?'video/quicktime':'video/'+kind),cleanup:file.clean,ext:kind,warning};
 }
 
-function startAssembly({tabId, resultTabId, helperToken, title, url, kind, pair, original, exactFile, tikTokPage, douyinPage, commonsPage, peer, xQuality, redditTrack, responseToken, linkScope = false, pageToken, documentId, frameId, cctvPlayer, cctvPlaylist, liveEdges, owner}) {
-  if (assembly) throw new Error('正在保存另一个视频，请等待完成或先取消。');
+function runAssembly(job,source) {
+  assembly=job;
+  job.progress.phase='fetching';
+  void assemble(job,source);
+}
+
+function startAssembly({tabId, resultTabId, helperToken, title, url, kind, pair, original, exactFile, tikTokPage, douyinPage, commonsPage, peer, xQuality, redditTrack, responseToken, linkScope = false, pageToken, documentId, frameId, cctvPlayer, cctvPlaylist, liveEdges, owner, xAsset}) {
+  const queued=!!assembly;
+  if(queued){
+    if(!xAsset || !assembly.xAsset || assembly.progress.tabId!==tabId || assembly.progress.documentId!==documentId)
+      throw new Error('正在保存另一个视频，请等待完成或先取消。');
+    const existing=[assembly,...waiting.map(w=>w.job)].find(job=>job.xAsset===xAsset);
+    if(existing)return {acceptedId:existing.progress.id,queued:existing!==assembly};
+    if(waiting.length>=32)throw Error('已有 32 条视频在排队，请等一条完成后再试。');
+  }
   if (!isFileKind(kind) && !['dash','hls','bili'].includes(kind)) throw new Error('无法识别视频格式。');
   if (!Number.isInteger(tabId) || (kind === 'bili' ? !pair : !/^https?:\/\//i.test(url))) {
     throw new Error('视频地址无效，请重新播放后重试。');
   }
-  const job = {control: new AbortController(), finish: new AbortController(), resultTabId, helperToken, pageToken, cctvPlayer, cctvPlaylist, liveEdges, owner, redditTrack, progress: {
+  const job = {control: new AbortController(), finish: new AbortController(), resultTabId, helperToken, pageToken, cctvPlayer, cctvPlaylist, liveEdges, owner, redditTrack, xAsset, progress: {
     id: crypto.randomUUID(), tabId, title, kind, linkScope, startedAt:Date.now(), documentId, frameId, needsPage: !!pageToken && !helperToken, done: 0, total: 0, phase: 'fetching'
   }};
   const pending=responseToken?takeResponse(responseToken,url,kind):null;
-  assembly = job;
-  void assemble(job, kind === 'bili' ? pair : isFileKind(kind) ? {url,original,kind,exactFile,pending,tikTokPage,douyinPage,commonsPage,peer,xQuality} : url);
+  const source=kind === 'bili' ? pair : isFileKind(kind) ? {url,original,kind,exactFile,pending,tikTokPage,douyinPage,commonsPage,peer,xQuality} : url;
+  if(queued){job.progress.phase='queued';waiting.push({job,source});}
+  else runAssembly(job,source);
+  return {acceptedId:job.progress.id,queued};
 }
 
 async function matchManifest({kind, url, evidence, duration, compatibilityOnly, hlsGroup, liveTimeline, cctvPlayer, collectEdges}) {
@@ -340,7 +362,7 @@ async function handle(message) {
     case 'playerEnd': return {playerFinalized:await endPlayer(message)};
     case 'stop': await stopRecording(message, false); break;
     case 'discard': await stopRecording(message, true); break;
-    case 'assemble': startAssembly(message); break;
+    case 'assemble': return startAssembly(message);
     case 'finishLive':
       if (!assembly || assembly.progress.id !== message.jobId || assembly.progress.tabId !== message.tabId ||
           assembly.progress.kind !== 'hls' || assembly.progress.phase === 'saving') break;
@@ -349,6 +371,14 @@ async function handle(message) {
       assembly.finish.abort();
       break;
     case 'cancelAssembly':
+      if(message.discardWaiting && Number.isInteger(message.tabId)){
+        for(let i=waiting.length-1;i>=0;i--)if(waiting[i].job.progress.tabId===message.tabId)waiting.splice(i,1);
+        if(assembly?.xAsset && assembly.progress.tabId===message.tabId)assembly.control.abort();
+      }
+      if(message.jobId && Number.isInteger(message.tabId)){
+        const i=waiting.findIndex(w=>w.job.progress.id===message.jobId && w.job.progress.tabId===message.tabId);
+        if(i!==-1){waiting.splice(i,1);notice(message.tabId,'已取消排队的视频。',false,message.jobId);break;}
+      }
       if (message.jobId && assembly?.progress.id !== message.jobId) break;
       if (assembly && Number.isInteger(message.tabId) && message.tabId !== assembly.progress.tabId) {
         throw new Error('当前下载来自另一个标签页。');

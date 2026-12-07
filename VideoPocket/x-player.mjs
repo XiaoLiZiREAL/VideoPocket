@@ -31,6 +31,14 @@ export function xPlaybackFile(address,poster){
   return file && asset && resourceAsset(file.url)===asset?file:null;
 }
 
+// Only a completed VOD match from the clicked X player can wait off-page.
+export function xQueuedAsset(frame,item) {
+  if (!isXPlayerFrame(frame) || item.kind!=='hls' || !item.soleFrameManifest || item.live || item.liveTimeline ||
+      item.pageTransport || !item.documentId || !(item.mediaDuration>0) || !Number.isFinite(item.mediaDuration)) return '';
+  const key=widgetPoster(item.boundPoster)?.asset;
+  return key && resourceAsset(item.url)===key ? key : '';
+}
+
 // The player may already have a larger progressive file than the widget lists.
 export function withXPlaybackFile(item,file){
   if(!file)return item;

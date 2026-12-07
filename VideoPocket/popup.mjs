@@ -241,6 +241,12 @@ function draw() {
   document.body.dataset.mode = mode;
   el("headline").textContent = title;
   el("headline").title = title;
+  const waiting=state.waiting || [];
+  if(waiting.length){
+    desc+=' · 还有 '+waiting.length+' 条视频排队等待下载';
+    const last=waiting[waiting.length-1];
+    extra.push(['取消最后一条排队下载',()=>perform('CANCEL_ASSEMBLY',{jobId:last.id})]);
+  }
   el("description").textContent = desc;
   primary.textContent = busy ? "正在处理…" : caption;
   primary.disabled = busy || !action;

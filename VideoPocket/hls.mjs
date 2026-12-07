@@ -288,6 +288,7 @@ async function downloadPair(videoUrl, audioUrl, options) {
     lists.push(list);
   }
   if (edges.some(Boolean) || lists.some(list => !list.lines.includes('#EXT-X-ENDLIST'))) {
+    if(options.vodOnly)throw unsupported('播放列表已变为直播，请回到当前视频重新选择');
     if (lists.some(list => !list.lines.some(line => line.startsWith('#EXT-X-MAP:')))) {
       throw unsupported('这种独立音轨的直播采用了其他分段格式');
     }
@@ -395,6 +396,7 @@ async function downloadPlaylist(url, options, seen = new Set(), depth = 0, allow
   if (!lines.some(line => line.startsWith('#EXT-X-STREAM-INF:'))) {
     const edge = options.liveEdges?.find(entry => entry.playlist === url);
     if (edge || !lines.includes('#EXT-X-ENDLIST')) {
+      if(options.vodOnly)throw unsupported('播放列表已变为直播，请回到当前视频重新选择');
       const first = initialLiveWindow({lines,finalUrl},edge);
       if (!options.finishSignal) throw unsupported('直播需要从直播保存入口开始');
       const state = {seen:new Set(), tracks:new Map(), privatePids:new Set(), allowSilent};
