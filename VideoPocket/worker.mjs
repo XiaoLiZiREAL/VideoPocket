@@ -16,7 +16,7 @@ import {findMangoPlayback,getMedia, installDiscovery, savePageBlob, setCaptureHu
 import {matchMangoFragment} from "./hls.mjs";
 import {resolveBiliShare} from './bili-share.mjs';
 import {biliPage,biliTargetMatches,getBiliMedia,readBiliPageRange,releaseBiliRead} from "./bili.mjs";
-import {isXPlayerFrame,widgetPoster,xPlaybackFile,withXPlaybackFile} from "./x-player.mjs";
+import {isXPlayerFrame,widgetPoster,xProgressiveFile,xPlaybackFile,withXPlaybackFile} from "./x-player.mjs";
 import {parseXUserLink, readXCardVideo, readXSolePlayerVideo, readXNumberedCard, readXPostLinkItems, readXWidgetItems, saveWidgetPopupChoice, widgetPopupChoices} from "./x-widget-source.mjs";
 import {resolveTikTokFile,tikTokPostLink} from "./tiktok.mjs";
 import {bindBlueskyVideo, resolveBlueskyFile, blueskyPostLink, resolveBlueskyPost} from "./bsky.mjs";
@@ -1030,7 +1030,8 @@ async function savePublicXCard(msg,sender,hasObservedFile=false,playingFile) {
     const {source}=await engine('publicXSource',{postId:msg.xPost,hasObservedFile});
     if(sole && !numbered){
       item=await readXSolePlayerVideo(msg.xPost,source);
-    }else item=numbered?await readXNumberedCard(msg.xPost,source,msg.ordinal,msg.poster):withXPlaybackFile(await readXCardVideo(msg.xPost,source,msg.poster),playingFile);
+    }else item=numbered?await readXNumberedCard(msg.xPost,source,msg.ordinal,msg.poster):await readXCardVideo(msg.xPost,source,msg.poster);
+    item=withXPlaybackFile(item,playingFile);
   } catch { /* Continue to ordinary player saving options when the public widget is unavailable. */ }
   if(!item){if(!(await confirm())?.ok)return changed;return;}
   const owner={documentId:sender.documentId,attemptId:msg.attemptId};
@@ -1086,7 +1087,8 @@ async function handlePage(msg, sender) {
     const {documentId, frameId} = sender;
     if (!documentId || !/^[0-9a-f]{32}$/.test(msg.attemptId || '')) throw new Error('请在想下载的视频上重新点击。');
     const media = await listedMedia(tabId,false,{playerSrc:msg.url,documentId,frameId});
-    const playingFile=msg.xPost && !media.protected && xPlaybackFile(msg.url,msg.poster);
+    const playingFile=msg.xPost && !media.protected && (xPlaybackFile(msg.url,msg.poster) ||
+      (msg.poster==='' && (msg.solePlayer || msg.ordinal) && xProgressiveFile(msg.url)));
     if(playingFile){
       // The click can upgrade the playing file. Give the official widget its
       // normal lookup window before falling back to the current rendition.
@@ -1094,7 +1096,7 @@ async function handlePage(msg, sender) {
       if(result)return result;
     }
     const current = await chrome.tabs.sendMessage(tabId, {type:'VP_CONFIRM_PLAYER',playerSrc:msg.url,
-      attemptId:msg.attemptId,explicit:true,...(playingFile && {xPost:msg.xPost,poster:msg.poster})}, {documentId}).catch(() => null);
+      attemptId:msg.attemptId,explicit:true,...(playingFile && {xPost:msg.xPost,poster:msg.poster,ordinal:msg.ordinal,solePlayer:msg.solePlayer})}, {documentId}).catch(() => null);
     if (!current?.ok) return {ok:true, playerChanged:true, message:"播放器已切换，请在想保存的视频上再点一次。"};
     return save(tabId,msg.url,media,sender,msg.attemptId);
   }

@@ -224,13 +224,22 @@
     return points.filter(([x,y]) => document.elementFromPoint(rect.x + x*rect.width, rect.y + y*rect.height) === video).length >= 3;
   }
 
+  function xViewerSelection(video) {
+    const path=/^\/(?:\w{1,15}|i\/web)\/status\/(\d{1,22})\/video\/([1-4])\/?$/.exec(location.pathname);
+    if(!path)return null;
+    const full=document.fullscreenElement,dialog=video.closest('[role="dialog"]'),scope=dialog || (full?.contains(video)?full:null);
+    if(!scope || (scope!==video && scope.querySelectorAll('video').length!==1))return null;
+    if(!dialog){
+      const a=video.closest('a[href]');
+      if(!a || a.origin!==location.origin || a.username || a.password || a.pathname.replace(/\/$/,'')!==location.pathname.replace(/\/$/,''))return null;
+    }
+    return {id:path[1],ordinal:Number(path[2])};
+  }
   function xPostForVideo(video) {
     if(window!==window.top || !/^https:\/\/(?:(?:www|mobile)\.)?(?:x|twitter)\.com$/.test(location.origin))return null;
     const article=video.closest('article');
-    if(!article){
-      const dialog=video.closest('[role="dialog"]'),path=/^\/\w{1,15}\/status\/(\d{1,22})\/video\/[1-4]\/?$/.exec(location.pathname);
-      return path && dialog?.querySelectorAll('video').length===1?path[1]:null;
-    }
+    const viewer=xViewerSelection(video);
+    if(!article)return viewer?.id || null;
     const ids=new Set();
     for(const time of article.querySelectorAll('a[href] time')){
       if(time.closest('article')!==article)continue;
@@ -239,15 +248,21 @@
       const id=/^\/(?:\w{1,15}|i\/web)\/status\/(\d{1,22})\/?$/.exec(link.pathname)?.[1];
       if(id)ids.add(id);
     }
-    return ids.size===1 ? [...ids][0] : null;
+    if(ids.size===1)return [...ids][0];
+    if(!ids.size && viewer){
+      const a=video.closest('a[href]');
+      if(a?.origin===location.origin && !a.username && !a.password &&
+          a.pathname.replace(/\/$/,'')===location.pathname.replace(/\/$/,''))return viewer.id;
+    }
+    return null;
   }
 
   function xHint(video,id){
     if(!id)return {};
-    const a=video.closest('a[href]'),article=video.closest('article'),dialog=video.closest('[role="dialog"]');
+    const a=video.closest('a[href]'),article=video.closest('article'),viewer=xViewerSelection(video);
     const re=new RegExp('^/(?:\\w{1,15}|i/web)/status/'+id+'/video/([1-4])/?$');
-    const n=(a?.origin===location.origin && re.exec(a.pathname)?.[1]) ||
-      (dialog?.querySelectorAll('video').length===1 && re.exec(location.pathname)?.[1]);
+    const n=(a?.origin===location.origin && !a.username && !a.password && re.exec(a.pathname)?.[1]) ||
+      (viewer?.id===id && viewer.ordinal);
     if(n)return {ordinal:Number(n)};
     return !video.poster && article?.querySelectorAll('video').length===1 && !article.querySelector('article')?{solePlayer:true}:{};
   }
@@ -442,7 +457,7 @@
       if(protectedVideo(video) || pendingClicks.has(video) || jobLabel(video)){
         respond({error:protectedVideo(video)?'这个播放器已启用内容保护。':'这段视频正在处理，请稍候。'});return;
       }
-      pendingClicks.add(video);const stamp=sourceStamp(video);stamp.xPost=xPostForVideo(video);
+      pendingClicks.add(video);const stamp=sourceStamp(video);stamp.xPost=xPostForVideo(video);stamp.ordinal=xHint(video,stamp.xPost).ordinal;
       saveBoundVideo(video,stamp.url,stamp.stream,stamp,stamp.xPost).then(r=>respond(r || {error:'播放器已切换，请再点一次。'}),e=>respond({error:e.message})).finally(()=>pendingClicks.delete(video));
       return true;
     }
@@ -572,7 +587,7 @@
   function sameVideo(video, stamp) {
     return !!stamp && video.isConnected && mediaSource(video).url === stamp.url &&
       video.srcObject === stamp.stream && video.poster === stamp.poster && loadTimes.get(video) === stamp.since &&
-      (stamp.xPost==null || stamp.xPost===xPostForVideo(video));
+      (stamp.xPost==null || (stamp.xPost===xPostForVideo(video) && xHint(video,stamp.xPost).ordinal===stamp.ordinal));
   }
 
   function localId() {
@@ -742,6 +757,7 @@
     const stamp = sourceStamp(video);
     const clickedPost=xPostForVideo(video);
     stamp.xPost=clickedPost;
+    stamp.ordinal=xHint(video,clickedPost).ordinal;
     const fromStart = event.currentTarget === rewindButton;
     if (fromStart && (!sameVideo(video,recordingOffers.get(video)) || !canRecordFromStart(video) || playerCapture)) return;
     pendingClicks.add(video);
