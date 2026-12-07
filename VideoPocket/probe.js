@@ -27,6 +27,30 @@
   const captureDenied = new WeakMap();
   const downloadAttempts = new WeakMap();
   const pendingClicks = new WeakSet();
+  let xChoice,xChoiceTimer;
+  const forgetXChoice=()=>{clearTimeout(xChoiceTimer);xChoice=undefined;};
+  if(/^https:\/\/(?:(?:www|mobile)\.)?(?:x|twitter)\.com$/.test(location.origin) && window===window.top){
+    document.addEventListener('click',event=>{
+      if(!event.isTrusted || event.button!==0)return;
+      forgetXChoice();
+      const path=event.composedPath();
+      let video=path.find(n=>n instanceof HTMLVideoElement);
+      if(!video){
+        const control=event.target?.closest?.('button,[role="button"]');
+        const area=control?.closest('[data-testid="videoPlayer"],[data-testid="videoComponent"]');
+        if(!area || area.querySelectorAll('video').length!==1 || control.closest('a[href]'))return;
+        video=area.querySelector('video');
+        if(atPoint(document,event.clientX,event.clientY,true)!==video)return;
+      }
+      if(!video.isConnected || protectedVideo(video) || !video.currentSrc)return;
+      const stamp=sourceStamp(video);stamp.xPost=xPostForVideo(video);stamp.ordinal=xHint(video,stamp.xPost).ordinal;
+      xChoice={video:new WeakRef(video),stamp,page:location.href,at:performance.now()};
+      xChoiceTimer=setTimeout(forgetXChoice,30000);
+    },true);
+    addEventListener('scroll',forgetXChoice,{capture:true,passive:true});
+    addEventListener('pagehide',forgetXChoice);
+    addEventListener('popstate',forgetXChoice);
+  }
   let playerCapture;
 
   function httpAddress(value) {
@@ -493,8 +517,13 @@
           atPoint(document,l+w/2,t+h/2,true)===v;
       });
       const playing=visible.filter(v=>!v.paused && !v.ended);
-      const video=playing.length===1?playing[0]:visible.length===1?visible[0]:null;
-      if(!video){respond({missing:!visible.length,error:'这页有多个视频。直接点想保存的画面上的「下载视频」即可。'});return;}
+      const recent=xChoice?.page===location.href && performance.now()-xChoice.at<=30000 ? xChoice.video.deref() : null;
+      const chosen=recent && visible.includes(recent);
+      if(chosen && (xPostForVideo(recent)!==xChoice.stamp.xPost || !sameVideo(recent,xChoice.stamp))){
+        forgetXChoice();respond({error:'视频已切换，请在想保存的画面上点「下载视频」。'});return;
+      }
+      const video=chosen?recent:playing.length===1?playing[0]:visible.length===1?visible[0]:null;
+      if(!video){respond({missing:!visible.length,error:visible.length?'这页有多个视频。直接点想保存的画面上的「下载视频」即可。':'当前没有可确认的视频。请让想保存的视频出现在画面上，再点下载。'});return;}
       if(protectedVideo(video) || pendingClicks.has(video) || jobLabel(video)){
         respond({error:protectedVideo(video)?'这个播放器已启用内容保护。':'这段视频正在处理，请稍候。'});return;
       }

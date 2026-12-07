@@ -225,7 +225,7 @@ function draw() {
     mode='x-direct';el("sources").open=false;
     const named=parseXPostLink(tab.url);
     for(let i=extra.length-1;i>=0;i--)if(!/录制/.test(extra[i][0]) && !(named && extra[i][0]==='下载播放器里的视频'))extra.splice(i,1);
-    title='保存正在看的 X 视频';desc='自动匹配当前画面和清晰度。';symbol='↓';
+    title='保存正在看的 X 视频';desc='同屏有多条时，优先下载你刚点过的那条。也可以直接点视频画面上的「下载视频」。';symbol='↓';
     caption=parseXPostLink(tab.url)?'下载这条 X 帖子的视频':'下载正在看的视频';
     action=async()=>{
       if(busy)return;busy=true;draw();
