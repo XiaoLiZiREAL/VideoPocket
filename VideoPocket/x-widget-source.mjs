@@ -104,18 +104,24 @@ export async function readOnXClick(read,confirm){
   }
 }
 
-// X stores some promotional videos in a swipeable card, outside mediaDetails.
-// Use the visible slide order. Destination links and unreferenced media are
+// X stores some promotional videos in website and app cards, outside mediaDetails.
+// Use the declared layout. Destination links and unreferenced media are
 // unrelated to the clicked cover and must never supply a download URL.
-const carouselPost=Symbol('X swipeable card');
-function withCarouselMedia(post){
+const cardPost=Symbol('X card');
+function withCardMedia(post){
   if(post.mediaDetails!==undefined || post.video || post.card?.name!=='unified_card')return post;
   const raw=post.card.binding_values?.unified_card?.string_value;
   if(typeof raw!=='string')return post;
   let card;try{card=JSON.parse(raw);}catch{return post;}
-  const slides=card?.layout?.data?.slides,components=card?.component_objects,entities=card?.media_entities;
-  if(card?.type!=='video_multi_dest_carousel_website' || card.layout?.type!=='swipeable' ||
-      !Array.isArray(slides) || slides.length<2 || slides.length>12 || !components || !entities)return post;
+  const components=card?.component_objects,entities=card?.media_entities;
+  if(!components || !entities)return post;
+  let slides;
+  if(card.type==='video_multi_dest_carousel_website' && card.layout?.type==='swipeable'){
+    slides=card.layout.data?.slides;
+    if(!Array.isArray(slides) || slides.length<2 || slides.length>12)return post;
+  }else if(['video_website','video_app'].includes(card.type) && card.layout===undefined){
+    slides=[card.components];
+  }else return post;
   const mediaDetails=[],used=new Set();
   for(const slide of slides){
     if(!Array.isArray(slide) || !slide.length || slide.length>16 ||
@@ -129,7 +135,7 @@ function withCarouselMedia(post){
         widgetPoster(item.media_url_https)?.asset!=='amplify_video/'+item.id_str)return post;
     used.add(key);mediaDetails.push(item);
   }
-  return {...post,mediaDetails,[carouselPost]:true};
+  return {...post,mediaDetails,[cardPost]:true};
 }
 
 async function readWidgetPost(frameUrl, source, revalidate, cancel) {
@@ -157,7 +163,7 @@ async function readWidgetPost(frameUrl, source, revalidate, cancel) {
       text += decoder.decode(value, {stream: true});
     }
     const post = JSON.parse(text + decoder.decode());
-    return matchesPost(post,postId) ? withCarouselMedia(post) : null;
+    return matchesPost(post,postId) ? withCardMedia(post) : null;
   } catch (e) {
     cancel?.throwIfAborted();
     throw Object.assign(new Error('暂时未能读取 X 提供的视频信息，请稍后重试。'),{temporary:e?.temporary===true || controller.signal.aborted,
@@ -177,7 +183,7 @@ function describeVideos(post, postId, onlyVideo, fromPost=false) {
   const author = typeof post?.user?.screen_name === 'string' && /^[a-z0-9_]{1,15}$/i.test(post.user.screen_name)
     ? '@' + post.user.screen_name : '';
   const media = Array.isArray(post?.mediaDetails) ? post.mediaDetails : [];
-  const videoOrder = !post?.[carouselPost] && orderedAttachments(media,postId);
+  const videoOrder = !post?.[cardPost] && orderedAttachments(media,postId);
   return (fromPost?xPostItems(post,postId,videoOrder):xWidgetItems(post,postId)).map(item => {
     const duration = post.mediaDetails[item.index].video_info?.duration_millis;
     const seconds = Number.isSafeInteger(duration) && duration > 0 ? Math.round(duration / 1000) : 0;
@@ -192,6 +198,7 @@ function describeVideos(post, postId, onlyVideo, fromPost=false) {
 export async function readXWidgetItems(frameUrl, source, revalidate = false) {
   const post = await readWidgetPost(frameUrl,source,revalidate);
   const items=describeVideos(post,widgetPost(frameUrl),countVideos(post) === 1);
+  if(post?.[cardPost] && post.mediaDetails.length===1 && items.length===1)items[0].linkedCover=true;
   if(!post?.quoted_tweet && post?.mediaDetails?.length===1 && items.length===1)
     items[0].soleAttachment=true;
   return items;
