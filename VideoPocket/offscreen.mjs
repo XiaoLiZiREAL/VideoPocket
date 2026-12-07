@@ -39,8 +39,8 @@ function tellWorker(message) {
   return chrome.runtime.sendMessage({to: 'worker', ...message});
 }
 
-function notice(tabId, message, failed = false, jobId, owner, linkScope) {
-  void tellWorker({type: 'ENGINE_NOTICE', tabId, message, failed, jobId, owner, linkScope}).catch(() => {});
+function notice(tabId, message, failed = false, jobId, owner, linkScope,xReceipt) {
+  void tellWorker({type: 'ENGINE_NOTICE', tabId, message, failed, jobId, owner, linkScope,...(xReceipt && {xReceipt})}).catch(() => {});
 }
 
 async function release(url) {
@@ -51,7 +51,7 @@ async function release(url) {
   await file.clean?.();
 }
 
-async function handOff({blob, clean}, tabId, title, ext, jobId, warning, linkScope) {
+async function handOff({blob, clean}, tabId, title, ext, jobId, warning, linkScope, xReceipt) {
   if (!blob?.size) {
     await clean?.();
     throw new Error('视频文件为空，请重新播放后重试。');
@@ -61,7 +61,7 @@ async function handOff({blob, clean}, tabId, title, ext, jobId, warning, linkSco
   catch (error) { await clean?.(); throw error; }
   files.set(url, {clean});
   try {
-    const reply = await tellWorker({type: 'ENGINE_FILE', tabId, title, url, ext, jobId, warning, linkScope});
+    const reply = await tellWorker({type: 'ENGINE_FILE', tabId, title, url, ext, jobId, warning, linkScope,...(xReceipt && {xReceipt})});
     if (!reply?.ok) throw new Error(reply?.error || '浏览器未接受保存请求，请检查下载设置。');
     return reply.id;
   } catch (error) {
@@ -205,7 +205,7 @@ async function assemble(job, source) {
       throw new DOMException('已取消', 'AbortError');
     }
     job.progress.phase = 'saving';
-    await handOff({blob: file.blob, clean: file.cleanup}, tabId, title, file.ext, job.progress.id, file.warning, job.progress.linkScope);
+    await handOff({blob: file.blob, clean: file.cleanup}, tabId, title, file.ext, job.progress.id, file.warning, job.progress.linkScope,job.xReceipt);
   } catch (error) {
     failed = !signal.aborted;
     message = failed ? error.message || '视频保存失败。' : '已取消视频下载。';
@@ -227,7 +227,7 @@ async function assemble(job, source) {
     if (job.pageToken) void tellWorker({type: 'ENGINE_RANGE_END', token: job.pageToken}).catch(() => {});
     if(job.helperToken)void tellWorker({type:'ENGINE_BILI_TAB_DONE',tabId:job.progress.tabId,token:job.helperToken}).catch(()=>{});
     if (job.progress.tabId!==tabId) notice(job.progress.tabId,'');
-    notice(tabId, message || '', failed, job.progress.id, offerRecording ? job.owner : undefined, job.progress.linkScope);
+    notice(tabId, message || '', failed, job.progress.id, offerRecording ? job.owner : undefined, job.progress.linkScope,message && job.xReceipt);
   }
 }
 
@@ -329,7 +329,7 @@ function runAssembly(job,source) {
   void assemble(job,source);
 }
 
-function startAssembly({tabId, resultTabId, helperToken, title, url, kind, pair, original, exactFile, tikTokPage, douyinPage, commonsPage, peer, xQuality, redditTrack, responseToken, linkScope = false, pageToken, documentId, frameId, cctvPlayer, cctvPlaylist, liveEdges, owner, xAsset, xScope,xBackup}) {
+function startAssembly({tabId, resultTabId, helperToken, title, url, kind, pair, original, exactFile, tikTokPage, douyinPage, commonsPage, peer, xQuality, redditTrack, responseToken, linkScope = false, pageToken, documentId, frameId, cctvPlayer, cctvPlaylist, liveEdges, owner, xAsset, xScope,xBackup,xReceipt}) {
   const queued=!!assembly;
   if(queued){
     if(!canQueueXAssets(assembly.xAsset,assembly.progress.xScope,xAsset,xScope))
@@ -346,6 +346,7 @@ function startAssembly({tabId, resultTabId, helperToken, title, url, kind, pair,
     id: crypto.randomUUID(), tabId, title, kind, linkScope, ...(xAsset && {xScope}), startedAt:Date.now(), documentId, frameId, needsPage: !!pageToken && !helperToken, done: 0, total: 0, phase: 'fetching'
   }};
   if(kind==='hls' && xAsset && widgetPoster(xBackup?.poster)?.asset===xAsset)job.xBackup=xBackup;
+  if(xReceipt===true && kind==='hls' && owner?.documentId===documentId && /^[a-f0-9]{32}$/.test(owner?.attemptId || ''))job.xReceipt=owner;
   const pending=responseToken?takeResponse(responseToken,url,kind):null;
   const source=kind === 'bili' ? pair : isFileKind(kind) ? {url,original,kind,exactFile,pending,tikTokPage,douyinPage,commonsPage,peer,xQuality} : url;
   if(queued){job.progress.phase='queued';waiting.push({job,source});}
@@ -433,7 +434,7 @@ async function handle(message) {
       }
       if(message.jobId && Number.isInteger(message.tabId)){
         const i=waiting.findIndex(w=>w.job.progress.id===message.jobId && w.job.progress.tabId===message.tabId);
-        if(i!==-1){waiting.splice(i,1);notice(message.tabId,'已取消排队的视频。',false,message.jobId);break;}
+        if(i!==-1){const [{job}]=waiting.splice(i,1);notice(message.tabId,'已取消排队的视频。',false,message.jobId,undefined,job.progress.linkScope,job.xReceipt);break;}
       }
       if (message.jobId && assembly?.progress.id !== message.jobId) break;
       if (assembly && Number.isInteger(message.tabId) && message.tabId !== assembly.progress.tabId) {

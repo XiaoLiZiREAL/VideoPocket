@@ -188,7 +188,10 @@ function mediaItems(payload, postId, byPosition) {
       other?.id_str===selected.mediaId || mediaKeyId(other?.media_key)===selected.mediaId ||
       (Array.isArray(other?.video_info?.variants) && other.video_info.variants.some(v=>resourceAsset(v?.url).split('/')[1]===selected.mediaId))
     )))return [];
-    return [{postId,index,poster:needsId?'':poster.url,...selected}];
+    const duration=media.video_info?.duration_millis;
+    const asset=resourceAsset(selected.hlsUrl);
+    const queueAsset=asset && Number.isSafeInteger(duration) && duration>0 && asset.split('/')[1]===selected.mediaId ? asset : '';
+    return [{postId,index,poster:needsId?'':poster.url,...selected,...(queueAsset && {queueAsset})}];
   });
   return items.filter(item => !items.some(other => other.index !== item.index &&
     (other.mediaId === item.mediaId || other.url === item.url)));

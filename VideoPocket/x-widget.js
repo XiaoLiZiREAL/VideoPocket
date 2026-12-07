@@ -188,7 +188,7 @@
           index:item.index, mediaId:item.mediaId, poster:item.poster, attemptId,...(card.watch && {soleAttachment:true})});
         if (!result?.ok || !(Number.isInteger(result.id) || result.jobId)) throw Error(result?.error || '下载未开始，请重试');
         if(!state.result){
-          label('已开始下载');
+          label(result.queued?'已排队':'已开始下载');
           button.title = result.jobId?'打开视频口袋查看分段下载进度':'按 Ctrl+J 查看下载进度';
         }
         return result;

@@ -170,7 +170,7 @@ async function offerAfterFailure(tabId, owner) {
 }
 
 async function xFileResult(task,message,failed){
-  if(!task.xNativeFile || !task.owner?.documentId || !task.owner.attemptId)return;
+  if(!(task.xNativeFile || task.xAssembled) || !task.owner?.documentId || !task.owner.attemptId)return;
   await chrome.tabs.sendMessage(task.tabId,{type:'VP_X_FILE_RESULT',attemptId:task.owner.attemptId,message,failed},
     {documentId:task.owner.documentId}).catch(()=>{});
 }
@@ -209,7 +209,7 @@ async function finishDownload(id) {
       await notice(task.tabId, "下载已中断。可在浏览器下载记录中继续，请先保持浏览器打开。", true, id, task.jobId, task.linkScope);
       if (task.owner && !task.offered && /^(?:NETWORK_|SERVER_)/.test(download.error || "")) {
         await chrome.storage.session.set({[key]:{...task,offered:true}});
-        if(task.xNativeFile)await xFileResult(task,'下载中断，可在浏览器下载记录里继续',true);
+        if(task.xNativeFile || task.xAssembled)await xFileResult(task,'下载中断，可在浏览器下载记录里继续',true);
         else await offerAfterFailure(task.tabId,task.owner);
       }
       return;
@@ -258,7 +258,7 @@ async function finishDownload(id) {
           : task.blob ? "成品保存失败，请检查下载文件夹和磁盘空间后重新保存。"
           : "下载中断，可在浏览器下载记录中重试，也可以录制。";
         await notice(task.tabId, message, true, id, task.jobId, task.linkScope);
-        if(task.xNativeFile)await xFileResult(task,message,true);
+        if(task.xNativeFile || task.xAssembled)await xFileResult(task,message,true);
         else if (!task.offered && /^(?:NETWORK_|SERVER_)/.test(download?.error || "")) await offerAfterFailure(task.tabId,task.owner);
       }
     } finally {
@@ -277,13 +277,13 @@ chrome.downloads.onChanged.addListener(delta => {
 });
 chrome.downloads.onErased.addListener(id => { finishDownload(id).finally(()=>chrome.storage.session.remove('xRetry:'+id)).catch(console.error); });
 
-async function browserDownload(tabId, url, title, ext, blob = false, jobId, warning, owner, linkScope,xRecovery,xReplaces) {
+async function browserDownload(tabId, url, title, ext, blob = false, jobId, warning, owner, linkScope,xRecovery,xReplaces,xAssembled) {
   const args = {url, conflictAction: "uniquify", saveAs: false};
   if (/^[a-z0-9]{1,8}$/i.test(ext)) args.filename = filename(title, ext.toLowerCase());
   const id = await chrome.downloads.download(args);
   await notice(tabId, "正在下载，可在浏览器下载记录中查看进度", false, id, jobId, linkScope);
   const xNativeFile=!blob && (xProgressiveFile(url) || xGifAsset(url));
-  await chrome.storage.session.set({[taskKey(id)]: {tabId, blob: blob ? url : null, jobId, warning, owner, linkScope,...(xNativeFile && {xNativeFile:true,xName:args.filename,...(Number.isInteger(xReplaces) && {xRestarted:true,xReplaces})}),...(xRecovery && {xRecovery})}});
+  await chrome.storage.session.set({[taskKey(id)]: {tabId, blob: blob ? url : null, jobId, warning, owner, linkScope,...(xAssembled && {xAssembled:true}),...(xNativeFile && {xNativeFile:true,xName:args.filename,...(Number.isInteger(xReplaces) && {xRestarted:true,xReplaces})}),...(xRecovery && {xRecovery})}});
   // A small file can finish before the tracking entry is written.
   await finishDownload(id);
   return id;
@@ -996,21 +996,24 @@ async function handlePlayerRecording(msg, sender) {
     note:typeof msg.note === "string" ? msg.note.slice(0,160) : undefined});
 }
 
-const startXSegments=recoveryStarter(chrome.storage.session,async ({tabId,url,title,owner,linkScope})=>{
+async function beginXSegments({tabId,url,title,owner,linkScope,queueAsset}){
   await ensureEngine();
-  const started=await engine('assemble',{kind:'hls',url,title,tabId,owner,documentId:owner?.documentId,linkScope});
-  if(!started.assembly?.id)throw Error('分段任务没有启动。');
-  return started.assembly.id;
-});
+  const started=await engine('assemble',{kind:'hls',url,title,tabId,owner,documentId:owner?.documentId,linkScope,
+    ...(owner && {xReceipt:true}),...(queueAsset && owner && {xAsset:queueAsset,xScope:linkScope})});
+  if(!started.acceptedId)throw Error('分段任务没有启动。');
+  return {jobId:started.acceptedId,queued:!!started.queued};
+}
+const startXSegments=recoveryStarter(chrome.storage.session,async request=>(await beginXSegments(request)).jobId);
 
 async function downloadXItem(tabId,item,owner,preferHls=false,retryOf,higher,confirm){
   const title='X '+item.postId+' 第 '+(item.index+1)+' 段';
-  const xRecovery=item.hlsUrl?{tabId,url:item.hlsUrl,title,owner,linkScope:(await chrome.tabs.get(tabId)).incognito?'private':'normal'}:null;
+  const xRecovery=item.hlsUrl?{tabId,url:item.hlsUrl,title,owner,queueAsset:item.queueAsset,linkScope:(await chrome.tabs.get(tabId)).incognito?'private':'normal'}:null;
   const changed={ok:true,playerChanged:true,message:'帖子或视频已切换，请在想保存的画面上再点一次。'};
   if(preferHls || item.kind==='hls'){
     if(!xRecovery)throw Error('X 已不再提供这段视频的分段片源。请重新打开帖子。');
     if(confirm && !(await confirm())?.ok)return changed;
-    return {ok:true,jobId:await startXSegments(retryOf,xRecovery),message:'已开始下载并合并分段，可以关闭面板。'};
+    const result=Number.isInteger(retryOf)?{jobId:await startXSegments(retryOf,xRecovery)}:await beginXSegments(xRecovery);
+    return {ok:true,...result,message:result.queued?'已排队，前一条保存后会自动下载。':'已开始下载并合并分段，可以关闭面板。'};
   }
   if(higher){
     const available=await ensureEngine().then(()=>true,()=>false);
@@ -1289,11 +1292,12 @@ async function handleEngine(msg) {
   if (msg.type === "ENGINE_FILE") {
     if (typeof msg.url !== "string" || !msg.url.startsWith("blob:" + chrome.runtime.getURL("").slice(0,-1) + "/"))
       throw new Error("视频临时文件无效，请重试。");
-    const id = await browserDownload(msg.tabId, msg.url, msg.title, msg.ext, true, msg.jobId, msg.warning, undefined, msg.linkScope);
+    const id = await browserDownload(msg.tabId, msg.url, msg.title, msg.ext, true, msg.jobId, msg.warning, msg.xReceipt, msg.linkScope, undefined, undefined, !!msg.xReceipt);
     return {ok: true, id};
   }
   if (msg.message) await notice(msg.tabId, msg.message, !!msg.failed, null, msg.jobId, msg.linkScope);
-  if (msg.failed && msg.owner) await offerAfterFailure(msg.tabId,msg.owner);
+  if(msg.xReceipt && msg.message)await xFileResult({tabId:msg.tabId,xAssembled:true,owner:msg.xReceipt},msg.message,true);
+  else if (msg.failed && msg.owner) await offerAfterFailure(msg.tabId,msg.owner);
   if (Number.isInteger(msg.tabId)) await syncBadge(msg.tabId);
   return {ok: true};
 }
