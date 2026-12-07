@@ -1048,22 +1048,22 @@ async function handleXWidget(msg, sender) {
   if (!documentId || !Number.isInteger(frameId) || !Number.isInteger(tab?.id)) throw new Error('这张 X 视频卡片已关闭。');
   if (msg.type === 'PAGE_X_WIDGET_LIST') {
     const items = await readXWidgetItems(sender.url, msg.source, msg.retry === true);
-    return {ok:true, items:items.map(({index,mediaId,poster,label,detail,soleAttachment,linkedCover,pollVideo}) => ({index,mediaId,poster,label,detail,...(soleAttachment && {soleAttachment:true}),...(linkedCover && {linkedCover:true}),...(pollVideo && {pollVideo:true})}))};
+    return {ok:true, items:items.map(({index,mediaId,poster,label,detail,soleAttachment,linkedCover,pollVideo,quoteId}) => ({index,mediaId,poster,label,detail,...(quoteId && {quoteId}),...(soleAttachment && {soleAttachment:true}),...(linkedCover && {linkedCover:true}),...(pollVideo && {pollVideo:true})}))};
   }
-  if (!Number.isSafeInteger(msg.index) || msg.index < 0 || !/^[0-9a-f]{32}$/.test(msg.attemptId || '') ||
+  if (!Number.isSafeInteger(msg.index) || msg.index < 0 || (msg.quoteId!==undefined && (typeof msg.quoteId!=='string' || !/^\d{1,22}$/.test(msg.quoteId))) || !/^[0-9a-f]{32}$/.test(msg.attemptId || '') ||
       typeof msg.mediaId !== 'string' || typeof msg.poster !== 'string') throw new Error('请再点一次想下载的视频。');
-  const lock = `${tab.id}|${documentId}|widget|${msg.index}`;
+  const lock = `${tab.id}|${documentId}|widget|${msg.quoteId || ''}|${msg.index}`;
   if (starting.has(lock)) throw new Error('这段视频正在核对中，请稍后再试。');
   starting.add(lock);
   try {
     const confirm = async () => {
       const current=await chrome.tabs.sendMessage(tab.id,{type:'VP_X_WIDGET_CONFIRM',index:msg.index,mediaId:msg.mediaId,
-        poster:msg.poster,attemptId:msg.attemptId},{documentId}).catch(()=>null);
+        poster:msg.poster,attemptId:msg.attemptId,...(msg.quoteId && {quoteId:msg.quoteId})},{documentId}).catch(()=>null);
       if(!current?.ok)throw Error('视频卡片已切换，请在想下载的那一段上再点一次。');
       return current;
     };
     const items=await readOnXClick(()=>readXWidgetItems(sender.url,msg.source,true),confirm);
-    const item=items.find(i=>i.index===msg.index && i.mediaId===msg.mediaId && i.poster===msg.poster);
+    const item=items.find(i=>i.quoteId===msg.quoteId && i.index===msg.index && i.mediaId===msg.mediaId && i.poster===msg.poster);
     if(!item || (msg.soleAttachment && !item.soleAttachment) || (msg.pollVideo && !item.pollVideo))throw Error('这段视频已变化，请刷新页面后重试。');
     const higher=await inspectXQuality(item);
     return await downloadXItem(tab.id,item,{documentId,attemptId:msg.attemptId},false,undefined,higher,confirm);

@@ -110,6 +110,11 @@
     return right - left >= 84 && bottom - top >= 42 ? {left, top, right, bottom} : null;
   }
 
+  const cardKey=item=>item.quoteId?item.quoteId+'.'+item.index:item.index;
+  function officialPost(anchor,id){
+    return !!anchor && !anchor.username && !anchor.password && ['https://x.com','https://twitter.com'].includes(anchor.origin) &&
+      new RegExp('^/(?:[a-zA-Z0-9_]{1,15}|i/web)/status/'+id+'/?$').test(anchor.pathname);
+  }
   function currentCards() {
     const cards = new Map();
     if (hidden || !source || new URL(location.href).searchParams.get('id') !== postId) return cards;
@@ -140,10 +145,14 @@
     for (const img of document.images) {
       const key = posterKey(img.currentSrc || img.src);
       if (!key) continue;
-      const item = items.find(i => posterKey(i.poster) === key);
+      const article=img.closest('article'),outer=article?.parentElement?.closest('article'),anchor=img.closest('a[href]');
+      const item = items.find(i => posterKey(i.poster) === key && (i.quoteId ?
+        outer && !outer.parentElement.closest('article') && officialPost(anchor,i.quoteId) && anchor.closest('article')===article &&
+        anchor.querySelectorAll('img').length===1 && !anchor.querySelector('article') &&
+        [...outer.querySelectorAll('a[href] time')].some(t=>t.closest('article')===outer && officialPost(t.closest('a'),postId)) : !outer));
       if (!item) continue;
       const slide=img.closest('[data-testid="LayoutCardCarousel-slide"]');
-      const link=item.linkedCover && img.closest('a[href]');
+      const link=(item.linkedCover || item.quoteId) && anchor;
       const surface = posterSurface(img, key, slide, link);
       const box = surface && visibleBox(surface);
       if (!box) continue;
@@ -152,7 +161,7 @@
       const x = (box.left + box.right) / 2, y = (box.top + box.bottom) / 2;
       if((slide || link) && !(slide || link).contains(document.elementFromPoint(x,y)))continue;
       if (videos.some(v => x >= v.left && x < v.right && y >= v.top && y < v.bottom)) continue;
-      cards.set(item.index, cards.has(item.index) ? null : {item, img, surface, box});
+      cards.set(cardKey(item), cards.has(cardKey(item)) ? null : {item, img, surface, box});
     }
     // During a carousel transition two distinct covers can occupy the same space.
     for (const [index, card] of cards) {
@@ -189,7 +198,7 @@
     const state = {button, img, surface, attemptId:null};
     ownButtons.add(button);
     button.type = 'button';
-    button.dataset.vpXDownload = String(item.index);
+    button.dataset.vpXDownload = String(cardKey(item));
     function label(text) {
       button.textContent = text;
       button.setAttribute('aria-label', '第 ' + (item.index + 1) + ' 个视频，' + text);
@@ -199,7 +208,7 @@
     button.style.cssText = 'position:fixed;z-index:2147483647;box-sizing:border-box;padding:5px 10px;border:1px solid #ffffff75;border-radius:16px;background:#173f36;color:white;font:600 13px/18px system-ui,sans-serif;cursor:pointer;white-space:nowrap;';
     state.save = async () => {
       if (state.attemptId) return {ok:false, error:'这段视频正在核对中，请稍后再试。'};
-      if (!stillOnCard(state, currentCards().get(item.index))) {
+      if (!stillOnCard(state, currentCards().get(cardKey(item)))) {
         schedule();
         return {ok:false, error:'视频封面已移动，请重新选择要下载的那一段。'};
       }
@@ -208,13 +217,13 @@
       try {
         if(Number.isInteger(state.downloadId)){
           const running=await globalThis.videoPocketActiveXFile(state.downloadId,state.latestId);
-          if(!stillOnCard(state,currentCards().get(item.index)))return {ok:false,error:'视频已切换，请重新下载。'};
+          if(!stillOnCard(state,currentCards().get(cardKey(item))))return {ok:false,error:'视频已切换，请重新下载。'};
           if(running){if(!state.result){label(running.paused?'已暂停':'正在下载');button.title=running.message;}return running;}
         }
         state.latestId=attemptId;state.result=null;state.downloadId=null;
         label('正在获取');
         const result = await chrome.runtime.sendMessage({type:'PAGE_X_WIDGET_SAVE', source,
-          index:item.index, mediaId:item.mediaId, poster:item.poster, attemptId,...(card.watch && {soleAttachment:true}),...(card.poll && {pollVideo:true})});
+          index:item.index, mediaId:item.mediaId, poster:item.poster, attemptId,...(item.quoteId && {quoteId:item.quoteId}),...(card.watch && {soleAttachment:true}),...(card.poll && {pollVideo:true})});
         if (!result?.ok || !(Number.isInteger(result.id) || result.jobId)) throw Error(result?.error || '下载未开始，请重试');
         if(Number.isInteger(result.id))state.downloadId=result.id;
         if(!state.result){
@@ -299,12 +308,12 @@
         const state = controls.get(index);
         if (!state || !stillOnCard(state, card)) continue;
         const {mediaId, label, detail} = card.item;
-        choices.push({index, mediaId, label, detail});
+        choices.push({index:card.item.index, mediaId, label, detail,...(card.item.quoteId && {quoteId:card.item.quoteId})});
       }
       respond({postId, items:choices.sort((a,b) => a.index - b.index)});
     } else if (message?.type === 'VP_X_WIDGET_PICK') {
-      const card = currentCards().get(message.index);
-      const state = controls.get(message.index);
+      const card = currentCards().get(cardKey(message));
+      const state = controls.get(cardKey(message));
       if (!state || card?.item.mediaId !== message.mediaId || message.postId !== postId) {
         respond({ok:false, error:'这条 X 视频已切换，请重新打开视频口袋。'});
       } else {
@@ -312,8 +321,8 @@
         return true;
       }
     } else if (message?.type === 'VP_X_WIDGET_CONFIRM') {
-      const card = currentCards().get(message.index);
-      const state = controls.get(message.index);
+      const card = currentCards().get(cardKey(message));
+      const state = controls.get(cardKey(message));
       respond({ok:!!state?.attemptId && state.attemptId === message.attemptId && stillOnCard(state, card) &&
         card.item.mediaId === message.mediaId && card.item.poster === message.poster});
     }

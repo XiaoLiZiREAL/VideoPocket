@@ -222,11 +222,19 @@ function describeVideos(post, postId, onlyVideo, fromPost=false) {
 
 export async function readXWidgetItems(frameUrl, source, revalidate = false) {
   const post = await readWidgetPost(frameUrl,source,revalidate);
-  const items=describeVideos(post,widgetPost(frameUrl),countVideos(post) === 1);
+  const postId=widgetPost(frameUrl),quote=post?.quoted_tweet,quoteId=quote?.id_str;
+  const includeQuote=quoteId!==postId && matchesPost(quote,quoteId);
+  const onlyVideo=countVideos(post)+(includeQuote?countVideos(quote):0)===1;
+  const items=describeVideos(post,postId,onlyVideo);
   if(post?.[cardPost]===true && post.mediaDetails.length===1 && items.length===1)items[0].linkedCover=true;
   if(post?.[cardPost]==='poll' && !post.quoted_tweet && items.length===1)items[0].pollVideo=true;
   if(!post?.quoted_tweet && post?.mediaDetails?.length===1 && items.length===1)
     items[0].soleAttachment=true;
+  if(includeQuote){
+    for(const item of describeVideos(quote,quoteId,onlyVideo)){
+      if(item.poster)items.push({...item,quoteId,label:'引用帖 '+item.label});
+    }
+  }
   return items;
 }
 
@@ -321,8 +329,8 @@ export async function widgetPopupChoices(tabId) {
     const postId = widgetPost(frame.url);
     const reply = await chrome.tabs.sendMessage(tabId, {type:'VP_X_WIDGET_CHOICES'}, {documentId:frame.documentId}).catch(() => null);
     if (reply?.postId !== postId || !Array.isArray(reply.items)) return [];
-    return reply.items.map(({index,mediaId,label,detail}) => ({
-      url:['vp-x-widget',frame.documentId,postId,index,mediaId].join(':'),
+    return reply.items.map(({index,mediaId,label,detail,quoteId}) => ({
+      url:['vp-x-widget',frame.documentId,postId,index,mediaId,...(quoteId?[quoteId]:[])].join(':'),
       kind:'x-widget', ext:'mp4', title:label, detail
     }));
   }));
@@ -330,11 +338,11 @@ export async function widgetPopupChoices(tabId) {
 }
 
 export async function saveWidgetPopupChoice(tabId, key) {
-  const match = /^vp-x-widget:([\w-]{1,128}):(\d{1,22}):(\d{1,3}):([\w-]{1,128})$/.exec(key);
+  const match = /^vp-x-widget:([\w-]{1,128}):(\d{1,22}):(\d{1,3}):([\w-]{1,128})(?::(\d{1,22}))?$/.exec(key);
   const message = '这条 X 视频已切换，请重新打开视频口袋。';
   if (!match) throw new Error(message);
-  const [,documentId,postId,index,mediaId] = match;
-  const result = await chrome.tabs.sendMessage(tabId, {type:'VP_X_WIDGET_PICK', postId, index:Number(index), mediaId},
+  const [,documentId,postId,index,mediaId,quoteId] = match;
+  const result = await chrome.tabs.sendMessage(tabId, {type:'VP_X_WIDGET_PICK', postId, index:Number(index), mediaId,...(quoteId && {quoteId})},
     {documentId}).catch(() => null);
   if (!result?.ok || !(Number.isInteger(result.id) || result.jobId)) throw new Error(result?.error || message);
   return result;
