@@ -17,7 +17,7 @@ import {findMangoPlayback,getMedia, installDiscovery, savePageBlob, setCaptureHu
 import {matchMangoFragment} from "./hls.mjs";
 import {resolveBiliShare} from './bili-share.mjs';
 import {biliPage,biliTargetMatches,getBiliMedia,readBiliPageRange,releaseBiliRead} from "./bili.mjs";
-import {isXPlayerFrame,widgetPoster,xProgressiveFile,xGifAsset,xPlaybackFile,withXPlaybackFile,xQueuedAsset} from "./x-player.mjs";
+import {isXPlayerFrame,widgetPoster,xProgressiveFile,xGifAsset,xPlaybackFile,xPlayedCoverFile,withXPlaybackFile,xQueuedAsset} from "./x-player.mjs";
 import {parseXUserLink, readXCardVideo, readXSolePlayerVideo, readXNumberedCard, readXPostLinkItems, readXWidgetItems, readOnXClick, saveWidgetPopupChoice, widgetPopupChoices} from "./x-widget-source.mjs";
 import {resolveTikTokFile,tikTokPostLink} from "./tiktok.mjs";
 import {bindBlueskyVideo, resolveBlueskyFile, blueskyPostLink, resolveBlueskyPost} from "./bsky.mjs";
@@ -1073,7 +1073,7 @@ async function savePublicXCard(msg,sender,hasObservedFile=false,playingFile) {
     attemptId:msg.attemptId,playerSrc:msg.playerSrc,poster:msg.poster,ordinal:msg.ordinal,...(sole && {solePlayer:true})},{documentId:sender.documentId}).catch(()=>null);
   const changed={ok:true,playerChanged:true,message:'帖子或视频已切换，请在想保存的画面上再点一次。'};
   const first=await confirm();if(!first?.ok)return changed;
-  const preview=msg.type==='PAGE_X_FEED_COVER' && xPlaybackFile(first.played,msg.poster);
+  const preview=msg.type==='PAGE_X_FEED_COVER' && xPlayedCoverFile(first.played,msg.poster);
   let item,temporary=false,usePreview=false,unavailableRead=false;
   try {
     await ensureEngine();
@@ -1082,7 +1082,7 @@ async function savePublicXCard(msg,sender,hasObservedFile=false,playingFile) {
     else item=await readOnXClick(()=>sole && !numbered?readXSolePlayerVideo(msg.xPost,source):
       numbered?readXNumberedCard(msg.xPost,source,msg.ordinal,msg.poster):readXCardVideo(msg.xPost,source,msg.poster),confirm);
     item=withXPlaybackFile(item,playingFile);
-    if(item && item.kind!=='hls' && preview && preview.pixels>item.width*item.height && xPlaybackFile(item.url,msg.poster)){
+    if(item && item.kind!=='hls' && preview && !preview.animated && preview.pixels>item.width*item.height && xPlaybackFile(item.url,msg.poster)){
       item=withXPlaybackFile(item,preview);usePreview=true;
     }
   } catch(e){temporary=e.temporary===true;unavailableRead=temporary || Number.isFinite(e.retryMs);}
@@ -1091,6 +1091,7 @@ async function savePublicXCard(msg,sender,hasObservedFile=false,playingFile) {
     if(!last?.ok || last.played!==preview.url)return changed;
     const title='X '+msg.xPost+(numbered?' 第 '+msg.ordinal+' 段':' · '+poster.asset.split('/')[1]);
     const id=await browserDownload(tabId,preview.url,title,'mp4',false,undefined,undefined,{documentId:sender.documentId,attemptId:msg.attemptId});
+    if(preview.animated)return {ok:true,id,message:'已开始保存这张卡片播放过的动图 MP4。'};
     return {ok:true,id,width:preview.width,height:preview.height,message:'已开始下载这张卡片播放过的 '+preview.width+'×'+preview.height+' MP4。'};
   }
   if(!item){

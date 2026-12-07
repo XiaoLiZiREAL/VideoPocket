@@ -40,6 +40,14 @@ export function xPlaybackFile(address,poster){
   return file && asset && resourceAsset(file.url)===asset?file:null;
 }
 
+// Animated GIF attachments play as a complete MP4 with no size in its URL.
+// Keep this match exclusive to the remembered playback of the clicked cover.
+export function xPlayedCoverFile(address,poster){
+  const gif=xGifAsset(address);
+  if(gif && gif===widgetPoster(poster)?.asset)return {url:address,animated:true};
+  return xPlaybackFile(address,poster);
+}
+
 // Only a completed VOD match from the clicked X player can wait off-page.
 export function xQueuedAsset(frame,item) {
   if (!isXPlayerFrame(frame) || item.kind!=='hls' || !item.soleFrameManifest || item.live || item.liveTimeline ||
