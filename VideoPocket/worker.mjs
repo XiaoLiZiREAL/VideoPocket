@@ -254,6 +254,8 @@ async function finishDownload(id) {
         const message = download?.error === "USER_CANCELED" ? "下载已取消"
           : download?.error === "FILE_NO_SPACE" ? "下载文件夹所在的磁盘空间不足。请腾出空间或更换下载文件夹后重试。"
           : download?.error === "FILE_ACCESS_DENIED" ? "浏览器无法写入下载文件夹。请选择可写入的下载位置后重试。"
+          : task.xNativeFile && ['SERVER_FORBIDDEN','SERVER_UNAUTHORIZED'].includes(download?.error) ? "X 拒绝了这次文件下载。请确认原视频仍能播放，再点「重试下载」。"
+          : task.xNativeFile && /^NETWORK_/.test(download?.error || '') ? "下载时网络连接出错。请检查网络，再点「重试下载」。"
           : task.xNativeFile ? "这条 X 视频下载中断。请在原视频上再点一次下载。"
           : task.blob ? "成品保存失败，请检查下载文件夹和磁盘空间后重新保存。"
           : "下载中断，可在浏览器下载记录中重试，也可以录制。";

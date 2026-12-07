@@ -28,6 +28,7 @@
   const downloadAttempts = new WeakMap();
   const pendingClicks = new WeakSet();
   const xPlayerClicks=new Map();
+  const xResultPlayers=new Map();
   let xScroll=0;
   let xChoice,xChoiceTimer;
   const forgetXChoice=()=>{clearTimeout(xChoiceTimer);xChoice=undefined;};
@@ -161,7 +162,7 @@
       xChoiceTimer=setTimeout(forgetXChoice,30000);
     },true);
     addEventListener('scroll',e=>{if(e.isTrusted)xScroll++;forgetXChoice();},{capture:true,passive:true});
-    addEventListener('pagehide',()=>{xPlayerClicks.clear();forgetXChoice();});
+    addEventListener('pagehide',()=>{xPlayerClicks.clear();xResultPlayers.clear();forgetXChoice();});
     addEventListener('popstate',forgetXChoice);
   }
   let playerCapture;
@@ -663,10 +664,12 @@
       return true;
     }
     if(message?.type==='VP_X_FILE_RESULT'){
-      const attempt=activeVideo && downloadAttempts.get(activeVideo);
-      if(attempt && attempt.id===message.attemptId && sameVideo(activeVideo,attempt.stamp)){
+      const video=xResultPlayers.get(message.attemptId)?.deref() || activeVideo;
+      const attempt=video && downloadAttempts.get(video);
+      if(attempt && attempt.id===message.attemptId && (!attempt.page || attempt.page===location.href) && sameVideo(video,attempt.stamp)){
         attempt.fileResult=message.message;
-        if(!hudHidden)showMessage(message.message);
+        attempt.fileFailed=message.failed===true;
+        if(video===activeVideo && !hudHidden){show(video);if(video===activeVideo)showMessage(message.message);}
       }
       return;
     }
@@ -802,6 +805,11 @@
 
   function localId() {
     return Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2,'0')).join('');
+  }
+
+  function xRetryFor(video){
+    const attempt=downloadAttempts.get(video);
+    return attempt?.fileFailed && attempt.page===location.href && sameVideo(video,attempt.stamp)?attempt:null;
   }
 
   function needsTabRecording(video) {
@@ -950,6 +958,7 @@
 
   async function clicked(event) {
     if (hudHidden || !event.isTrusted || !activeVideo) return;
+    if(button.dataset.retry && button.dataset.retry!==xRetryFor(activeVideo)?.id){show(activeVideo);return;}
     if (event.detail > 0 && /^https:\/\/(?:(?:www|mobile)\.)?(?:x|twitter)\.com$/.test(location.origin)) {
       // A virtualized feed can move a different video underneath the fixed HUD
       // even when the pointer has never moved. Read the currently painted player.
@@ -958,7 +967,7 @@
         const previous = activeVideo;
         const ordinarySave = v => !jobLabel(v) && playerCapture?.video !== v &&
           !sameVideo(v,recordingOffers.get(v)) && !needsTabRecording(v);
-        const canRetarget = hit && !protectedVideo(hit) && event.currentTarget === button &&
+        const canRetarget = !button.dataset.retry && hit && !protectedVideo(hit) && event.currentTarget === button &&
           ordinarySave(previous) && ordinarySave(hit);
         show(hit);
         if (!canRetarget || activeVideo !== hit) return;
@@ -1050,7 +1059,15 @@
   }
   async function saveBoundVideo(video,source,stream,stamp,clickedPost){
       const attempt = {id:localId(),stamp};
+      if(isXFullscreenPage){
+        attempt.page=location.href;
+        const prior=downloadAttempts.get(video);
+        if(prior)xResultPlayers.delete(prior.id);
+        xResultPlayers.set(attempt.id,new WeakRef(video));
+        if(xResultPlayers.size>128)xResultPlayers.delete(xResultPlayers.keys().next().value);
+      }
       downloadAttempts.set(video,attempt);
+      if(isXFullscreenPage && activeVideo===video && button?.dataset.retry)show(video);
       if(clickedPost!==xPostForVideo(video)){
         if(video===activeVideo)showMessage('帖子已切换，请在想保存的画面上再点一次。');
         return;
@@ -1084,6 +1101,7 @@
       if (video === activeVideo && sameVideo(video,stamp)) {
         showMessage(attempt.fileResult || response?.message || response?.error || (response?.ok ? '已提交' : '请打开工具栏中的扩展查看'));
       }
+      if(attempt.fileFailed && attempt.page===location.href)return {ok:false,error:attempt.fileResult};
       return response;
   }
 
@@ -1158,7 +1176,8 @@
     if (mount instanceof HTMLVideoElement || !mount) { dismiss(); return; }
     if (!overlay) createControl();
     if (overlay.parentNode !== mount) mount.append(overlay);
-    if (activeVideo !== video) {
+    const entered=activeVideo!==video, retry=xRetryFor(video);
+    if (entered || (button.dataset.retry && !retry)) {
       clearTimeout(feedbackTimer);
       feedbackTimer = null;
       notice.textContent = '';
@@ -1173,8 +1192,13 @@
     if (sameVideo(video,offer)) label = offer.videoOnly ? '只录画面' : '录制这条视频';
     if (needsTabRecording(video)) label = '去工具栏录制';
     if (playerCapture?.video === video) label = playerCapture.stopRequested ? '正在保存…' : '停止并保存';
+    if(retry && label==='下载视频'){
+      label='重试下载';button.dataset.retry=retry.id;
+      if(entered)showMessage(retry.fileResult);
+    }else delete button.dataset.retry;
     button.lastElementChild.textContent = label;
-    if(label==='下载视频' && isXFullscreenPage)button.title='原生全屏时，按住 Shift 点画面中间也能直接下载';
+    if(label==='重试下载')button.title=retry.fileResult;
+    else if(label==='下载视频' && isXFullscreenPage)button.title='原生全屏时，按住 Shift 点画面中间也能直接下载';
     else button.removeAttribute('title');
     overlay.style.setProperty('display', 'block', 'important');
     overlay.style.setProperty('max-width', Math.max(0,right-left-8) + 'px','important');
