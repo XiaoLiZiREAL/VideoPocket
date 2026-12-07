@@ -5,6 +5,7 @@
   const requests=new Map();
   // Store only card identifiers and outcomes, never DOM nodes from a scrolled feed.
   const receipts=new Map();
+  let scrollCount=0;
   const key=t=>JSON.stringify([t.xPost,t.poster,t.ordinal]);
   function paintResult(record){
     if(!record?.message || !button)return false;
@@ -48,6 +49,26 @@
        !owns(...pointer)))return;
     return {img,thumb,anchor,image};
   }
+  function articlePosts(article){
+    const ids=new Set();
+    for(const time of article.querySelectorAll('a[href] time')){
+      const a=time.closest('a');
+      if(time.closest('article')!==article || !officialLink(a))continue;
+      const id=/^\/(?:\w{1,15}|i\/web)\/status\/(\d{1,22})\/?$/.exec(a.pathname)?.[1];if(id)ids.add(id);
+    }
+    return ids;
+  }
+  function scrolledAway(t){
+    if(!t.clickThumb || t.clickScroll===scrollCount || t.page!==location.href || Date.now()-t.at>90000 ||
+       t.article.isConnected!==false || t.img.isConnected || t.clickThumb.isConnected ||
+       t.img.closest('article')!==t.article || t.clickThumb.closest('article')!==t.article ||
+       t.clickThumb.src!==t.src || t.clickThumb.srcset!==t.srcset || poster(t.clickThumb)!==t.poster)return false;
+    if(t.thumb && (t.img.parentElement!==t.thumb.parentElement || t.img.closest('a[href]')!==t.anchor ||
+       t.img.style.backgroundImage!==t.paint))return false;
+    if(t.ordinal && (t.img.href!==t.href || t.img.querySelectorAll('img').length!==1 || t.img.querySelector('img')!==t.clickThumb))return false;
+    const posts=articlePosts(t.article);
+    return posts.size===1 && posts.has(t.xPost);
+  }
   function identify(node,visible=true){
     const article=node?.closest?.('article'),anchor=node?.closest?.('a[href]');
     const area=node?.closest?.(marker) || (anchor?.querySelectorAll(marker).length===1 ? anchor.querySelector(marker) : null);
@@ -68,12 +89,7 @@
     const r=img.getBoundingClientRect();
     if(visible && (r.width<100 || r.height<65 || r.bottom<1 || r.right<1 || r.top>=innerHeight || r.left>=innerWidth ||
        !img.checkVisibility({checkOpacity:true,checkVisibilityCSS:true})))return null;
-    const ids=new Set();
-    for(const time of article.querySelectorAll('a[href] time')){
-      const a=time.closest('a');
-      if(time.closest('article')!==article || !officialLink(a))continue;
-      const id=/^\/(?:\w{1,15}|i\/web)\/status\/(\d{1,22})\/?$/.exec(a.pathname)?.[1];if(id)ids.add(id);
-    }
+    const ids=articlePosts(article);
     if(numbered){
       // When no timestamp is rendered, the numbered link must belong directly
       // to this article's player, without enclosing another player or article.
@@ -119,7 +135,11 @@
       if(!e.isTrusted || !same(shown,identify(target.img)) || [...requests.values()].some(p=>p.xPost===target.xPost && p.poster===target.poster && p.ordinal===target.ordinal))return;
       const now=target.img.getBoundingClientRect();
       if(Math.abs(now.left-r.left)>3 || Math.abs(now.top-r.top)>3){remove();return;}
-      const id=crypto.randomUUID().replaceAll('-',''),v=epoch;requests.set(id,target);button.disabled=true;button.textContent='正在查找…';
+      const id=crypto.randomUUID().replaceAll('-',''),v=epoch;
+      const clickThumb=target.thumb || (target.img instanceof HTMLImageElement?target.img:target.ordinal && target.img.querySelector('img'));
+      requests.set(id,{...target,clickThumb,src:clickThumb?.src,srcset:clickThumb?.srcset,href:target.img.href,
+        paint:target.img.style?.backgroundImage,clickScroll:scrollCount,page:location.href,at:Date.now()});
+      button.disabled=true;button.textContent='正在查找…';
       const k=key(target),record={id};receipts.delete(k);receipts.set(k,record);
       if(receipts.size>64)receipts.delete(receipts.keys().next().value);
       button.title='';
@@ -154,7 +174,8 @@
     const first=!pointer;pointer=[e.clientX,e.clientY];if(first)hover(e.target);
   },{capture:true,passive:true});
   document.addEventListener('pointerout',e=>{if(!e.relatedTarget)pointer=null;if(host)later();},{capture:true,passive:true});
-  addEventListener('scroll',()=>{
+  addEventListener('scroll',e=>{
+    if(e?.isTrusted)scrollCount++;
     if(host)remove();
     if(pointer && !frame)frame=requestAnimationFrame(()=>{frame=0;if(pointer)hover(document.elementFromPoint(...pointer));});
   },{capture:true,passive:true});
@@ -170,8 +191,9 @@
     }
     if(m?.type!=='VP_CONFIRM_X_COVER')return;
     const target=requests.get(m.attemptId);
-    const ok=!!target && target.xPost===m.xPost && target.poster===m.poster && target.ordinal===m.ordinal && same(target,identify(target.img,false));
+    const matches=!!target && target.xPost===m.xPost && target.poster===m.poster && target.ordinal===m.ordinal && target.page===location.href;
+    const ok=matches && same(target,identify(target.img,false));
     const played=ok && globalThis.videoPocketPlayedCover?.(target);
-    reply({ok,...(played && {played})});
+    reply({ok,...(played && {played}),...(!ok && matches && scrolledAway(target) && {scrolledAway:true})});
   });
 })();

@@ -1079,7 +1079,11 @@ async function savePublicXCard(msg,sender,hasObservedFile=false,playingFile) {
   const confirm=()=>chrome.tabs.sendMessage(tabId,{type:msg.type==='PAGE_X_FEED_COVER'?'VP_CONFIRM_X_COVER':'VP_CONFIRM_PLAYER',xPost:msg.xPost,
     attemptId:msg.attemptId,playerSrc:msg.playerSrc,poster:msg.poster,ordinal:msg.ordinal,...(sole && {solePlayer:true})},{documentId:sender.documentId}).catch(()=>null);
   const changed={ok:true,playerChanged:true,message:'帖子或视频已切换，请在想保存的画面上再点一次。'};
-  const first=await confirm();if(!first?.ok)return changed;
+  // A trusted cover click can outlive the feed card during a scroll. Its
+  // receipt only authorizes an exact match in the original public post.
+  const removed=r=>msg.type==='PAGE_X_FEED_COVER' && !!poster?.asset && r?.scrolledAway===true;
+  const lookupConfirm=async()=>{const r=await confirm();return {ok:!!r?.ok || removed(r)};};
+  const first=await confirm();if(!first?.ok && !removed(first))return changed;
   const preview=msg.type==='PAGE_X_FEED_COVER' && xPlayedCoverFile(first.played,msg.poster);
   const stream=msg.type==='PAGE_X_FEED_COVER' && xPlayedCoverHls(first.played,msg.poster);
   let item,temporary=false,usePreview=false,unavailableRead=false;
@@ -1088,7 +1092,7 @@ async function savePublicXCard(msg,sender,hasObservedFile=false,playingFile) {
     const {source,temporary:unavailable}=await engine('publicXSource',{postId:msg.xPost,hasObservedFile,...((preview || stream) && {recoverCover:true})});
     if(unavailable===true)temporary=true;
     else item=await readOnXClick(()=>sole && !numbered?readXSolePlayerVideo(msg.xPost,source):
-      numbered?readXNumberedCard(msg.xPost,source,msg.ordinal,msg.poster):readXCardVideo(msg.xPost,source,msg.poster),confirm);
+      numbered?readXNumberedCard(msg.xPost,source,msg.ordinal,msg.poster):readXCardVideo(msg.xPost,source,msg.poster),lookupConfirm);
     item=withXPlaybackFile(item,playingFile);
     if(item && item.kind!=='hls' && preview && !preview.animated && preview.pixels>item.width*item.height && xPlaybackFile(item.url,msg.poster)){
       item=withXPlaybackFile(item,preview);usePreview=true;
@@ -1119,7 +1123,12 @@ async function savePublicXCard(msg,sender,hasObservedFile=false,playingFile) {
     return;
   }
   const owner={documentId:sender.documentId,attemptId:msg.attemptId};
-  const confirmFile=usePreview?async()=>{const current=await confirm();return {ok:!!current?.ok && current.played===preview.url};}:confirm;
+  const confirmFile=async()=>{
+    const current=await confirm();
+    if(usePreview)return {ok:!!current?.ok && current.played===preview.url};
+    return {ok:!!current?.ok || (removed(current) && item.postId===msg.xPost &&
+      widgetPoster(item.poster)?.key===poster.key && (!numbered || item.index===msg.ordinal-1))};
+  };
   return downloadXItem(tabId,item,owner,false,undefined,await inspectXQuality(item),confirmFile);
 }
 
