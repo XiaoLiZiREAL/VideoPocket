@@ -1218,7 +1218,21 @@
     overlay.style.setProperty('top', top + 10 + 'px', 'important');
   }
 
+  const xPlayerArea='[data-testid="videoPlayer"],[data-testid="videoComponent"]';
+  function xVideoUnderControl(hit,area,x,y){
+    if(!area || !area.closest('article') || hit.closest('a[href],[hidden],[inert],[aria-hidden="true"]'))return null;
+    const players=area.querySelectorAll('video');
+    if(players.length!==1)return null;
+    const v=players[0],play=hit.closest('[data-testid="playButton"],[data-testid="pauseButton"]');
+    if((!hit.contains(v) && (!play || !area.contains(play))) || v.closest('article')!==area.closest('article') ||
+       hit.closest('dialog,[role="dialog"]')!==v.closest('dialog,[role="dialog"]') ||
+       v.closest('[hidden],[inert],[aria-hidden="true"]') || !v.currentSrc || v.readyState<2 || !v.videoWidth ||
+       getComputedStyle(v).pointerEvents!=='none' || !v.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}))return null;
+    const r=v.getBoundingClientRect();
+    return x>=r.left && x<r.right && y>=r.top && y<r.bottom?v:null;
+  }
   function atPoint(root, x, y, ignoreHud = false) {
+    let front,area;
     for (const hit of root.elementsFromPoint?.(x, y) || []) {
       if (hit === overlay) {
         if (ignoreHud) continue;
@@ -1226,7 +1240,11 @@
         if (rect && x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom) return activeVideo;
         continue;
       }
-      if (hit instanceof HTMLVideoElement) return hit;
+      if (!front) {front=hit;if(isXFullscreenPage)area=hit.closest(xPlayerArea);}
+      if (hit instanceof HTMLVideoElement) {
+        if (!area || area.contains(hit)) return hit;
+        break;
+      }
       if (hit.shadowRoot) {
         // Some engines include outer hosts in ShadowRoot.elementsFromPoint.
         if (hit.getRootNode() !== root) continue;
@@ -1234,7 +1252,9 @@
         if (nested) return nested;
       }
     }
-    return null;
+    // Some players route pointer input to their controls; the video itself
+    // is absent from elementsFromPoint even though it is visible and decoded.
+    return area?xVideoUnderControl(front,area,x,y):null;
   }
 
   let reposition = false;
