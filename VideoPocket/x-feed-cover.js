@@ -13,6 +13,7 @@
     return true;
   }
   let shown,host,button,epoch=0,hideTimer,pointer,frame=0;
+  const officialLink=a=>a && !a.username && !a.password && /^https:\/\/(?:(?:www|mobile)\.)?(?:x|twitter)\.com$/.test(a.origin);
   function poster(img){
     try{
       const u=new URL(img.currentSrc || img.src);
@@ -26,7 +27,7 @@
     if(!article || !node.isConnected || area && (area.querySelector('video') || area.closest('article')!==article) || node.closest('a[href*="/photo/"]') ||
        node.closest('[hidden],[inert],[aria-hidden="true"]'))return null;
     const match=anchor && /^\/(?:\w{1,15}|i\/web)\/status\/(\d{1,22})\/video\/([1-4])\/?$/.exec(anchor.pathname);
-    const numbered=match && area && anchor.origin===location.origin && !anchor.username && !anchor.password;
+    const numbered=match && area && officialLink(anchor);
     if(match && !numbered)return null;
     const img=numbered?anchor:node;
     const css=!numbered && img===area && !anchor && !area.querySelector('img') && globalThis.videoPocketCssCover?.(area);
@@ -40,10 +41,17 @@
     const ids=new Set();
     for(const time of article.querySelectorAll('a[href] time')){
       const a=time.closest('a');
-      if(time.closest('article')!==article || a.origin!==location.origin)continue;
+      if(time.closest('article')!==article || !officialLink(a))continue;
       const id=/^\/(?:\w{1,15}|i\/web)\/status\/(\d{1,22})\/?$/.exec(a.pathname)?.[1];if(id)ids.add(id);
     }
-    if(numbered)return ids.has(match[1])?{img,article,poster:image || '',xPost:match[1],ordinal:Number(match[2])}:null;
+    if(numbered){
+      // When no timestamp is rendered, the numbered link must belong directly
+      // to this article's player, without enclosing another player or article.
+      const nested=anchor.querySelectorAll(marker);
+      const bound=anchor.closest('article')===article && !anchor.querySelector('article') &&
+        ((!nested.length && anchor.closest(marker)===area) || nested.length===1 && nested[0]===area);
+      return (ids.size?ids.has(match[1]):bound)?{img,article,poster:image || '',xPost:match[1],ordinal:Number(match[2])}:null;
+    }
     return ids.size===1?{img,article,poster:image,xPost:[...ids][0]}:null;
   }
   function same(a,b){return !!a && !!b && a.img===b.img && a.article===b.article && a.poster===b.poster && a.xPost===b.xPost && a.ordinal===b.ordinal;}
