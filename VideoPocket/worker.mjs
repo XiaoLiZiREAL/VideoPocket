@@ -1,5 +1,5 @@
 import {xRecoveryAction,recoveryStarter} from './x-recovery.mjs';
-import {attachOpenXTabs} from './x-open-tabs.mjs';
+import {attachOpenXTabs,watchXTabThaw,xPendingTabKey} from './x-open-tabs.mjs';
 import {giphyGif} from './giphy.mjs';
 import {hasTemporaryFiles} from './temporary-files.mjs';
 import {archivePage,getArchiveFiles,publicArchiveFile} from './archive.mjs';
@@ -1317,13 +1317,14 @@ async function clearPreviousTemporary(){
   if(await hasTemporaryFiles()){await ensureEngine();await engine('sweepTemporary');}
 }
 chrome.runtime.onStartup.addListener(()=>{void clearPreviousTemporary().catch(()=>{});});
+watchXTabThaw();
 chrome.runtime.onInstalled.addListener(details=>{
   void clearPreviousTemporary().catch(()=>{});
   void attachOpenXTabs(details).catch(()=>{});
 });
 chrome.tabs.onRemoved.addListener(tabId => {
   pairChecks.delete(tabId);
-  chrome.storage.session.remove(noticeKey(tabId)).catch(() => {});
+  chrome.storage.session.remove([noticeKey(tabId),xPendingTabKey(tabId)]).catch(() => {});
   engineState().then(({assembly: job, recording}) => {
     if (recording?.mode === "player" && recording.tabId === tabId) endClosedPlayer(recording).catch(() => {});
     if (job?.tabId === tabId && job.kind === "hls" && !job.linkScope) return engine("finishLive", {tabId, jobId: job.id, sourceClosed:true});
