@@ -57,6 +57,7 @@ export async function readBytes(url, { signal, limit, range, credentialOrigin, c
     timer = setTimeout(() => controller.abort(), IDLE_TIMEOUT);
   };
   heartbeat();
+  let readingBody=false;
   try {
     const headers = range ? { Range: 'bytes=' + range.start + '-' + range.end } : {};
     const request = {signal: controller.signal, headers, cache};
@@ -65,7 +66,13 @@ export async function readBytes(url, { signal, limit, range, credentialOrigin, c
       : await fetchMedia(url, request, credentialOrigin);
     if(requireJson && (response.status!==200 || !/^application\/json(?:\s*;|$)/i.test(response.headers.get('content-type') || '')))throw unsupported('网站未提供完整的视频信息');
     if (!response.ok || !response.body) {
-      throw unsupported('网站未返回可用的视频数据（HTTP ' + response.status + '）');
+      const error=unsupported('网站未返回可用的视频数据（HTTP ' + response.status + '）');
+      if([408,500,502,503,504].includes(response.status)){
+        const after=response.headers.get('Retry-After');
+        const ms=after==null?0:/^\d+$/.test(after)?Number(after)*1000:Date.parse(after)-Date.now();
+        if(Number.isFinite(ms) && ms<=5000)error.retryAfterMs=Math.max(0,ms);
+      }
+      throw error;
     }
     const finalUrl = httpUrl(response.url || url);
     const expectedLength = range && range.end - range.start + 1;
@@ -89,6 +96,7 @@ export async function readBytes(url, { signal, limit, range, credentialOrigin, c
     const reader = response.body.getReader();
     const parts = [];
     let size = 0;
+    readingBody=true;
     for (;;) {
       heartbeat();
       const { done, value } = await reader.read();
@@ -113,11 +121,35 @@ export async function readBytes(url, { signal, limit, range, credentialOrigin, c
   } catch (err) {
     signal?.throwIfAborted();
     if (controller.signal.aborted) throw unsupported('读取视频超时');
-    if (err instanceof TypeError) throw unsupported('网络连接失败或网站限制了读取');
+    if (err instanceof TypeError) {
+      const error=unsupported('网络连接失败或网站限制了读取');
+      if(readingBody)error.retryAfterMs=0;
+      throw error;
+    }
     throw err;
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener('abort', abort);
     controller.abort();
+  }
+}
+
+// Retry only a complete on-demand media part, before the caller appends any
+// bytes. Manifest probes, live windows and access-denied replies stay single-shot.
+export async function readVodPart(url,options) {
+  for(let attempt=0;;attempt++){
+    try{return await readBytes(url,attempt?{...options,cache:'no-cache'}:options);}
+    catch(error){
+      const {signal}=options;
+      signal?.throwIfAborted();
+      if(attempt>=2 || !Number.isFinite(error.retryAfterMs))throw error;
+      await new Promise((resolve,reject)=>{
+        const abort=()=>{clearTimeout(timer);reject(signal.reason);};
+        const timer=setTimeout(()=>{
+          signal?.removeEventListener('abort',abort);resolve();
+        },Math.max(error.retryAfterMs,attempt===0?400:1000));
+        signal?.addEventListener('abort',abort,{once:true});
+      });
+    }
   }
 }

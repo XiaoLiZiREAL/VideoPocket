@@ -1,4 +1,4 @@
-import {httpUrl, readBytes, matchesFragments} from './media-fetch.mjs';
+import {httpUrl, readBytes, readVodPart, matchesFragments} from './media-fetch.mjs';
 import {muxFmp4} from './mp4-mux.mjs';
 import {isKnownHlsProbeUrl, rejectsStandaloneAvc} from './ts-compatibility.mjs';
 import {captureLiveHls, LiveStorageError} from './live-hls.mjs';
@@ -334,7 +334,7 @@ async function downloadPair(videoUrl, audioUrl, options) {
     const limit = Math.min(maximum,MAX_OUTPUT-size-reserved);
     if (!limit) throw unsupported('视频超过分段合并的容量上限');
     reserved += limit;
-    const request = readBytes(resource.url, {
+    const request = readVodPart(resource.url, {
       signal, credentialOrigin:options.credentialOrigin, range:resource.range, limit
     });
     active.add(request);
@@ -787,7 +787,7 @@ async function downloadMedia({init, segments}, {signal, onProgress, credentialOr
   const state = {seen: new Set(), tracks: new Map(), privatePids: new Set(), allowSilent};
   let totalBytes = 0;
   const append = async (resource, kind) => {
-    const { bytes } = await readBytes(resource.url, {
+    const { bytes } = await readVodPart(resource.url, {
       signal, credentialOrigin, exactPublicUrl, range: resource.range, limit: Math.min(MAX_SEGMENT, MAX_OUTPUT - totalBytes)
     });
     if (kind === 'ts') {
