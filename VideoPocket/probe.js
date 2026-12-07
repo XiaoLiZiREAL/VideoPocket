@@ -295,8 +295,10 @@
       return Math.max(Math.abs(b.top-r.top),Math.abs(b.left-r.left),Math.abs(b.bottom-r.bottom),Math.abs(b.right-r.right))<=3;
     };
     const officialCover=/^https:\/\/pbs\.twimg\.com\/(?:(?:amplify_video|ext_tw_video)_thumb\/\d{1,22}\/(?:pu\/)?img\/|tweet_video_thumb\/)[\w-]+(?:\.(?:jpe?g|png|webp)(?::(?:thumb|small|medium|large|orig))?)?$/;
+    const images=area.querySelectorAll('img');
+    if (!images.length) return globalThis.videoPocketCssCover?.(area,video) || '';
     let poster='';
-    for (const img of area.querySelectorAll('img')) {
+    for (const img of images) {
       if (img.closest(marker)!==area || img.closest('[hidden],[inert],[aria-hidden="true"]') || !aligned(img)) continue;
       const path=img.currentSrc.split(/[?#]/,1)[0];
       if (!visible(img)) {

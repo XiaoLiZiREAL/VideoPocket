@@ -19,10 +19,11 @@
     const numbered=match && area && anchor.origin===location.origin && !anchor.username && !anchor.password;
     if(match && !numbered)return null;
     const img=numbered?anchor:node;
-    if(!numbered && !(img instanceof HTMLImageElement))return null;
+    const css=!numbered && img===area && !anchor && !area.querySelector('img') && globalThis.videoPocketCssCover?.(area);
+    if(!numbered && !(img instanceof HTMLImageElement) && !css)return null;
     if(numbered && (anchor.querySelector('video') || area.closest('[hidden],[inert],[aria-hidden="true"]')))return null;
     const thumb=numbered?(anchor.querySelectorAll('img').length===1?anchor.querySelector('img'):null):img;
-    const image=thumb?poster(thumb):null;if(!image && !numbered)return null;
+    const image=css || (thumb?poster(thumb):null);if(!image && !numbered)return null;
     const r=img.getBoundingClientRect();
     if(visible && (r.width<100 || r.height<65 || r.bottom<1 || r.right<1 || r.top>=innerHeight || r.left>=innerWidth ||
        !img.checkVisibility({checkOpacity:true,checkVisibilityCSS:true})))return null;
@@ -71,6 +72,7 @@
     if(!img && area && !area.querySelector('video')){
       const imgs=[...area.querySelectorAll('img')].filter(im=>poster(im) && im.checkVisibility());
       if(imgs.length===1)img=imgs[0];
+      else if(!imgs.length && !node.closest('a[href]') && node.closest('article')===area.closest('article'))img=area;
     }
     const target=img && identify(img);
     if(!target){later();return;}clearTimeout(hideTimer);display(target);

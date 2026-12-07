@@ -195,7 +195,7 @@ async function snapshot(tabId, frame, since, checkRecording) {
   try {
     await chrome.scripting.executeScript({
       target: {tabId, ...(frame.documentId ? {documentIds: [frame.documentId]} : {frameIds: [frame.frameId]})},
-      files: ['player-recording.js','probe.js']
+      files: ['player-recording.js','x-cover-css.js','probe.js']
     });
     return await read();
   } catch { return null; }
