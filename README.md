@@ -2,7 +2,7 @@
 
 在 Chrome 或 Edge 里直接保存网页视频。
 
-**[下载 Windows 最新安装包](https://github.com/XiaoLiZiREAL/VideoPocket/releases/latest/download/VideoPocket.zip)** · [下载 1.103.0](https://github.com/XiaoLiZiREAL/VideoPocket/releases/download/v1.103.0/VideoPocket-1.103.0.zip) · [全部版本](https://github.com/XiaoLiZiREAL/VideoPocket/releases)
+**[下载 Windows 最新安装包](https://github.com/XiaoLiZiREAL/VideoPocket/releases/latest/download/VideoPocket.zip)** · [下载 1.104.0](https://github.com/XiaoLiZiREAL/VideoPocket/releases/download/v1.104.0/VideoPocket-1.104.0.zip) · [全部版本](https://github.com/XiaoLiZiREAL/VideoPocket/releases)
 
 1. 在 Chrome 或 Edge 中下载安装包，右键 ZIP，选择「全部解压」。
 2. 双击「安装助手.cmd」。按提示选择浏览器。

@@ -12,7 +12,7 @@
     if(record.failed && !requests.has(record.id))button.disabled=false;
     return true;
   }
-  let shown,host,button,epoch=0,hideTimer,pointer,frame=0;
+  let shown,host,button,epoch=0,hideTimer,pointer,frame=0,coverFrame=0;
   const officialLink=a=>a && !a.username && !a.password && /^https:\/\/(?:(?:www|mobile)\.)?(?:x|twitter)\.com$/.test(a.origin);
   function poster(img){
     try{
@@ -55,7 +55,7 @@
     return ids.size===1?{img,area,article,poster:image,xPost:[...ids][0]}:null;
   }
   function same(a,b){return !!a && !!b && a.img===b.img && a.area===b.area && a.article===b.article && a.poster===b.poster && a.xPost===b.xPost && a.ordinal===b.ordinal;}
-  function remove(){clearTimeout(hideTimer);epoch++;shown=null;host?.remove();host=null;button=null;}
+  function remove(){clearTimeout(hideTimer);if(coverFrame)cancelAnimationFrame(coverFrame);coverFrame=0;epoch++;shown=null;host?.remove();host=null;button=null;}
   function later(){if(!host)return;clearTimeout(hideTimer);hideTimer=setTimeout(remove,210);}
   function display(target){
     if(same(target,shown))return;
@@ -63,7 +63,21 @@
     host=document.createElement('div');
     (globalThis.__videoPocketControls??=new WeakSet()).add(host);
     host.style.cssText='all:initial;position:fixed;z-index:2147483647';
-    const r=target.img.getBoundingClientRect();host.style.left=Math.max(0,r.left+8)+'px';host.style.top=Math.max(0,r.top+8)+'px';
+    let r=target.img.getBoundingClientRect();
+    function place(){host.style.left=Math.max(0,r.left+8)+'px';host.style.top=Math.max(0,r.top+8)+'px';}
+    place();
+    // An image loading above this card can move it without scrolling, resizing,
+    // or firing a pointer event. Track only the currently visible button.
+    function follow(){
+      if(!target.img.isConnected || !host?.isConnected || host.inert){remove();return;}
+      const next=target.img.getBoundingClientRect();
+      if(next.left!==r.left || next.top!==r.top || next.width!==r.width || next.height!==r.height){
+        if(!pointer || pointer[0]<next.left || pointer[0]>=next.right || pointer[1]<next.top || pointer[1]>=next.bottom ||
+           !same(target,identify(target.img))){remove();return;}
+        r=next;place();
+      }
+      coverFrame=requestAnimationFrame(follow);
+    }
     const shadow=host.attachShadow({mode:'closed'});
     button=document.createElement('button');button.type='button';button.textContent=target.ordinal?'下载第 '+target.ordinal+' 段':'下载视频';
     paintResult(receipts.get(key(target)));
@@ -87,6 +101,7 @@
       finally{requests.delete(id);if(epoch===v){button.disabled=!!record.accepted && !record.failed;clearTimeout(hideTimer);hideTimer=setTimeout(remove,1800);}}
     });
     shadow.append(button);document.documentElement.append(host);
+    coverFrame=requestAnimationFrame(follow);
   }
   function hover(node){
     if(node===host){clearTimeout(hideTimer);return;}
