@@ -1147,11 +1147,19 @@ async function handlePage(msg, sender) {
       media = await checkedMedia(tabId, false, clicked);
       selected = pick();
     }
-    if (!selected && !media.xObserved && !media.protected && clicked.playerSrc?.startsWith('blob:') &&
-        isXPlayerFrame(sender.url) && Date.now() - checkedAt < 1800) {
-      // On a fresh X post the first click can precede the second media fragment.
-      // Keep the same gesture and player binding while its normal playback starts.
-      await new Promise(resolve => setTimeout(resolve, 1800));
+    const elapsed = Date.now() - checkedAt;
+    const boundList = media.items.find(i => i.kind === 'hls' && i.boundPoster && i.playerSrc === clicked.playerSrc &&
+      i.documentId === sender.documentId && i.frameId === sender.frameId && (i.soleFrameCandidate || i.hlsGroup?.length));
+    if (!selected && !media.xObserved && !media.protected && !media.incompatibleSource && clicked.playerSrc?.startsWith('blob:') &&
+        isXPlayerFrame(sender.url) && (elapsed < 1800 || (boundList && /^[0-9a-f]{32}$/.test(msg.attemptId || '')))) {
+      // Allow evidence to arrive on a new player. A slow first playlist check
+      // can already have consumed the wait; still give the same asset one retry.
+      if (elapsed < 1800) await new Promise(resolve => setTimeout(resolve, 1800));
+      if (boundList && msg.attemptId) {
+        const current = await chrome.tabs.sendMessage(tabId, {type:'VP_CONFIRM_PLAYER', playerSrc:msg.playerSrc,
+          poster:boundList.boundPoster, attemptId:msg.attemptId}, {documentId:sender.documentId}).catch(()=>null);
+        if (!current?.ok) return {ok:true, playerChanged:true, message:'播放器已切换，请在想保存的视频上再点一次。'};
+      }
       media = await checkedMedia(tabId, false, clicked);
       selected = pick();
     }
