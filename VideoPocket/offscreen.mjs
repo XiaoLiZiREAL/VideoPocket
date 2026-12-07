@@ -1,5 +1,6 @@
 import {isFileKind} from './media-link.mjs';
 import {savePeerPair} from './peer-pair.mjs';
+import {canQueueXAssets} from './x-player.mjs';
 import {offscreenTemporary} from './temporary-files.mjs';
 import {saveDouyinPost} from './douyin.mjs';
 import {listenForPages} from './page-lookup.mjs';
@@ -215,7 +216,10 @@ async function assemble(job, source) {
     if (assembly === job) {
       assembly = null;
       const next=waiting.shift();
-      if(next)runAssembly(next.job,next.source);
+      if(next){
+        runAssembly(next.job,next.source);
+        if(next.job.progress.tabId!==job.progress.tabId)notice(next.job.progress.tabId,'',false,next.job.progress.id);
+      }
     }
     if (job.pageToken) void tellWorker({type: 'ENGINE_RANGE_END', token: job.pageToken}).catch(() => {});
     if(job.helperToken)void tellWorker({type:'ENGINE_BILI_TAB_DONE',tabId:job.progress.tabId,token:job.helperToken}).catch(()=>{});
@@ -278,12 +282,12 @@ function runAssembly(job,source) {
   void assemble(job,source);
 }
 
-function startAssembly({tabId, resultTabId, helperToken, title, url, kind, pair, original, exactFile, tikTokPage, douyinPage, commonsPage, peer, xQuality, redditTrack, responseToken, linkScope = false, pageToken, documentId, frameId, cctvPlayer, cctvPlaylist, liveEdges, owner, xAsset}) {
+function startAssembly({tabId, resultTabId, helperToken, title, url, kind, pair, original, exactFile, tikTokPage, douyinPage, commonsPage, peer, xQuality, redditTrack, responseToken, linkScope = false, pageToken, documentId, frameId, cctvPlayer, cctvPlaylist, liveEdges, owner, xAsset, xScope}) {
   const queued=!!assembly;
   if(queued){
-    if(!xAsset || !assembly.xAsset || assembly.progress.tabId!==tabId || assembly.progress.documentId!==documentId)
+    if(!canQueueXAssets(assembly.xAsset,assembly.progress.xScope,xAsset,xScope))
       throw new Error('正在保存另一个视频，请等待完成或先取消。');
-    const existing=[assembly,...waiting.map(w=>w.job)].find(job=>job.xAsset===xAsset);
+    const existing=[assembly,...waiting.map(w=>w.job)].find(job=>job.xAsset===xAsset && job.progress.tabId===tabId && job.progress.documentId===documentId);
     if(existing)return {acceptedId:existing.progress.id,queued:existing!==assembly};
     if(waiting.length>=32)throw Error('已有 32 条视频在排队，请等一条完成后再试。');
   }
@@ -292,7 +296,7 @@ function startAssembly({tabId, resultTabId, helperToken, title, url, kind, pair,
     throw new Error('视频地址无效，请重新播放后重试。');
   }
   const job = {control: new AbortController(), finish: new AbortController(), resultTabId, helperToken, pageToken, cctvPlayer, cctvPlaylist, liveEdges, owner, redditTrack, xAsset, progress: {
-    id: crypto.randomUUID(), tabId, title, kind, linkScope, startedAt:Date.now(), documentId, frameId, needsPage: !!pageToken && !helperToken, done: 0, total: 0, phase: 'fetching'
+    id: crypto.randomUUID(), tabId, title, kind, linkScope, ...(xAsset && {xScope}), startedAt:Date.now(), documentId, frameId, needsPage: !!pageToken && !helperToken, done: 0, total: 0, phase: 'fetching'
   }};
   const pending=responseToken?takeResponse(responseToken,url,kind):null;
   const source=kind === 'bili' ? pair : isFileKind(kind) ? {url,original,kind,exactFile,pending,tikTokPage,douyinPage,commonsPage,peer,xQuality} : url;
@@ -374,6 +378,7 @@ async function handle(message) {
       if(message.discardWaiting && Number.isInteger(message.tabId)){
         for(let i=waiting.length-1;i>=0;i--)if(waiting[i].job.progress.tabId===message.tabId)waiting.splice(i,1);
         if(assembly?.xAsset && assembly.progress.tabId===message.tabId)assembly.control.abort();
+        if(!message.jobId)break;
       }
       if(message.jobId && Number.isInteger(message.tabId)){
         const i=waiting.findIndex(w=>w.job.progress.id===message.jobId && w.job.progress.tabId===message.tabId);

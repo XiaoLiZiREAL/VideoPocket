@@ -78,12 +78,12 @@ async function engineState() {
 function syncBadge(tabId) {
   const prior = badgeUpdates.get(tabId) || Promise.resolve();
   const update = prior.catch(() => {}).then(async () => {
-    const {recording, assembly} = await engineState();
+    const {recording, assembly,waiting=[]} = await engineState();
     const active = recording?.tabId === tabId && recording.phase === "recording";
-    const merging = assembly?.tabId === tabId;
+    const merging = assembly?.tabId === tabId,queued=waiting.some(j=>j.tabId===tabId);
     await setCaptureHud(tabId, captureStarts.has(tabId) || (recording?.tabId === tabId && recording.mode !== "player"));
-    if (active || merging) await chrome.action.setBadgeBackgroundColor({color: active ? "#a3322e" : "#28554b", tabId});
-    await chrome.action.setBadgeText({text: active ? "REC" : merging ? (assembly.live ? "LIVE" : "↓") : "", tabId});
+    if (active || merging || queued) await chrome.action.setBadgeBackgroundColor({color: active ? "#a3322e" : "#28554b", tabId});
+    await chrome.action.setBadgeText({text: active ? "REC" : merging ? (assembly.live ? "LIVE" : "↓") : queued ? "…" : "", tabId});
   }).catch(() => {}).finally(() => {
     if (badgeUpdates.get(tabId) === update) badgeUpdates.delete(tabId);
   });
@@ -486,6 +486,7 @@ async function save(tabId, url, currentMedia, sender, attemptId, report) {
           throw Object.assign(Error('后台标签页的用途已变化。'),{code:'BILI_SOURCE_CHANGED'});
         started = await engine("assemble", {...source, pageToken, title: item.title, tabId, ...report, kind: item.kind, cctvPlayer: item.cctvPlayer,
           liveEdges: item.liveEdges, owner, xAsset:owner && !media.protected && sender.documentId===item.documentId ? xQueuedAsset(sender.url,item) : '',
+          xScope:sender?.tab?.incognito===true?'private':sender?.tab?.incognito===false?'normal':undefined,
           documentId: sender?.documentId || item.documentId, frameId: sender?.frameId ?? item.frameId});
       } catch (error) {
         if (pageToken) await chrome.storage.session.remove("pageRead:" + pageToken);
@@ -871,7 +872,8 @@ async function handlePopup(msg) {
       const [state, tab] = await Promise.all([engineState(),chrome.tabs.get(tabId)]);
       const job=state.assembly;
       const scope=tab.incognito ? 'private' : 'normal';
-      return {ok:true,recording:state.recording,assembly:job?.linkScope && job.linkScope!==scope ? null : job,waiting:(state.waiting || []).filter(j=>j.tabId===tabId),notice:await getNotice(tabId,tab)};
+      const visible=job && (!job.linkScope || job.linkScope===scope) && (!job.xScope || (job.xScope===scope && job.tabId===tabId));
+      return {ok:true,recording:state.recording,assembly:visible?job:null,waiting:(state.waiting || []).filter(j=>j.tabId===tabId && j.xScope===scope),notice:await getNotice(tabId,tab)};
     }
     case "SAVE": return typeof msg.url === 'string' && msg.url.startsWith('vp-x-widget:')
       ? saveWidgetPopupChoice(tabId, msg.url) : save(tabId, msg.url);
@@ -906,6 +908,7 @@ async function handlePopup(msg) {
       const {assembly:job,waiting=[]}=await engineState();
       if(msg.type==='CANCEL_ASSEMBLY' && waiting.some(j=>j.id===msg.jobId && j.tabId===tabId))return engine('cancelAssembly',{tabId,jobId:msg.jobId});
       if (!job || (msg.jobId && msg.jobId !== job.id)) return {ok:true};
+      if(job.xScope && job.tabId!==tabId)return {ok:true};
       if (job.linkScope) {
         const tab=await chrome.tabs.get(tabId);
         if (job.linkScope !== (tab.incognito ? 'private' : 'normal')) throw Error('请在开始下载的浏览模式下操作。');
@@ -1116,6 +1119,10 @@ async function handlePage(msg, sender) {
       }
     }
     if (state.assembly?.tabId === tabId && state.assembly.kind !== 'mp4' && (!state.assembly.linkScope || state.assembly.kind==='bili')) await engine("cancelAssembly", {tabId,jobId:state.assembly.id,discardWaiting:true});
+    else if(state.waiting?.some(j=>j.tabId===tabId)){
+      await engine("cancelAssembly",{tabId,discardWaiting:true});
+      await syncBadge(tabId);
+    }
     return {ok: true};
   }
   const clicked = msg.type === "PAGE_SAVE_CURRENT" ? {playerSrc: msg.playerSrc,

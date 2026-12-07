@@ -237,11 +237,14 @@ function draw() {
       finally{busy=false;draw();}
     };
   }
+  const waiting=state.waiting || [];
+  if(!recording && !assembly && waiting.length){
+    mode='working';title='本页视频已排队';desc='前一条处理完就会自动开始。';caption='已排队';symbol='↓';action=null;extra.length=0;
+  }
   if (mode === "choose" && document.body.dataset.mode !== mode) el("sources").open = true;
   document.body.dataset.mode = mode;
   el("headline").textContent = title;
   el("headline").title = title;
-  const waiting=state.waiting || [];
   if(waiting.length){
     desc+=' · 还有 '+waiting.length+' 条视频排队等待下载';
     const last=waiting[waiting.length-1];

@@ -39,6 +39,10 @@ export function xQueuedAsset(frame,item) {
   return key && resourceAsset(item.url)===key ? key : '';
 }
 
+export function canQueueXAssets(activeAsset,activeScope,asset,scope){
+  return !!(activeAsset && asset && (scope==='normal' || scope==='private') && activeScope===scope);
+}
+
 // The player may already have a larger progressive file than the widget lists.
 export function withXPlaybackFile(item,file){
   if(!file)return item;
