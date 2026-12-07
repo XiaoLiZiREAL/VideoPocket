@@ -989,7 +989,7 @@ async function handleXWidget(msg, sender) {
   const {tab, documentId, frameId} = sender;
   if (!documentId || !Number.isInteger(frameId) || !Number.isInteger(tab?.id)) throw new Error('这张 X 视频卡片已关闭。');
   if (msg.type === 'PAGE_X_WIDGET_LIST') {
-    const items = await readXWidgetItems(sender.url, msg.source);
+    const items = await readXWidgetItems(sender.url, msg.source, msg.retry === true);
     return {ok:true, items:items.map(({index,mediaId,poster,label,detail,soleAttachment}) => ({index,mediaId,poster,label,detail,...(soleAttachment && {soleAttachment:true})}))};
   }
   if (!Number.isSafeInteger(msg.index) || msg.index < 0 || !/^[0-9a-f]{32}$/.test(msg.attemptId || '') ||

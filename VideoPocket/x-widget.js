@@ -6,7 +6,7 @@
   const controls = new Map();
   const ownButtons = new WeakSet();
   let items = [], source = '', scheduled = false, hidden = true, hudVersion = 0;
-  let loading = false, failures = 0;
+  let loading = false, failures = 0, pendingSource = '', retryTimer, nextGestureRetry = 0;
 
   function posterKey(address) {
     try {
@@ -39,12 +39,20 @@
     return;
   }
 
-  async function load(address) {
-    if (loading || source || failures >= 2) return;
+  function samePost() {
+    const url = new URL(location.href);
+    return url.pathname === '/embed/Tweet.html' && url.searchParams.get('id') === postId;
+  }
+
+  async function load() {
+    if (loading || source || !pendingSource || !samePost()) return;
+    const address = pendingSource;
+    clearTimeout(retryTimer);
     loading = true;
     try {
-      const result = await chrome.runtime.sendMessage({type:'PAGE_X_WIDGET_LIST', source:address});
+      const result = await chrome.runtime.sendMessage({type:'PAGE_X_WIDGET_LIST', source:address, retry:failures>0});
       if (!result?.ok) throw Error();
+      if (!samePost()) return;
       source = address;
       items = result.items;
       resources.disconnect();
@@ -58,7 +66,11 @@
         schedule();
       }
     } catch {
-      if (++failures < 2) setTimeout(() => load(address), 1500);
+      failures++;
+      if (failures <= 2) retryTimer = setTimeout(() => {
+        if (failures === 1 || (!hidden && !document.hidden)) void load();
+      }, failures === 1 ? 1500 : 6000);
+      if (failures >= 3) nextGestureRetry = Date.now()+10000;
     } finally { loading = false; }
   }
 
@@ -220,9 +232,21 @@
 
   const resize = new ResizeObserver(schedule);
   const resources = new PerformanceObserver(list => {
-    const found = list.getEntries().find(metadataResource);
-    if (found) load(found.name);
+    const found = list.getEntries().findLast(metadataResource);
+    if (found) {
+      pendingSource = found.name;
+      if (!failures) void load();
+    }
   });
+  function retryVisible(event) {
+    if (!event.isTrusted || source || loading || failures<2 || hidden || document.hidden ||
+        Date.now()<nextGestureRetry) return;
+    void load();
+  }
+  document.addEventListener('pointerover', retryVisible, {passive:true});
+  document.addEventListener('focusin', retryVisible);
+  document.addEventListener('visibilitychange', retryVisible);
+  addEventListener('online', retryVisible);
   chrome.runtime.onMessage.addListener((message, sender, respond) => {
     if (sender.id !== chrome.runtime.id) return;
     if (message?.type === 'VP_CAPTURE_HUD') {
