@@ -221,6 +221,22 @@ function draw() {
       caption='查找本页下载链接';symbol='↓';action=lookup;
     } else extra.unshift(['查找本页下载链接',lookup]);
   }
+  if(pageOK && !loading && !assembly && !recording && /^https:\/\/(?:(?:www|mobile)\.)?(?:x|twitter)\.com(?:\/|$)/.test(tab?.url)){
+    mode='x-direct';el("sources").open=false;
+    const named=parseXPostLink(tab.url);
+    for(let i=extra.length-1;i>=0;i--)if(!/录制/.test(extra[i][0]) && !(named && extra[i][0]==='下载播放器里的视频'))extra.splice(i,1);
+    title='保存正在看的 X 视频';desc='自动匹配当前画面和清晰度。';symbol='↓';
+    caption=parseXPostLink(tab.url)?'下载这条 X 帖子的视频':'下载正在看的视频';
+    action=async()=>{
+      if(busy)return;busy=true;draw();
+      try{
+        const result=chrome.tabs.sendMessage?await chrome.tabs.sendMessage(tab.id,{type:'VP_X_VISIBLE_SAVE',page:tab.url,...(named || {})},{frameId:0}):{missing:true};
+        if(result?.missing && named && !media.protected){await downloadCurrentPost(tab);return;}
+        feedback(result?.message || result?.error || '请播放想保存的视频，再点画面上的下载按钮。',!result?.ok);
+      }catch(e){if(named && !media.protected && /Receiving end does not exist/i.test(e.message))await downloadCurrentPost(tab);else feedback('请刷新 X 网页，再点视频画面上的下载按钮。',true);}
+      finally{busy=false;draw();}
+    };
+  }
   if (mode === "choose" && document.body.dataset.mode !== mode) el("sources").open = true;
   document.body.dataset.mode = mode;
   el("headline").textContent = title;

@@ -17,7 +17,7 @@ import {matchMangoFragment} from "./hls.mjs";
 import {resolveBiliShare} from './bili-share.mjs';
 import {biliPage,biliTargetMatches,getBiliMedia,readBiliPageRange,releaseBiliRead} from "./bili.mjs";
 import {isXPlayerFrame,widgetPoster,xPlaybackFile,withXPlaybackFile} from "./x-player.mjs";
-import {parseXUserLink, readXCardVideo, readXNumberedCard, readXPostLinkItems, readXWidgetItems, saveWidgetPopupChoice, widgetPopupChoices} from "./x-widget-source.mjs";
+import {parseXUserLink, readXCardVideo, readXSolePlayerVideo, readXNumberedCard, readXPostLinkItems, readXWidgetItems, saveWidgetPopupChoice, widgetPopupChoices} from "./x-widget-source.mjs";
 import {resolveTikTokFile,tikTokPostLink} from "./tiktok.mjs";
 import {bindBlueskyVideo, resolveBlueskyFile, blueskyPostLink, resolveBlueskyPost} from "./bsky.mjs";
 import {bindWeiboPost,saveWeiboFile} from "./weibo.mjs";
@@ -1016,18 +1016,21 @@ async function savePublicXCard(msg,sender,hasObservedFile=false,playingFile) {
   if(sender.frameId!==0 || !sender.documentId || !/^https:\/\/(?:(?:www|mobile)\.)?(?:x|twitter)\.com(?:\/|$)/.test(sender.url || '') ||
       !/^\d{1,22}$/.test(msg.xPost || '') || !/^[0-9a-f]{32}$/.test(msg.attemptId || ''))return;
   const poster=widgetPoster(msg.poster);
-  const numbered=msg.type==='PAGE_X_FEED_COVER' && Number.isInteger(msg.ordinal) && msg.ordinal>=1 && msg.ordinal<=4;
-  if(!poster && !(numbered && msg.poster===''))return;
+  const numbered=Number.isInteger(msg.ordinal) && msg.ordinal>=1 && msg.ordinal<=4;
+  const sole=msg.type!=='PAGE_X_FEED_COVER' && msg.solePlayer===true && msg.poster==='';
+  if(!poster && !sole && !(numbered && msg.poster===''))return;
   const tabId=sender.tab.id;
   const confirm=()=>chrome.tabs.sendMessage(tabId,{type:msg.type==='PAGE_X_FEED_COVER'?'VP_CONFIRM_X_COVER':'VP_CONFIRM_PLAYER',xPost:msg.xPost,
-    attemptId:msg.attemptId,playerSrc:msg.playerSrc,poster:msg.poster,ordinal:msg.ordinal},{documentId:sender.documentId}).catch(()=>null);
+    attemptId:msg.attemptId,playerSrc:msg.playerSrc,poster:msg.poster,ordinal:msg.ordinal,...(sole && {solePlayer:true})},{documentId:sender.documentId}).catch(()=>null);
   const changed={ok:true,playerChanged:true,message:'帖子或视频已切换，请在想保存的画面上再点一次。'};
   if(!(await confirm())?.ok)return changed;
   let item;
   try {
     await ensureEngine();
     const {source}=await engine('publicXSource',{postId:msg.xPost,hasObservedFile});
-    item=numbered?await readXNumberedCard(msg.xPost,source,msg.ordinal,msg.poster):withXPlaybackFile(await readXCardVideo(msg.xPost,source,msg.poster),playingFile);
+    if(sole && !numbered){
+      item=await readXSolePlayerVideo(msg.xPost,source);
+    }else item=numbered?await readXNumberedCard(msg.xPost,source,msg.ordinal,msg.poster):withXPlaybackFile(await readXCardVideo(msg.xPost,source,msg.poster),playingFile);
   } catch { /* Continue to ordinary player saving options when the public widget is unavailable. */ }
   if(!item){if(!(await confirm())?.ok)return changed;return;}
   const owner={documentId:sender.documentId,attemptId:msg.attemptId};
@@ -1164,6 +1167,7 @@ async function handlePage(msg, sender) {
       return {ok:true,id,message:'已开始下载这段视频的 MP4。'};
     }
   }
+  if(clicked && isXPlayerFrame(sender.url))return {ok:false,error:media.protected?'这个播放器已启用内容保护。':'没能确认你点的这条视频。请让这段视频播放一下，再点下载。'};
   if (media.protected && !media.items.length) return {ok: true, message: "播放器已启用内容保护，请使用网站的离线入口。"};
   if (clicked && !media.protected && !media.items.length) {
     return {ok:true, offerPlayerRecording:true, message:"点工具栏里的「视频口袋」，可以录制当前标签页。"};

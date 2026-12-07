@@ -226,9 +226,11 @@
 
   function xPostForVideo(video) {
     if(window!==window.top || !/^https:\/\/(?:(?:www|mobile)\.)?(?:x|twitter)\.com$/.test(location.origin))return null;
-    if(!/^https:\/\/pbs\.twimg\.com\/(?:amplify_video_thumb|ext_tw_video_thumb|tweet_video_thumb|media)\//.test(video.poster))return null;
     const article=video.closest('article');
-    if(!article)return null;
+    if(!article){
+      const dialog=video.closest('[role="dialog"]'),path=/^\/\w{1,15}\/status\/(\d{1,22})\/video\/[1-4]\/?$/.exec(location.pathname);
+      return path && dialog?.querySelectorAll('video').length===1?path[1]:null;
+    }
     const ids=new Set();
     for(const time of article.querySelectorAll('a[href] time')){
       if(time.closest('article')!==article)continue;
@@ -238,6 +240,16 @@
       if(id)ids.add(id);
     }
     return ids.size===1 ? [...ids][0] : null;
+  }
+
+  function xHint(video,id){
+    if(!id)return {};
+    const a=video.closest('a[href]'),article=video.closest('article'),dialog=video.closest('[role="dialog"]');
+    const re=new RegExp('^/(?:\\w{1,15}|i/web)/status/'+id+'/video/([1-4])/?$');
+    const n=(a?.origin===location.origin && re.exec(a.pathname)?.[1]) ||
+      (dialog?.querySelectorAll('video').length===1 && re.exec(location.pathname)?.[1]);
+    if(n)return {ordinal:Number(n)};
+    return !video.poster && article?.querySelectorAll('video').length===1 && !article.querySelector('article')?{solePlayer:true}:{};
   }
 
   function playerTitle(video) {
@@ -411,6 +423,29 @@
 
   chrome.runtime.onMessage.addListener((message, sender, respond) => {
     if (sender.id !== chrome.runtime.id) return;
+    if(message?.type==='VP_X_VISIBLE_SAVE'){
+      if((sender.url?sender.url!==chrome.runtime.getURL('popup.html'):sender.origin!==new URL(chrome.runtime.getURL('/')).origin) || window!==window.top ||
+        !/^https:\/\/(?:(?:www|mobile)\.)?(?:x|twitter)\.com$/.test(location.origin) || message.page!==location.href){
+        respond({error:'网页已切换，请重新打开视频口袋。'});return;
+      }
+      const all=[];videosIn(document,all);
+      const visible=all.filter(v=>{
+        if(message.postId && (message.postId!==xPostForVideo(v) || message.photo ||
+          message.ordinal && xHint(v,message.postId).ordinal!==message.ordinal))return false;
+        const r=v.getBoundingClientRect(),l=Math.max(0,r.left),t=Math.max(0,r.top),w=Math.min(innerWidth,r.right)-l,h=Math.min(innerHeight,r.bottom)-t;
+        return w>=70 && h>=45 && v.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}) &&
+          atPoint(document,l+w/2,t+h/2,true)===v;
+      });
+      const playing=visible.filter(v=>!v.paused && !v.ended);
+      const video=playing.length===1?playing[0]:visible.length===1?visible[0]:null;
+      if(!video){respond({missing:!visible.length,error:'这页有多个视频。直接点想保存的画面上的「下载视频」即可。'});return;}
+      if(protectedVideo(video) || pendingClicks.has(video) || jobLabel(video)){
+        respond({error:protectedVideo(video)?'这个播放器已启用内容保护。':'这段视频正在处理，请稍候。'});return;
+      }
+      pendingClicks.add(video);const stamp=sourceStamp(video);stamp.xPost=xPostForVideo(video);
+      saveBoundVideo(video,stamp.url,stamp.stream,stamp,stamp.xPost).then(r=>respond(r || {error:'播放器已切换，请再点一次。'}),e=>respond({error:e.message})).finally(()=>pendingClicks.delete(video));
+      return true;
+    }
     if (message?.type === 'VP_DOWNLOAD_FAILED') {
       const videos = [];
       videosIn(document,videos);
@@ -418,6 +453,10 @@
       if (video) {
         const attempt = downloadAttempts.get(video);
         attempt.failed = true;
+        if(/^https:\/\/(?:(?:www|mobile)\.)?(?:x|twitter)\.com$/.test(location.origin)){
+          if(video===activeVideo)showMessage('下载中断了，可以再点一次下载。');
+          respond({ok:true});return;
+        }
         const offered = offerRecording(video,attempt.stamp,true);
         if (!offered && video.paused && sameVideo(video,attempt.stamp)) {
           video.addEventListener('playing', () => {
@@ -466,7 +505,10 @@
       });
       // An explicit HLS source can be saved even if the browser has no native
       // HLS decoder. The original gesture and exact source still have to match.
-      const feed = same.length===1 && !!message.attemptId && !!message.poster && xPostForVideo(same[0])===message.xPost;
+      const hint=same.length===1?xHint(same[0],message.xPost):{};
+      const feed = same.length===1 && !!message.attemptId && xPostForVideo(same[0])===message.xPost &&
+        (!message.ordinal || hint.ordinal===message.ordinal) && (!message.solePlayer || hint.solePlayer) &&
+        (!!message.poster || !!message.ordinal || !!message.solePlayer || !!message.explicit);
       const explicit = same.length === 1 && message.explicit && message.attemptId &&
         (explicitUrl(same[0]) === message.playerSrc || message.playerSrc.startsWith('blob:'));
       if(message.vimeoId){
@@ -734,6 +776,16 @@
         } else showMessage('正在保存，可在视频口袋里查看进度');
         return;
       }
+      await saveBoundVideo(video,source,stream,stamp,clickedPost);
+    } catch (error) {
+      if (video === activeVideo && sameVideo(video,stamp)) showMessage(error?.message || '下载未开始，请重试。');
+    } finally {
+      pendingClicks.delete(video);
+      if (video === activeVideo) button.removeAttribute('aria-disabled');
+    }
+  }
+
+  async function saveBoundVideo(video,source,stream,stamp,clickedPost){
       let url = explicitUrl(video);
       if (!url) {
         if (await blobFormat(video, source)) url = source;
@@ -747,25 +799,21 @@
         return;
       }
       const xPost = clickedPost;
-      const response = await chrome.runtime.sendMessage(url ? {type: 'PAGE_SAVE', url, attemptId:attempt.id,...(xPost && {xPost,poster:video.poster.split(/[?#]/,1)[0]})} :
-        {type: 'PAGE_SAVE_CURRENT', playerSrc:source, attemptId:attempt.id,...(xPost && {xPost,poster:video.poster.split(/[?#]/,1)[0]})});
-      if (attempt.failed) return;
+      const binding=xPost?{xPost,poster:video.poster.split(/[?#]/,1)[0],...xHint(video,xPost)}:{};
+      const response = await chrome.runtime.sendMessage(url ? {type: 'PAGE_SAVE', url, attemptId:attempt.id,...binding} :
+        {type: 'PAGE_SAVE_CURRENT', playerSrc:source, attemptId:attempt.id,...binding});
+      if (attempt.failed) return {error:'文件下载中断，请重试。'};
       if (response?.playerChanged && video === activeVideo && video.isConnected && !hudHidden && !protectedVideo(video)) {
         show(video);
         showMessage(response.message);
-        return;
+        return response;
       }
       if (response?.jobId) trackJob(response.jobId, video, source, stream);
       if (response?.offerPlayerRecording && offerRecording(video,stamp)) return;
       if (video === activeVideo && sameVideo(video,stamp)) {
         showMessage(response?.message || response?.error || (response?.ok ? '已提交' : '请打开工具栏中的扩展查看'));
       }
-    } catch (error) {
-      if (video === activeVideo && sameVideo(video,stamp)) showMessage(error?.message || '请打开工具栏中的扩展查看');
-    } finally {
-      pendingClicks.delete(video);
-      if (video === activeVideo) button.removeAttribute('aria-disabled');
-    }
+      return response;
   }
 
   function createControl() {
@@ -846,7 +894,7 @@
     activeVideo = video;
     if (pendingClicks.has(video)) button.setAttribute('aria-disabled','true');
     else button.removeAttribute('aria-disabled');
-    let label = jobLabel(video) || (explicitUrl(video) ? '下载视频' : '保存视频');
+    let label = jobLabel(video) || (explicitUrl(video) || /^https:\/\/(?:(?:www|mobile)\.)?(?:x|twitter)\.com$/.test(location.origin) ? '下载视频' : '保存视频');
     const offer = recordingOffers.get(video);
     rewindButton.hidden = !!playerCapture || !sameVideo(video,offer) || offer.noRewind || !canRecordFromStart(video);
     rewindButton.textContent = offer?.videoOnly ? '从头只录画面' : '从头录制';

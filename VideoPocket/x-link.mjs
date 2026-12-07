@@ -310,6 +310,10 @@ async function findPost(page,pickedUrl,showArchiveFiles=false,menuTab,resultBox,
     const selected = post.ordinal === null ? items.find(i => i.onlyVideo)
       : items.find(i => i.videoOrder && i.index + 1 === post.ordinal);
     if (selected && !post.photo) { await download(selected, source, version, page, post.ordinal); return; }
+    if(page){
+      status.textContent='没有确认到你要的那一段。请在想保存的视频画面上直接点「下载视频」。';
+      return;
+    }
     const otherPosition=post.ordinal!==null && items.every(i=>i.videoOrder);
     for (const item of items) {
       const button = document.createElement('button');

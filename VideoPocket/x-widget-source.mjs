@@ -225,6 +225,13 @@ export async function readXCardVideo(postId,source,poster) {
   return xWidgetItems(entry,id).find(item=>item.index===index) || null;
 }
 
+export async function readXSolePlayerVideo(postId,source){
+  const post=await readWidgetPost(publicWidgetUrl(postId),source,true);
+  if(!post || post.quoted_tweet || post.card || countVideos(post)!==1)return null;
+  const items=postLinkItems(post,postId,null);
+  return items.length===1 && items[0].postId===postId?items[0]:null;
+}
+
 // Popup selections name a particular embedded document and post, even if another
 // card on the same page displays exactly the same title and ordinal.
 export async function widgetPopupChoices(tabId) {

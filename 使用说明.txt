@@ -1,5 +1,7 @@
 视频口袋 · 安装与使用
 
+在 X 上，把鼠标移到想保存的视频，点画面上的下载按钮即可。插件会按当前播放器、帖子编号和能确认的附件位置查找视频，不会让你从一串文件地址中挑选。也可以从工具栏下载正在看的视频。若同屏有多个视频且不能确认是哪一个，请点目标视频画面上的按钮。
+
 第一次在 Windows 电脑上安装
 1. 用 Chrome 或 Edge 打开 https://github.com/XiaoLiZiREAL/VideoPocket/releases/latest/download/VideoPocket.zip 。无需登录。
 2. 右键 ZIP 并选择「全部解压」，放在以后会保留的文件夹。双击解压后的「安装助手.cmd」。
