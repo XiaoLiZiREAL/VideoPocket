@@ -1,6 +1,6 @@
 import {isFileKind} from './media-link.mjs';
 import {savePeerPair} from './peer-pair.mjs';
-import {canQueueXAssets,widgetPoster,xPlaybackFile} from './x-player.mjs';
+import {canQueueXAssets,widgetPoster,xPlaybackFile,xProgressiveFile} from './x-player.mjs';
 import {readXCardVideo} from './x-widget-source.mjs';
 import {offscreenTemporary} from './temporary-files.mjs';
 import {saveDouyinPost} from './douyin.mjs';
@@ -306,7 +306,8 @@ async function saveFileLink({url,original,kind,exactFile,pending,tikTokPage,douy
     catch(error){
       signal.throwIfAborted();
       if(!(error instanceof TypeError || error.name==='IncompatibleMediaError' || /HTTP (?:404|410|5\d\d)\b/.test(error.message)))throw error;
-      warning='更高清的分段片源未能读取，已保存同一段的完整 MP4。';
+      const file=xProgressiveFile(url);
+      warning='更高清的分段片源未能读取，已保存同一段的'+(file?' '+file.width+'×'+file.height+' ':'')+'完整 MP4。';
     }
   }
   // Web Crypto reads the complete file into memory for the final digest.
@@ -346,7 +347,7 @@ function startAssembly({tabId, resultTabId, helperToken, title, url, kind, pair,
     id: crypto.randomUUID(), tabId, title, kind, linkScope, ...(xAsset && {xScope}), startedAt:Date.now(), documentId, frameId, needsPage: !!pageToken && !helperToken, done: 0, total: 0, phase: 'fetching'
   }};
   if(kind==='hls' && xAsset && widgetPoster(xBackup?.poster)?.asset===xAsset)job.xBackup=xBackup;
-  if(xReceipt===true && kind==='hls' && owner?.documentId===documentId && /^[a-f0-9]{32}$/.test(owner?.attemptId || ''))job.xReceipt=owner;
+  if(xReceipt===true && (kind==='hls' || kind==='mp4' && xQuality) && owner?.documentId===documentId && /^[a-f0-9]{32}$/.test(owner?.attemptId || ''))job.xReceipt=owner;
   const pending=responseToken?takeResponse(responseToken,url,kind):null;
   const source=kind === 'bili' ? pair : isFileKind(kind) ? {url,original,kind,exactFile,pending,tikTokPage,douyinPage,commonsPage,peer,xQuality} : url;
   if(queued){job.progress.phase='queued';waiting.push({job,source});}

@@ -231,8 +231,8 @@ async function finishDownload(id) {
           if(prior?.state==='interrupted' && prior.url===download.url && prior.byExtensionId===chrome.runtime.id)
             await chrome.downloads.cancel(prior.id).catch(()=>{});
         }
-        const message = "已保存到下载文件夹";
-        await notice(task.tabId, task.warning ? message + "。" + task.warning : message, false, id, task.jobId, task.linkScope);
+        const message = "已保存到下载文件夹" + (task.warning ? "。" + task.warning : "");
+        await notice(task.tabId, message, false, id, task.jobId, task.linkScope);
         await xFileResult(task,message,false);
       } else if(recovery==='restart' && (xProgressiveFile(download.url) || xGifAsset(download.url)) &&
           (!download.finalUrl || download.finalUrl===download.url) && (!download.incognito || chrome.extension?.inIncognitoContext)){
@@ -996,10 +996,12 @@ async function handlePlayerRecording(msg, sender) {
     note:typeof msg.note === "string" ? msg.note.slice(0,160) : undefined});
 }
 
+function xAssemblyOwner(owner,queueAsset,linkScope){
+  return owner?{owner,documentId:owner.documentId,xReceipt:true,...(queueAsset && {xAsset:queueAsset,xScope:linkScope})}:{};
+}
 async function beginXSegments({tabId,url,title,owner,linkScope,queueAsset}){
   await ensureEngine();
-  const started=await engine('assemble',{kind:'hls',url,title,tabId,owner,documentId:owner?.documentId,linkScope,
-    ...(owner && {xReceipt:true}),...(queueAsset && owner && {xAsset:queueAsset,xScope:linkScope})});
+  const started=await engine('assemble',{kind:'hls',url,title,tabId,linkScope,...xAssemblyOwner(owner,queueAsset,linkScope)});
   if(!started.acceptedId)throw Error('分段任务没有启动。');
   return {jobId:started.acceptedId,queued:!!started.queued};
 }
@@ -1019,14 +1021,16 @@ async function downloadXItem(tabId,item,owner,preferHls=false,retryOf,higher,con
     const available=await ensureEngine().then(()=>true,()=>false);
     if(available){
       if(confirm && !(await confirm())?.ok)return changed;
-      const start=await chrome.runtime.sendMessage({to:'engine',action:'assemble',kind:'mp4',url:item.url,title,tabId,owner,documentId:owner?.documentId,exactFile:true,xQuality:higher,linkScope:xRecovery.linkScope});
-      if(start?.ok && start.assembly?.id)return {ok:true,jobId:start.assembly.id,message:'正在下载更高清的 '+higher.width+'×'+higher.height+' 版本并合并声音，可以关闭面板。'};
+      const start=await chrome.runtime.sendMessage({to:'engine',action:'assemble',kind:'mp4',url:item.url,title,tabId,exactFile:true,xQuality:higher,linkScope:xRecovery.linkScope,...xAssemblyOwner(owner,xRecovery.queueAsset,xRecovery.linkScope)});
+      if(start?.ok && start.acceptedId)return {ok:true,jobId:start.acceptedId,queued:!!start.queued,message:
+        (start.queued?'已排队，将下载':'正在下载')+higher.width+'×'+higher.height+' 版本并合并声音，可以关闭面板。'};
       if(start?.ok!==false)throw Error('未能确认高清任务的状态，请查看插件下载进度。');
     }
     // The merge engine may be occupied. The normal MP4 can still download.
   }
   if(confirm && !(await confirm())?.ok)return changed;
-  const id=await browserDownload(tabId,item.url,title,'mp4',false,undefined,undefined,owner || undefined,undefined,xRecovery);
+  const warning=higher?'高清合并任务未能启动，已保存同一段的 '+item.width+'×'+item.height+' MP4。':undefined;
+  const id=await browserDownload(tabId,item.url,title,'mp4',false,undefined,warning,owner || undefined,undefined,xRecovery);
   return {ok:true,id,width:item.width,height:item.height,message:'已开始下载第 '+(item.index+1)+' 段'+(item.width && item.height?'（'+item.width+'×'+item.height+'）':'')+'。'};
 }
 
