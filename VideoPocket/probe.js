@@ -33,6 +33,11 @@
   let xChoice,xChoiceTimer;
   const forgetXChoice=()=>{clearTimeout(xChoiceTimer);xChoice=undefined;};
   const isXFullscreenPage = /^https:\/\/(?:(?:www|mobile)\.)?(?:x|twitter)\.com$/.test(location.origin) && window===window.top;
+  const isXFilePage=/^https:\/\/(?:(?:www|mobile|platform)\.)?(?:x|twitter)\.com$/.test(location.origin);
+  if(isXFilePage)globalThis.videoPocketActiveXFile=async(downloadId,attemptId)=>{
+    const result=await chrome.runtime.sendMessage({type:'PAGE_X_FILE_STATUS',downloadId,attemptId});
+    return result?.active?result:null;
+  };
   if(isXFullscreenPage){
     let previews=new WeakMap();
     let slots=new WeakMap();
@@ -1058,9 +1063,15 @@
       (thumb.currentSrc || thumb.src).split(/[?#]/,1)[0]===m.poster);
   }
   async function saveBoundVideo(video,source,stream,stamp,clickedPost){
+      const previous=downloadAttempts.get(video);
+      if(isXFilePage && Number.isInteger(previous?.downloadId) && previous.page===location.href && sameVideo(video,previous.stamp)){
+        const running=await globalThis.videoPocketActiveXFile(previous.downloadId,previous.id);
+        if(previous.page!==location.href || !sameVideo(video,stamp) || protectedVideo(video))return {error:'视频已切换，请重新下载。'};
+        if(running){if(activeVideo===video && !hudHidden)showMessage(running.message);return running;}
+      }
       const attempt = {id:localId(),stamp};
+      if(isXFilePage)attempt.page=location.href;
       if(isXFullscreenPage){
-        attempt.page=location.href;
         const prior=downloadAttempts.get(video);
         if(prior)xResultPlayers.delete(prior.id);
         xResultPlayers.set(attempt.id,new WeakRef(video));
@@ -1089,6 +1100,7 @@
         response=await chrome.runtime.sendMessage(url?{type:'PAGE_SAVE',url,attemptId:attempt.id,...binding}:
           {type:'PAGE_SAVE_CURRENT',playerSrc:source,attemptId:attempt.id,...binding});
       }finally{if(clear)clear();}
+      if(isXFilePage && Number.isInteger(response?.id))attempt.downloadId=response.id;
       if (attempt.failed) return {error:'文件下载中断，请重试。'};
       if (response?.playerChanged && video === activeVideo && video.isConnected && !hudHidden && !protectedVideo(video)) {
         show(video);

@@ -111,11 +111,18 @@
     requests.set(id,{...target,clickThumb,src:clickThumb?.src,srcset:clickThumb?.srcset,href:target.img.href,
       paint:target.img.style?.backgroundImage,clickScroll:scrollCount,page:location.href,at:Date.now()});
     if(epoch===v){button.disabled=true;button.textContent='正在查找…';}
-    const k=key(target),record={id};receipts.delete(k);receipts.set(k,record);
-    if(receipts.size>64)receipts.delete(receipts.keys().next().value);
+    const k=key(target),previous=receipts.get(k),record={id};
     if(epoch===v)button.title='';
     try{
+      if(Number.isInteger(previous?.downloadId) && previous.page===location.href){
+        const running=await globalThis.videoPocketActiveXFile(previous.downloadId,previous.id);
+        if(!same(target,identify(target.img)) || previous.page!==location.href)return {error:'视频已切换，请重新下载。'};
+        if(running){if(epoch===v && !paintResult(previous)){button.textContent=running.paused?'已暂停':'正在下载';button.title=running.message;}return running;}
+      }
+      receipts.delete(k);receipts.set(k,record);
+      if(receipts.size>64)receipts.delete(receipts.keys().next().value);
       const reply=await chrome.runtime.sendMessage({type:'PAGE_X_FEED_COVER',xPost:target.xPost,poster:target.poster,ordinal:target.ordinal,attemptId:id});
+      if(Number.isInteger(reply?.id)){record.downloadId=reply.id;record.page=requests.get(id)?.page;}
       record.accepted=Number.isInteger(reply?.id) || !!reply?.jobId;
       if(!record.accepted && reply?.temporary && reply.error){record.message=reply.error;record.failed=true;}
       if(epoch===v && !paintResult(record))button.textContent=reply?.queued?'已排队':record.accepted?'已开始下载':reply?.playerChanged?'视频已切换，请重新点选':'请播放后重试';

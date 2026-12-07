@@ -1160,6 +1160,16 @@ async function savePublicXCard(msg,sender,hasObservedFile=false,playingFile,scro
 
 async function handlePage(msg, sender) {
   const tabId = sender.tab.id;
+  if(msg.type==='PAGE_X_FILE_STATUS'){
+    if(!isXPlayerFrame(sender.url) || !sender.documentId || !Number.isSafeInteger(msg.downloadId) || msg.downloadId<0 ||
+       !/^[0-9a-f]{32}$/.test(msg.attemptId || ''))return {ok:false};
+    const key=taskKey(msg.downloadId),task=(await chrome.storage.session.get(key))[key];
+    if(!task?.xNativeFile || task.tabId!==tabId || task.owner?.documentId!==sender.documentId ||
+       task.owner.attemptId!==msg.attemptId)return {ok:true};
+    const [file]=await chrome.downloads.search({id:msg.downloadId});
+    if(file?.state!=='in_progress' || file.byExtensionId!==chrome.runtime.id)return {ok:true};
+    return {ok:true,active:true,id:msg.downloadId,paused:!!file.paused,message:file.paused?'这条视频的下载已暂停，可在浏览器下载记录里继续。':'这条视频正在下载。'};
+  }
   if(msg.type==='PAGE_SAVE' || msg.type==='PAGE_SAVE_CURRENT'){
     const source=msg.type==='PAGE_SAVE'?msg.url:msg.playerSrc,p=vimeoPlayback(source);
     if(p && sender.documentId && /^[0-9a-f]{32}$/.test(msg.attemptId || '')){
@@ -1376,7 +1386,7 @@ chrome.runtime.onMessage.addListener((msg, sender, respond) => {
   if (sender.url === engineUrl && msg.to === "worker") pending = handleEngine(msg);
   else if (sender.url === popupUrl) pending = handlePopup(msg);
   else if (sender.tab && ["PAGE_SAVE","PAGE_SAVE_CURRENT","PAGE_OPTIONS","PAGE_PROTECTED","PAGE_RECORD_END","PAGE_JOB","PAGE_FINISH_LIVE",
-    "PAGE_PLAYER_BEGIN","PAGE_PLAYER_STARTED","PAGE_PLAYER_CHUNK","PAGE_PLAYER_END","PAGE_X_WIDGET_LIST","PAGE_X_WIDGET_SAVE","PAGE_X_FEED_COVER"].includes(msg.type)) pending = handlePage(msg, sender);
+    "PAGE_PLAYER_BEGIN","PAGE_PLAYER_STARTED","PAGE_PLAYER_CHUNK","PAGE_PLAYER_END","PAGE_X_WIDGET_LIST","PAGE_X_WIDGET_SAVE","PAGE_X_FEED_COVER","PAGE_X_FILE_STATUS"].includes(msg.type)) pending = handlePage(msg, sender);
   else return false;
   pending.then(respond, error => respond(fail(error)));
   return true;

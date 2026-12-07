@@ -205,12 +205,18 @@
       }
       const attemptId = crypto.randomUUID().replaceAll('-', '');
       state.attemptId = attemptId;
-      state.latestId=attemptId;state.result=null;
-      label('正在获取');
       try {
+        if(Number.isInteger(state.downloadId)){
+          const running=await globalThis.videoPocketActiveXFile(state.downloadId,state.latestId);
+          if(!stillOnCard(state,currentCards().get(item.index)))return {ok:false,error:'视频已切换，请重新下载。'};
+          if(running){if(!state.result){label(running.paused?'已暂停':'正在下载');button.title=running.message;}return running;}
+        }
+        state.latestId=attemptId;state.result=null;state.downloadId=null;
+        label('正在获取');
         const result = await chrome.runtime.sendMessage({type:'PAGE_X_WIDGET_SAVE', source,
           index:item.index, mediaId:item.mediaId, poster:item.poster, attemptId,...(card.watch && {soleAttachment:true}),...(card.poll && {pollVideo:true})});
         if (!result?.ok || !(Number.isInteger(result.id) || result.jobId)) throw Error(result?.error || '下载未开始，请重试');
+        if(Number.isInteger(result.id))state.downloadId=result.id;
         if(!state.result){
           label(result.queued?'已排队':'已开始下载');
           button.title = result.jobId?'打开视频口袋查看分段下载进度':'按 Ctrl+J 查看下载进度';
