@@ -31,7 +31,8 @@
   let xScroll=0;
   let xChoice,xChoiceTimer;
   const forgetXChoice=()=>{clearTimeout(xChoiceTimer);xChoice=undefined;};
-  if(/^https:\/\/(?:(?:www|mobile)\.)?(?:x|twitter)\.com$/.test(location.origin) && window===window.top){
+  const isXFullscreenPage = /^https:\/\/(?:(?:www|mobile)\.)?(?:x|twitter)\.com$/.test(location.origin) && window===window.top;
+  if(isXFullscreenPage){
     let previews=new WeakMap();
     let slots=new WeakMap();
     function slotOf(node){
@@ -1169,6 +1170,8 @@
     if (needsTabRecording(video)) label = '去工具栏录制';
     if (playerCapture?.video === video) label = playerCapture.stopRequested ? '正在保存…' : '停止并保存';
     button.lastElementChild.textContent = label;
+    if(label==='下载视频' && isXFullscreenPage)button.title='原生全屏时，按住 Shift 点画面中间也能直接下载';
+    else button.removeAttribute('title');
     overlay.style.setProperty('display', 'block', 'important');
     overlay.style.setProperty('max-width', Math.max(0,right-left-8) + 'px','important');
     overlay.style.setProperty('left', Math.max(left + 4, right - overlay.offsetWidth - 10) + 'px', 'important');
@@ -1235,6 +1238,33 @@
     if (video) show(video);
     else if (event.target !== overlay && !feedbackTimer) dismiss();
   }, true);
+  function saveXFullscreenGesture(event){
+    const video=document.fullscreenElement;
+    if(!event.isTrusted || event.defaultPrevented || !event.shiftKey || event.altKey || event.ctrlKey || event.metaKey ||
+       !(video instanceof HTMLVideoElement) || !video.isConnected || !video.videoWidth || !video.currentSrc ||
+       video.srcObject || hudHidden || protectedVideo(video) || pendingClicks.has(video) || jobLabel(video))return;
+    if(event.type==='click'){
+      if(event.button!==0 || event.detail!==1 || event.target!==video)return;
+      const r=video.getBoundingClientRect(),x=event.clientX-r.left,y=event.clientY-r.top;
+      if(x<r.width*.25 || x>r.width*.75 || y<r.height*.25 || y>r.height*.75)return;
+    }else if(event.type!=='keydown' || !/^d$/i.test(event.key) || event.repeat || event.isComposing ||
+             event.target?.isContentEditable || event.target?.closest?.('input,textarea,select'))return;
+    event.preventDefault();event.stopImmediatePropagation();
+    const stamp=sourceStamp(video);stamp.xPost=xPostForVideo(video);stamp.ordinal=xHint(video,stamp.xPost).ordinal;
+    pendingClicks.add(video);
+    (async()=>{
+      if(!hudKnown){
+        const state=await chrome.runtime.sendMessage({type:'VP_QUERY_HUD'});
+        if(!state || (!hudKnown && state.hidden))return;
+      }
+      if(hudHidden || video!==document.fullscreenElement || !sameVideo(video,stamp) || protectedVideo(video))return;
+      await saveBoundVideo(video,stamp.url,stamp.stream,stamp,stamp.xPost);
+    })().catch(()=>{}).finally(()=>pendingClicks.delete(video));
+  }
+  if(isXFullscreenPage){
+    document.addEventListener('click',saveXFullscreenGesture,true);
+    document.addEventListener('keydown',saveXFullscreenGesture,true);
+  }
   document.addEventListener('keydown', event => {
     if (event.key === 'Escape' && activeVideo) { dismiss(); return; }
     if (event.key === 'Tab' && !event.shiftKey && event.target === activeVideo && overlay?.isConnected) {
