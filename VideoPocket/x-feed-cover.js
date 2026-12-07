@@ -103,6 +103,55 @@
   function same(a,b){return !!a && !!b && a.img===b.img && a.area===b.area && a.article===b.article && a.poster===b.poster && a.xPost===b.xPost && a.ordinal===b.ordinal && a.thumb===b.thumb && a.anchor===b.anchor;}
   function remove(){clearTimeout(hideTimer);if(coverFrame)cancelAnimationFrame(coverFrame);coverFrame=0;epoch++;shown=null;host?.remove();host=null;button=null;}
   function later(){if(!host)return;clearTimeout(hideTimer);hideTimer=setTimeout(remove,210);}
+  async function saveTarget(target){
+    if(!same(target,identify(target.img)))return {error:'视频已切换，请重新下载。'};
+    if([...requests.values()].some(p=>key(p)===key(target)))return {error:'这段视频正在处理，请稍候。'};
+    const id=crypto.randomUUID().replaceAll('-',''),v=same(shown,target)?epoch:-1;
+    const clickThumb=target.thumb || (target.img instanceof HTMLImageElement?target.img:target.ordinal && target.img.querySelector('img'));
+    requests.set(id,{...target,clickThumb,src:clickThumb?.src,srcset:clickThumb?.srcset,href:target.img.href,
+      paint:target.img.style?.backgroundImage,clickScroll:scrollCount,page:location.href,at:Date.now()});
+    if(epoch===v){button.disabled=true;button.textContent='正在查找…';}
+    const k=key(target),record={id};receipts.delete(k);receipts.set(k,record);
+    if(receipts.size>64)receipts.delete(receipts.keys().next().value);
+    if(epoch===v)button.title='';
+    try{
+      const reply=await chrome.runtime.sendMessage({type:'PAGE_X_FEED_COVER',xPost:target.xPost,poster:target.poster,ordinal:target.ordinal,attemptId:id});
+      record.accepted=Number.isInteger(reply?.id) || !!reply?.jobId;
+      if(!record.accepted && reply?.temporary && reply.error){record.message=reply.error;record.failed=true;}
+      if(epoch===v && !paintResult(record))button.textContent=reply?.queued?'已排队':record.accepted?'已开始下载':reply?.playerChanged?'视频已切换，请重新点选':'请播放后重试';
+      return reply || {error:'下载没有开始，请稍后再试。'};
+    }catch{if(epoch===v)button.textContent='请播放后重试';return {error:'下载没有开始，请稍后再试。'};}
+    finally{requests.delete(id);if(epoch===v){button.disabled=!!record.accepted && !record.failed;clearTimeout(hideTimer);hideTimer=setTimeout(remove,1800);}}
+  }
+  // Called only from the authenticated popup handler in the same isolated world.
+  globalThis.videoPocketToolbarCover=(message,hasPausedPlayer)=>{
+    if(message.photo)return null;
+    const found=new Map();
+    const accept=node=>{
+      const target=identify(node);
+      if(!target || message.postId && target.xPost!==message.postId || message.ordinal && target.ordinal!==message.ordinal)return;
+      const r=target.img.getBoundingClientRect(),l=Math.max(0,r.left),t=Math.max(0,r.top),w=Math.min(innerWidth,r.right)-l,h=Math.min(innerHeight,r.bottom)-t;
+      if(w<100 || h<65)return;
+      const top=document.elementsFromPoint(l+w/2,t+h/2).find(el=>el!==host);
+      const root=target.area || target.anchor || target.img;
+      if(!top || !(target.img.contains(top) || root.contains(top)) || top.closest('article')!==target.article)return;
+      found.set(key(target),target);
+    };
+    for(const node of document.querySelectorAll('article img,article [data-testid="videoComponent"],article [data-testid="videoPlayer"]')){
+      if(!node.getClientRects().length)continue;
+      const r=node.getBoundingClientRect();
+      if(r.bottom<=0 || r.right<=0 || r.top>=innerHeight || r.left>=innerWidth)continue;
+      if(node instanceof HTMLImageElement){
+        if(!poster(node) && !node.closest('a[href*="/video/"]'))continue;
+        accept(node);
+        if(poster(node) && getComputedStyle(node).opacity==='0')for(const mate of node.parentElement.children)if(mate!==node)accept(mate);
+      }else accept(node);
+      if(found.size>1)break;
+    }
+    if(!found.size)return null;
+    if(found.size>1 || hasPausedPlayer)return {error:'这页有多个视频。请直接点想保存的画面上的「下载视频」。'};
+    return saveTarget(found.values().next().value);
+  };
   function display(target){
     if(same(target,shown))return;
     remove();shown=target;
@@ -135,21 +184,7 @@
       if(!e.isTrusted || !same(shown,identify(target.img)) || [...requests.values()].some(p=>p.xPost===target.xPost && p.poster===target.poster && p.ordinal===target.ordinal))return;
       const now=target.img.getBoundingClientRect();
       if(Math.abs(now.left-r.left)>3 || Math.abs(now.top-r.top)>3){remove();return;}
-      const id=crypto.randomUUID().replaceAll('-',''),v=epoch;
-      const clickThumb=target.thumb || (target.img instanceof HTMLImageElement?target.img:target.ordinal && target.img.querySelector('img'));
-      requests.set(id,{...target,clickThumb,src:clickThumb?.src,srcset:clickThumb?.srcset,href:target.img.href,
-        paint:target.img.style?.backgroundImage,clickScroll:scrollCount,page:location.href,at:Date.now()});
-      button.disabled=true;button.textContent='正在查找…';
-      const k=key(target),record={id};receipts.delete(k);receipts.set(k,record);
-      if(receipts.size>64)receipts.delete(receipts.keys().next().value);
-      button.title='';
-      try{
-        const reply=await chrome.runtime.sendMessage({type:'PAGE_X_FEED_COVER',xPost:target.xPost,poster:target.poster,ordinal:target.ordinal,attemptId:id});
-        record.accepted=Number.isInteger(reply?.id) || !!reply?.jobId;
-        if(!record.accepted && reply?.temporary && reply.error){record.message=reply.error;record.failed=true;}
-        if(epoch===v && !paintResult(record))button.textContent=reply?.queued?'已排队':record.accepted?'已开始下载':reply?.playerChanged?'视频已切换，请重新点选':'请播放后重试';
-      }catch{if(epoch===v)button.textContent='请播放后重试';}
-      finally{requests.delete(id);if(epoch===v){button.disabled=!!record.accepted && !record.failed;clearTimeout(hideTimer);hideTimer=setTimeout(remove,1800);}}
+      await saveTarget(target);
     });
     shadow.append(button);document.documentElement.append(host);
     coverFrame=requestAnimationFrame(follow);

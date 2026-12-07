@@ -649,6 +649,10 @@
       if(chosen && (xPostForVideo(recent)!==xChoice.stamp.xPost || !sameVideo(recent,xChoice.stamp))){
         forgetXChoice();respond({error:'视频已切换，请在想保存的画面上点「下载视频」。'});return;
       }
+      if(!chosen && !playing.length && visible.length<=1){
+        const cover=globalThis.videoPocketToolbarCover?.(message,visible.length===1);
+        if(cover){Promise.resolve(cover).then(respond,()=>respond({error:'封面已变化，请再点一次下载。'}));return true;}
+      }
       const video=chosen?recent:playing.length===1?playing[0]:visible.length===1?visible[0]:null;
       if(!video){respond({missing:!visible.length,error:visible.length?'这页有多个视频。直接点想保存的画面上的「下载视频」即可。':'当前没有可确认的视频。请让想保存的视频出现在画面上，再点下载。'});return;}
       if(protectedVideo(video) || pendingClicks.has(video) || jobLabel(video)){
