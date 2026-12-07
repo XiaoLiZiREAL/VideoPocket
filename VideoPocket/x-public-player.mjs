@@ -24,7 +24,7 @@ export function waitForPublicPlayer(postId, signal) {
     }
     const timer = setTimeout(() => {
       cleanup();
-      reject(Error('X 暂未返回这个公开帖子，请检查链接或稍后重试。'));
+      reject(Object.assign(Error('X 暂未返回这个公开帖子，请检查链接或稍后重试。'),{code:'X_PUBLIC_TIMEOUT'}));
     }, 20000);
     signal.addEventListener('abort', aborted, {once:true});
     window.addEventListener('message', received);

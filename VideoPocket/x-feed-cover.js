@@ -50,11 +50,11 @@
       const nested=anchor.querySelectorAll(marker);
       const bound=anchor.closest('article')===article && !anchor.querySelector('article') &&
         ((!nested.length && anchor.closest(marker)===area) || nested.length===1 && nested[0]===area);
-      return (ids.size?ids.has(match[1]):bound)?{img,article,poster:image || '',xPost:match[1],ordinal:Number(match[2])}:null;
+      return (ids.size?ids.has(match[1]):bound)?{img,area,article,poster:image || '',xPost:match[1],ordinal:Number(match[2])}:null;
     }
-    return ids.size===1?{img,article,poster:image,xPost:[...ids][0]}:null;
+    return ids.size===1?{img,area,article,poster:image,xPost:[...ids][0]}:null;
   }
-  function same(a,b){return !!a && !!b && a.img===b.img && a.article===b.article && a.poster===b.poster && a.xPost===b.xPost && a.ordinal===b.ordinal;}
+  function same(a,b){return !!a && !!b && a.img===b.img && a.area===b.area && a.article===b.article && a.poster===b.poster && a.xPost===b.xPost && a.ordinal===b.ordinal;}
   function remove(){clearTimeout(hideTimer);epoch++;shown=null;host?.remove();host=null;button=null;}
   function later(){if(!host)return;clearTimeout(hideTimer);hideTimer=setTimeout(remove,210);}
   function display(target){
@@ -124,6 +124,8 @@
     }
     if(m?.type!=='VP_CONFIRM_X_COVER')return;
     const target=requests.get(m.attemptId);
-    reply({ok:!!target && target.xPost===m.xPost && target.poster===m.poster && target.ordinal===m.ordinal && same(target,identify(target.img,false))});
+    const ok=!!target && target.xPost===m.xPost && target.poster===m.poster && target.ordinal===m.ordinal && same(target,identify(target.img,false));
+    const played=ok && globalThis.videoPocketPlayedCover?.(target);
+    reply({ok,...(played && {played})});
   });
 })();

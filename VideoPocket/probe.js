@@ -30,6 +30,39 @@
   let xChoice,xChoiceTimer;
   const forgetXChoice=()=>{clearTimeout(xChoiceTimer);xChoice=undefined;};
   if(/^https:\/\/(?:(?:www|mobile)\.)?(?:x|twitter)\.com$/.test(location.origin) && window===window.top){
+    let previews=new WeakMap();
+    const previousForVideo=new WeakMap(),observedPreview=new WeakSet();
+    const cardArea=v=>v.closest('[data-testid="videoPlayer"],[data-testid="videoComponent"]');
+    function revokePreview(event){const entry=previousForVideo.get(event.target);if(entry)entry.revoked=true;}
+    function resetPreview(event){
+      if(event.isTrusted && event.target instanceof HTMLVideoElement){
+        revokePreview(event);
+        const area=cardArea(event.target);if(area)previews.delete(area);
+      }
+    }
+    document.addEventListener('loadstart',resetPreview,true);
+    document.addEventListener('encrypted',resetPreview,true);
+    document.addEventListener('playing',event=>{
+      const v=event.target;
+      if(!event.isTrusted || !(v instanceof HTMLVideoElement))return;
+      resetPreview(event);
+      if(!v.isConnected || v.paused || v.srcObject || protectedVideo(v) || !v.videoWidth ||
+          !(v.duration>0) || !Number.isFinite(v.duration) || !v.currentSrc.startsWith('https://video.twimg.com/'))return;
+      const area=cardArea(v),article=v.closest('article');
+      if(!area || !article || area.closest('article')!==article || area.querySelectorAll('video').length!==1)return;
+      const poster=playerPoster(v).split(/[?#]/,1)[0],post=xPostForVideo(v);
+      if(!post || !poster.startsWith('https://pbs.twimg.com/'))return;
+      if(!observedPreview.has(v)){v.addEventListener('encrypted',revokePreview);observedPreview.add(v);}
+      const entry={page:location.href,post,article,poster,ordinal:xHint(v,post).ordinal,url:v.currentSrc,video:new WeakRef(v)};
+      previews.set(area,entry);previousForVideo.set(v,entry);
+    },true);
+    globalThis.videoPocketPlayedCover=target=>{
+      const entry=target?.area && previews.get(target.area),v=entry?.video.deref();
+      return entry && !entry.revoked && (!v || !protectedVideo(v)) && entry.page===location.href &&
+        entry.post===target.xPost && entry.article===target.article && entry.poster===target.poster &&
+        (!target.ordinal || target.ordinal===entry.ordinal)?entry.url:undefined;
+    };
+    addEventListener('pagehide',()=>{previews=new WeakMap();});
     document.addEventListener('click',event=>{
       if(!event.isTrusted || event.button!==0)return;
       forgetXChoice();

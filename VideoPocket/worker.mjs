@@ -1065,19 +1065,32 @@ async function savePublicXCard(msg,sender,hasObservedFile=false,playingFile) {
   const confirm=()=>chrome.tabs.sendMessage(tabId,{type:msg.type==='PAGE_X_FEED_COVER'?'VP_CONFIRM_X_COVER':'VP_CONFIRM_PLAYER',xPost:msg.xPost,
     attemptId:msg.attemptId,playerSrc:msg.playerSrc,poster:msg.poster,ordinal:msg.ordinal,...(sole && {solePlayer:true})},{documentId:sender.documentId}).catch(()=>null);
   const changed={ok:true,playerChanged:true,message:'帖子或视频已切换，请在想保存的画面上再点一次。'};
-  if(!(await confirm())?.ok)return changed;
-  let item;
+  const first=await confirm();if(!first?.ok)return changed;
+  const preview=msg.type==='PAGE_X_FEED_COVER' && xPlaybackFile(first.played,msg.poster);
+  let item,temporary=false,usePreview=false;
   try {
     await ensureEngine();
-    const {source}=await engine('publicXSource',{postId:msg.xPost,hasObservedFile});
-    if(sole && !numbered){
+    const {source,temporary:unavailable}=await engine('publicXSource',{postId:msg.xPost,hasObservedFile,...(preview && {recoverCover:true})});
+    if(unavailable===true)temporary=true;
+    else if(sole && !numbered){
       item=await readXSolePlayerVideo(msg.xPost,source);
     }else item=numbered?await readXNumberedCard(msg.xPost,source,msg.ordinal,msg.poster):await readXCardVideo(msg.xPost,source,msg.poster);
     item=withXPlaybackFile(item,playingFile);
-  } catch { /* Continue to ordinary player saving options when the public widget is unavailable. */ }
+    if(item && item.kind!=='hls' && preview && preview.pixels>item.width*item.height && xPlaybackFile(item.url,msg.poster)){
+      item=withXPlaybackFile(item,preview);usePreview=true;
+    }
+  } catch(e){temporary=e.temporary===true;}
+  if(!item && preview && temporary){
+    const last=await confirm();
+    if(!last?.ok || last.played!==preview.url)return changed;
+    const title='X '+msg.xPost+(numbered?' 第 '+msg.ordinal+' 段':' · '+poster.asset.split('/')[1]);
+    const id=await browserDownload(tabId,preview.url,title,'mp4',false,undefined,undefined,{documentId:sender.documentId,attemptId:msg.attemptId});
+    return {ok:true,id,width:preview.width,height:preview.height,message:'已开始下载这张卡片播放过的 '+preview.width+'×'+preview.height+' MP4。'};
+  }
   if(!item){if(!(await confirm())?.ok)return changed;return;}
   const owner={documentId:sender.documentId,attemptId:msg.attemptId};
-  return downloadXItem(tabId,item,owner,false,undefined,await inspectXQuality(item),confirm);
+  const confirmFile=usePreview?async()=>{const current=await confirm();return {ok:!!current?.ok && current.played===preview.url};}:confirm;
+  return downloadXItem(tabId,item,owner,false,undefined,await inspectXQuality(item),confirmFile);
 }
 
 async function handlePage(msg, sender) {
