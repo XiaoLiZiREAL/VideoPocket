@@ -26,7 +26,7 @@ if (!$env:VP_TARGET) {
     Write-Host '打开「开发者模式」，点「加载已解压的扩展程序」。选择这个文件夹：'
     Write-Host $env:VP_SOURCE
     try {Add-Type -AssemblyName System.Windows.Forms; [Windows.Forms.Clipboard]::SetText($env:VP_SOURCE); Write-Host '路径已复制。在选择窗口按 Ctrl+L，粘贴路径，再按回车。'}catch{}
-    Write-Host '装好后刷新视频网页，把鼠标移到视频上，点「下载视频」。'
+    Write-Host '装好后回到 X，移到视频上，点「下载视频」。其他网页或没有按钮时，刷新网页一次。'
     try {Start-Process $browser $manager} catch {Write-Host ('请自行打开浏览器，在地址栏输入 '+$manager)}
     exit 0
   }
@@ -48,5 +48,5 @@ function CheckTree($dir){foreach($f in $dir.GetFileSystemInfos()){if($f.Attribut
 $parent=$d.Parent.FullName; $id=[guid]::NewGuid().ToString('N'); $stage=Join-Path $parent ('VideoPocket-stage-'+$id); $backup=Join-Path $parent ('VideoPocket-backup-'+$old+'-'+$id.Substring(0,8)); if([IO.Directory]::Exists($stage) -or [IO.Directory]::Exists($backup)){throw '临时目录重名，请重试。'};
 [void][IO.Directory]::CreateDirectory($stage); $madeStage=$true; foreach($entry in $s.GetFileSystemInfos()){if($entry.Name -ne '_metadata'){Copy-Item -LiteralPath $entry.FullName -Destination $stage -Recurse -Force}}; $prepared=[IO.DirectoryInfo]::new($stage); if((Info $prepared) -ne $new){throw '新版文件未准备好。'};
 foreach($f in $s.GetFiles('*',[IO.SearchOption]::AllDirectories)){ $rel=$f.FullName.Substring($a.Length); if($rel.StartsWith('_metadata\')){continue}; if((FileDigest $f.FullName) -ne (FileDigest (Join-Path $stage $rel))){throw '复制校验未通过，保留旧版。'}};
-[IO.Directory]::Move($d.FullName,$backup); $moved=$true; [IO.Directory]::Move($stage,$d.FullName); $moved=$false; $stage=$null; Write-Host ('已从 '+$old+' 更新到 '+$new+'。'); Write-Host ('旧版备份：'+$backup); Write-Host '打开视频口袋，点「启用新版」。也可在扩展管理页点「重新加载」。最后刷新视频网页。';
+[IO.Directory]::Move($d.FullName,$backup); $moved=$true; [IO.Directory]::Move($stage,$d.FullName); $moved=$false; $stage=$null; Write-Host ('已从 '+$old+' 更新到 '+$new+'。'); Write-Host ('旧版备份：'+$backup); Write-Host '打开视频口袋，点「启用新版」。也可在扩展管理页点「重新加载」。回到 X，移到视频上即可。其他网页或没有按钮时，刷新网页一次。';
 }catch{Write-Host ('未完成更新：'+$_.Exception.Message); if($moved){if(![IO.Directory]::Exists($d.FullName)){[IO.Directory]::Move($backup,$d.FullName); Write-Host '已恢复旧版。'}else{Write-Host ('原文件保留在：'+$backup)}}; exit 1}finally{if($madeStage -and $stage -and [IO.Directory]::Exists($stage) -and ([IO.Path]::GetDirectoryName($stage) -eq $parent) -and ([IO.Path]::GetFileName($stage) -eq ('VideoPocket-stage-'+$id))){CheckPath ([IO.DirectoryInfo]::new($stage)); CheckTree ([IO.DirectoryInfo]::new($stage)); [IO.Directory]::Delete($stage,$true)}}

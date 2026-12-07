@@ -912,6 +912,7 @@
 
   function createControl() {
     overlay = document.createElement('div');
+    (globalThis.__videoPocketControls??=new WeakSet()).add(overlay);
     // Isolate button styles from the page and keep the larger player area clickable.
     overlay.style.cssText =
       'all:initial!important;position:fixed!important;z-index:2147483647!important;pointer-events:none!important;' +

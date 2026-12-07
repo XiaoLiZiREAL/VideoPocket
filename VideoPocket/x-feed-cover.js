@@ -1,5 +1,6 @@
 (() => {
-  if(window!==window.top)return;
+  if(window!==window.top || globalThis.__videoPocketXFeedCover)return;
+  globalThis.__videoPocketXFeedCover=true;
   const marker='[data-testid="videoPlayer"],[data-testid="videoComponent"]';
   const requests=new Map();
   let shown,host,button,epoch=0,hideTimer,pointer,frame=0;
@@ -43,6 +44,7 @@
     if(same(target,shown))return;
     remove();shown=target;
     host=document.createElement('div');
+    (globalThis.__videoPocketControls??=new WeakSet()).add(host);
     host.style.cssText='all:initial;position:fixed;z-index:2147483647';
     const r=target.img.getBoundingClientRect();host.style.left=Math.max(0,r.left+8)+'px';host.style.top=Math.max(0,r.top+8)+'px';
     const shadow=host.attachShadow({mode:'closed'});
@@ -80,7 +82,9 @@
   document.addEventListener('pointerover',e=>{
     pointer=[e.clientX,e.clientY];hover(e.target);
   },{capture:true,passive:true});
-  document.addEventListener('pointermove',e=>{pointer=[e.clientX,e.clientY];},{capture:true,passive:true});
+  document.addEventListener('pointermove',e=>{
+    const first=!pointer;pointer=[e.clientX,e.clientY];if(first)hover(e.target);
+  },{capture:true,passive:true});
   document.addEventListener('pointerout',e=>{if(!e.relatedTarget)pointer=null;if(host)later();},{capture:true,passive:true});
   addEventListener('scroll',()=>{
     if(host)remove();

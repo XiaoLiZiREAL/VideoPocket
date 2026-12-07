@@ -1,4 +1,5 @@
 import {xRecoveryAction,recoveryStarter} from './x-recovery.mjs';
+import {attachOpenXTabs} from './x-open-tabs.mjs';
 import {giphyGif} from './giphy.mjs';
 import {hasTemporaryFiles} from './temporary-files.mjs';
 import {archivePage,getArchiveFiles,publicArchiveFile} from './archive.mjs';
@@ -1267,7 +1268,10 @@ async function clearPreviousTemporary(){
   if(await hasTemporaryFiles()){await ensureEngine();await engine('sweepTemporary');}
 }
 chrome.runtime.onStartup.addListener(()=>{void clearPreviousTemporary().catch(()=>{});});
-chrome.runtime.onInstalled.addListener(()=>{void clearPreviousTemporary().catch(()=>{});});
+chrome.runtime.onInstalled.addListener(details=>{
+  void clearPreviousTemporary().catch(()=>{});
+  void attachOpenXTabs(details).catch(()=>{});
+});
 chrome.tabs.onRemoved.addListener(tabId => {
   pairChecks.delete(tabId);
   chrome.storage.session.remove(noticeKey(tabId)).catch(() => {});

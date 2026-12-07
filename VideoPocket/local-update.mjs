@@ -32,14 +32,14 @@ export async function applyUpdate(api, read) {
     if (typeof status.transferring !== 'boolean') throw new Error();
   }
   api.runtime.reload();
-  return '正在启用新版，请刷新视频网页。';
+  return '正在启用新版。回到 X，移到视频上即可。其他网页或没有按钮时，请刷新网页。';
 }
 
 if (typeof document !== 'undefined') {
   const box = document.getElementById('local-update'), button = box.querySelector('button'), label = box.querySelector('span');
   updateReady(chrome, fetch).then(version=>{
     if (!version) return;
-    label.textContent = '已准备好 '+version+'。请在下载结束后启用，再刷新视频网页。';
+    label.textContent = '已准备好 '+version+'。请在下载结束后启用。已打开的 X 页面通常不用刷新。';
     box.hidden = false;
     button.addEventListener('click', async ()=>{
       button.disabled = true;
