@@ -37,10 +37,15 @@
       <output id="x-link-result" role="status" aria-live="polite"></output>
     </details>
     <div id="notice" role="status" aria-live="polite" hidden><span></span><button id="showfile" hidden>定位文件</button></div>
+    <details id="x-history" hidden>
+      <summary>查看上次 X 下载中断的原因</summary>
+      <output id="x-history-result" role="status" aria-live="polite"></output>
+    </details>
   </main>
   <footer><span class="folder" aria-hidden="true"></span>保存位置跟随浏览器下载设置</footer>
   <aside id="local-update" hidden><button id="apply-update" type="button">启用新版</button><span role="status"></span></aside>
   <script type="module" src="local-update.mjs"></script>
   <script type="module" src="popup.mjs"></script>
+  <script type="module" src="x-history-ui.mjs"></script>
 </body>
 </html>

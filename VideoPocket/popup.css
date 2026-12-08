@@ -52,3 +52,4 @@ footer { display: flex; align-items: center; justify-content: center; gap: 7px; 
 #bili-parts select {min-width:0;flex:1;font:inherit;padding:5px}
 #bili-parts button {flex:none;cursor:pointer}
 #bili-parts output {display:block;font-size:12px}
+#x-history-result {display:block;font-size:12px;line-height:1.5;overflow-wrap:anywhere}
