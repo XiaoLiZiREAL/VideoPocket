@@ -62,6 +62,7 @@ function minutes(start) {
 }
 
 function fileProgress(job) {
+  if(job.retrying)return (job.title || '视频')+' · 正在自动重试下载';
   const mb=bytes=>(bytes/1024**2).toFixed(1);
   return (job.title || '视频')+' · '+mb(job.done)+' MiB'+(job.total?' / '+mb(job.total)+' MiB':'');
 }

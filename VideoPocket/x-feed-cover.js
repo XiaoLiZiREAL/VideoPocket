@@ -117,7 +117,7 @@
       if(Number.isInteger(previous?.downloadId) && previous.page===location.href){
         const running=await globalThis.videoPocketActiveXFile(previous.downloadId,previous.id);
         if(!same(target,identify(target.img)) || previous.page!==location.href)return {error:'视频已切换，请重新下载。'};
-        if(running){if(epoch===v && !paintResult(previous)){button.textContent=running.paused?'已暂停':'正在下载';button.title=running.message;}return running;}
+        if(running){if(epoch===v && !paintResult(previous)){button.textContent=running.paused?'已暂停':running.queued?'已排队':'正在下载';button.title=running.message;}return running;}
       }
       receipts.delete(k);receipts.set(k,record);
       if(receipts.size>64)receipts.delete(receipts.keys().next().value);

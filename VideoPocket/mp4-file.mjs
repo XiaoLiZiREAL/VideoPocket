@@ -61,7 +61,41 @@ export async function readCompleteMp4(url,makeSink,request,size,onProgress) {
   return readVideoFile(url,makeSink,request,size,onProgress,'mp4');
 }
 
+const retryTransfer=Symbol('retry temporary file transfer');
+function retryDelay(header){
+  if(header==null)return 500;
+  const value=header.trim();
+  const ms=/^\d+$/.test(value)?Number(value)*1000:
+    /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} GMT$/.test(value)?Date.parse(value)-Date.now():NaN;
+  return Number.isFinite(ms) && ms<=3000?Math.max(500,ms):undefined;
+}
+function waitForRetry(ms,signal){
+  signal?.throwIfAborted();
+  return new Promise((resolve,reject)=>{
+    const abort=()=>{clearTimeout(timer);reject(signal.reason);};
+    const timer=setTimeout(()=>{signal?.removeEventListener('abort',abort);resolve();},ms);
+    signal?.addEventListener('abort',abort,{once:true});
+  });
+}
 export async function readVideoFile(url,makeSink,request,size,onProgress,kind,pending,commonsInfo,expectedAudio,strictXFile=false) {
+  const recover=strictXFile===true && kind==='mp4' && !pending && !request.headers &&
+    request.redirect==='error' && request.referrerPolicy==='no-referrer';
+  for(let attempt=0;;attempt++){
+    if(recover)request.signal?.throwIfAborted();
+    try{
+      return await readVideoOnce(url,makeSink,attempt?{...request,cache:'no-store'}:request,size,onProgress,kind,pending,commonsInfo,expectedAudio,strictXFile,recover);
+    }catch(error){
+      if(!recover || attempt || !Number.isFinite(error?.[retryTransfer]))throw error;
+      // The previous sink has been discarded. Both attempts belong to one
+      // job; only a completely verified file can reach the browser.
+      request.signal?.throwIfAborted();
+      onProgress?.({done:0,total:size,retrying:true});
+      await waitForRetry(error[retryTransfer],request.signal);
+    }
+  }
+}
+
+async function readVideoOnce(url,makeSink,request,size,onProgress,kind,pending,commonsInfo,expectedAudio,strictXFile,recover) {
   let sink;
   const controller = new AbortController();
   let timer;
@@ -75,7 +109,12 @@ export async function readVideoFile(url,makeSink,request,size,onProgress,kind,pe
     const response = pending?.response ?? await fetch(url,{...request,credentials:'omit',signal}).catch(error=>{
       signal.throwIfAborted();throw Object.assign(new TypeError('未能连接视频文件。',{cause:error}),{code:'VIDEO_FILE_NETWORK'});
     });
-    if([404,410,429,500,502,503,504].includes(response.status))throw Object.assign(Error('网站未能提供视频文件（HTTP '+response.status+'）。'),{httpStatus:response.status});
+    if(recover && (response.redirected || response.type==='opaqueredirect' || (response.url && response.url!==url)))throw Error('视频地址已变化，未保存文件。');
+    if([404,410,429,500,502,503,504].includes(response.status) || (recover && response.status===408)){
+      const error=Object.assign(Error('网站未能提供视频文件（HTTP '+response.status+'）。'),{httpStatus:response.status});
+      if(recover && [408,500,502,503,504].includes(response.status))error[retryTransfer]=retryDelay(response.headers.get('retry-after'));
+      throw error;
+    }
     if([401,403].includes(response.status))throw Error('网站未允许下载这个文件（HTTP '+response.status+'）。');
     const declaredSize=response.headers.get('Content-Length');
     const encoding=response.headers.get('Content-Encoding')?.trim().toLowerCase();
@@ -93,7 +132,13 @@ export async function readVideoFile(url,makeSink,request,size,onProgress,kind,pe
     onProgress?.({done:0,total:size});
     for (;;) {
       heartbeat();
-      const {done,value} = await reader.read();
+      let part;
+      try{part=await reader.read();}
+      catch(error){
+        if(!recover || response.status!==200 || !(error instanceof TypeError) || signal.aborted)throw error;
+        throw Object.assign(Error('读取视频时连接中断，请稍后重试。',{cause:error}),{[retryTransfer]:500});
+      }
+      const {done,value}=part;
       if (done) break;
       if (count+value.length > (size ?? limit)) throw Error('视频文件大小与网站信息不符。');
       if (count < header.length) header.set(value.subarray(0,header.length-count),count);

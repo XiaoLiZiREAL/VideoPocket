@@ -31,7 +31,7 @@ function status() {
     transferring: streamableTransfers.size > 0 || files.size > 0,
     recording: recordingJob ? {...recordingJob.capture.status(), captureId: recordingJob.captureId,
       target: recordingJob.target} : null,
-    assembly: assembly ? {...assembly.progress} : null,
+    assembly: assembly ? {...assembly.progress,...(assembly.control.signal.aborted && {canceling:true})} : null,
     waiting:waiting.map(({job})=>({...job.progress}))
   };
 }
@@ -199,7 +199,11 @@ async function assemble(job, source) {
         notice(tabId, '', false, job.progress.id);
       },
       readPage: job.pageToken ? (resource, limit) => readFromTab(job.pageToken, resource, limit, signal) : undefined,
-      onProgress({done, total, seconds, bytes}) { Object.assign(job.progress, {done, total, seconds, bytes}); }
+      onProgress({done,total,seconds,bytes,retrying}) {
+        Object.assign(job.progress,{done,total,seconds,bytes});
+        if(retrying)job.progress.retrying=true;
+        else if(job.progress.retrying)delete job.progress.retrying;
+      }
     });
     if (signal.aborted) {
       await file.cleanup?.();
@@ -343,7 +347,8 @@ function startAssembly({tabId, resultTabId, helperToken, title, url, kind, pair,
   if(queued){
     if(!canQueueXAssets(assembly.xAsset,assembly.progress.xScope,xAsset,xScope))
       throw new Error('正在保存另一个视频，请等待完成或先取消。');
-    const existing=[assembly,...waiting.map(w=>w.job)].find(job=>job.xAsset===xAsset && job.progress.tabId===tabId && job.progress.documentId===documentId);
+    const existing=[assembly,...waiting.map(w=>w.job)].find(job=>!job.control.signal.aborted &&
+      job.xAsset===xAsset && job.progress.tabId===tabId && job.progress.documentId===documentId);
     if(existing)return {acceptedId:existing.progress.id,queued:existing!==assembly};
     if(waiting.length>=32)throw Error('已有 32 条视频在排队，请等一条完成后再试。');
   }

@@ -220,7 +220,7 @@
         if(Number.isInteger(state.downloadId)){
           const running=await globalThis.videoPocketActiveXFile(state.downloadId,state.latestId);
           if(!stillOnCard(state,currentCards().get(cardKey(item))))return {ok:false,error:'视频已切换，请重新下载。'};
-          if(running){if(!state.result){label(running.paused?'已暂停':'正在下载');button.title=running.message;}return running;}
+          if(running){if(!state.result){label(running.paused?'已暂停':running.queued?'已排队':'正在下载');button.title=running.message;}return running;}
         }
         state.latestId=attemptId;state.result=null;state.downloadId=null;
         label('正在获取');
