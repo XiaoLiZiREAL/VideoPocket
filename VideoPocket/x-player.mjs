@@ -99,6 +99,11 @@ export function xPlayingFeedPost(sender,msg,selected){
     !msg.playerSrc.startsWith('blob:'+new URL(sender.url).origin+'/') || msg.playerSrc!==selected.playerSrc)return '';
   return xQueuedAsset(sender.url,selected)?msg.xPost:'';
 }
+// A longer VOD can take substantially longer to assemble than to download
+// as one file. Give its independent public player time to finish loading.
+export function xFeedLookupTimeouts(duration){
+  return Number.isFinite(duration) && duration>=60 ? {player:16000,total:19500} : {player:8000,total:9000};
+}
 export function xPlayingWidgetFile(items,selected,postId,ordinal){
   const poster=widgetPoster(selected.boundPoster);
   if(!poster?.asset || !Array.isArray(items))return null;

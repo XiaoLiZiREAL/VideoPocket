@@ -19,7 +19,7 @@ import {findMangoPlayback,getMedia, installDiscovery, savePageBlob, setCaptureHu
 import {matchMangoFragment} from "./hls.mjs";
 import {resolveBiliShare} from './bili-share.mjs';
 import {biliPage,biliTargetMatches,getBiliMedia,readBiliPageRange,releaseBiliRead} from "./bili.mjs";
-import {isXPlayerFrame,widgetPoster,xProgressiveFile,xGifAsset,xPlaybackFile,xPlayedCoverFile,xPlayedCoverHls,xDeclaredSource,withXPlaybackFile,xQueuedAsset,xPlayingWidgetFile,xPlayingFeedPost,confirmPlayingXFile,confirmScrolledXStream} from "./x-player.mjs";
+import {isXPlayerFrame,widgetPoster,xProgressiveFile,xGifAsset,xPlaybackFile,xPlayedCoverFile,xPlayedCoverHls,xDeclaredSource,withXPlaybackFile,xQueuedAsset,xPlayingWidgetFile,xPlayingFeedPost,xFeedLookupTimeouts,confirmPlayingXFile,confirmScrolledXStream} from "./x-player.mjs";
 import {publicWidgetUrl,parseXPostLink, parseXUserLink, readXCardVideo, readXSolePlayerVideo, readXNumberedCard, readXPostLinkItems, readXWidgetItems, readOnXClick, saveWidgetPopupChoice, widgetPopupChoices} from "./x-widget-source.mjs";
 import {resolveTikTokFile,tikTokPostLink} from "./tiktok.mjs";
 import {bindBlueskyVideo, resolveBlueskyFile, blueskyPostLink, resolveBlueskyPost} from "./bsky.mjs";
@@ -1576,11 +1576,11 @@ async function handlePage(msg, sender) {
           if(feedPost && !(await confirm())?.ok)return scrolledOrChanged(selected.boundPoster);
           let direct,temporaryMetadata=false;
           try{
-            const signal=AbortSignal.timeout(feedPost?9000:3500);
+            const signal=AbortSignal.timeout(feedPost?xFeedLookupTimeouts(selected.mediaDuration).total:3500);
             // The feed has no widget source of its own. Only inspect an
             // independent public embed for the post under the clicked player.
             if(feedPost)await ensureEngine();
-            const source=feedPost?(await engine('publicXSource',{postId:feedPost,playingFeed:true})).source:embedSource;
+            const source=feedPost?(await engine('publicXSource',{postId:feedPost,playingFeed:true,duration:selected.mediaDuration})).source:embedSource;
             if(source){
               let items;
               try{items=await readXWidgetItems(feedPost?publicWidgetUrl(feedPost):sender.url,source,true,signal);}

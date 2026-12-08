@@ -1,6 +1,6 @@
 import {isFileKind} from './media-link.mjs';
 import {savePeerPair} from './peer-pair.mjs';
-import {canQueueXAssets,widgetPoster,xPlaybackFile,xProgressiveFile,xPlayedCoverFile,xDeclaredSource} from './x-player.mjs';
+import {canQueueXAssets,widgetPoster,xPlaybackFile,xProgressiveFile,xPlayedCoverFile,xDeclaredSource,xFeedLookupTimeouts} from './x-player.mjs';
 import {readXCardVideo} from './x-widget-source.mjs';
 import {offscreenTemporary} from './temporary-files.mjs';
 import {readPollFile,readPromoVariants} from './x-poll-file.mjs';
@@ -423,7 +423,8 @@ async function handle(message) {
       try{
         const checked=message.checkDeclaredFile===true;
         const result=await waitForPublicPlayer(message.postId,
-          message.hasObservedFile===true ? AbortSignal.timeout(3000) : message.stalled===true || message.playingFeed===true ? AbortSignal.timeout(8000) : new AbortController().signal,checked);
+          message.hasObservedFile===true ? AbortSignal.timeout(3000) : message.playingFeed===true ? AbortSignal.timeout(xFeedLookupTimeouts(message.duration).player) :
+            message.stalled===true ? AbortSignal.timeout(8000) : new AbortController().signal,checked);
         return checked?result:{source:result};
       }
       catch(e){
