@@ -3,7 +3,7 @@ import {archivePage} from './archive.mjs';
 import {giphyGif} from './giphy.mjs';
 import {commonsVideo} from './commons.mjs';
 import {douyinPost} from './douyin.mjs';
-import {parseXPostLink,blueskyPostLink,redditLink,downloadCurrentPost,startMenuLink,findPageFiles,setupBiliParts} from './x-link.mjs';
+import {parseXPostLink,blueskyPostLink,redditLink,downloadCurrentPost,startMenuLink,findPageFiles,setupBiliParts,syncXLinkNotice} from './x-link.mjs';
 import {otherVideoPage} from './page-link.mjs';
 import {streamablePage} from './streamable.mjs';
 import {biliEmbed} from './bili-share.mjs';
@@ -41,6 +41,7 @@ function drawNotice() {
     linkStatus.textContent='';
     delete linkStatus.dataset.jobId;
   }
+  syncXLinkNotice(remote);
   const latest = !remote || (localNotice?.time || 0) > remote.time ? localNotice : remote;
   const box = el("notice");
   box.hidden = !latest?.message;

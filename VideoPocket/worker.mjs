@@ -140,9 +140,9 @@ async function readPagePart(msg) {
   return {ok: true, base64};
 }
 
-async function notice(tabId, message, failed = false, id = null, jobId, linkScope) {
+async function notice(tabId, message, failed = false, id = null, jobId, linkScope, xStatus) {
   if (!Number.isInteger(tabId)) return;
-  const result = {message, failed, id, jobId, time:Date.now()};
+  const result = {message, failed, id, jobId, time:Date.now(),...xStatus};
   const entries = {[noticeKey(tabId)]:result};
   if (linkScope) entries['linkResult:'+linkScope] = {...result,tabId};
   await chrome.storage.session.set(entries);
@@ -246,7 +246,7 @@ async function finishDownload(id) {
     let replaced=false;
     try {
       if (task.rejectedType || (wrongType && recovery!=='segments')) {
-        await notice(task.tabId, "网站返回了网页，视频保存失败。", true, id, task.jobId, task.linkScope);
+        await notice(task.tabId, "网站返回了网页，视频保存失败。", true, id, task.jobId, task.linkScope,{xTerminal:true});
         if(task.xNativeFile)await xFileResult(task,'网站返回了网页，视频未保存',true);
         else await offerAfterFailure(task.tabId,task.owner);
       } else if (download?.state === "complete") {
@@ -268,14 +268,14 @@ async function finishDownload(id) {
           await browserDownload(task.tabId,download.url,task.xName,'mp4',false,task.jobId,task.warning,task.owner,task.linkScope,undefined,id);
           replaced=true;
         }catch{
-          await notice(task.tabId,'这条 X 视频重新下载失败，请回到视频上重试。',true,id,task.jobId,task.linkScope);
+          await notice(task.tabId,'这条 X 视频重新下载失败，请回到视频上重试。',true,id,task.jobId,task.linkScope,{xTerminal:true});
           await xFileResult(task,'重新下载失败，请重试',true);
         }finally{startingXFiles.delete(id);}
       } else if(recovery==='segments'){
         try{
           const jobId=await startXSegments(id,request);
-          await notice(task.tabId,'MP4 下载中断，已改用同一段视频的分段片源。',false,null,jobId,task.xRecovery.linkScope);
-        }catch(e){await notice(task.tabId,'MP4 下载中断，分段下载未启动。'+(e.message || '请稍后重试。'),true,id,undefined,task.xRecovery.linkScope);await xFileResult(task,'下载中断，请重试',true);}
+          await notice(task.tabId,'MP4 下载中断，已改用同一段视频的分段片源。',false,null,jobId,task.xRecovery.linkScope,{xFromDownloadId:id});
+        }catch(e){await notice(task.tabId,'MP4 下载中断，分段下载未启动。'+(e.message || '请稍后重试。'),true,id,undefined,task.xRecovery.linkScope,{xTerminal:true});await xFileResult(task,'下载中断，请重试',true);}
       } else {
         const message = download?.error === "USER_CANCELED" ? "下载已取消"
           : download?.error === "FILE_NO_SPACE" ? "下载文件夹所在的磁盘空间不足。请腾出空间或更换下载文件夹后重试。"
@@ -285,7 +285,7 @@ async function finishDownload(id) {
           : task.xNativeFile ? "这条 X 视频下载中断。请在原视频上再点一次下载。"
           : task.blob ? "成品保存失败，请检查下载文件夹和磁盘空间后重新保存。"
           : "下载中断，可在浏览器下载记录中重试，也可以录制。";
-        await notice(task.tabId, message, true, id, task.jobId, task.linkScope);
+        await notice(task.tabId, message, true, id, task.jobId, task.linkScope,{xTerminal:true});
         if(task.xNativeFile || task.xAssembled)await xFileResult(task,message,true);
         else if (!task.offered && /^(?:NETWORK_|SERVER_)/.test(download?.error || "")) await offerAfterFailure(task.tabId,task.owner);
       }
@@ -893,6 +893,7 @@ async function handlePopup(msg) {
       return {ok:true,accepted:true,jobId:started.assembly?.id};
     }
     case "X_LINK_SAVE": {
+      if(msg.preferHls || msg.retryOf!==undefined)throw Error('请查看原下载的进度。如需重试，请重新打开面板。');
       const key = 'public-x|' + tabId + '|' + msg.postId + '|' + (msg.mediaPostId ?? msg.postId) + '|' + msg.index;
       if (starting.has(key)) throw new Error('这段视频正在下载。');
       starting.add(key);
@@ -907,7 +908,7 @@ async function handlePopup(msg) {
         if (msg.requestedOrdinal != null && (!item.videoOrder || item.index+1 !== msg.requestedOrdinal)) {
           throw Error('帖子中的媒体顺序已变化，请重新打开链接。');
         }
-        const higher=msg.preferHls===true?null:await inspectXQuality(item);
+        const higher=await inspectXQuality(item);
         if ('pageOrdinal' in msg) {
           const [tab] = await chrome.tabs.query({active:true,lastFocusedWindow:true});
           const samePost = url => {
@@ -919,7 +920,7 @@ async function handlePopup(msg) {
             throw new Error('当前 X 帖子或视频已切换，请重新打开视频口袋。');
           }
         }
-        return await downloadXItem(tabId,item,null,msg.preferHls===true,msg.retryOf,higher);
+        return await downloadXItem(tabId,item,null,false,undefined,higher);
       } finally { starting.delete(key); }
     }
     case "MEDIA": {
@@ -1638,7 +1639,8 @@ async function handleEngine(msg) {
     const id = await browserDownload(msg.tabId, msg.url, msg.title, msg.ext, true, msg.jobId, msg.warning, msg.xReceipt, msg.linkScope, undefined, undefined, !!msg.xReceipt);
     return {ok: true, id};
   }
-  if (msg.message) await notice(msg.tabId, msg.message, !!msg.failed, null, msg.jobId, msg.linkScope);
+  if (msg.message) await notice(msg.tabId, msg.message, !!msg.failed, null, msg.jobId, msg.linkScope,
+    msg.type==='ENGINE_NOTICE' && msg.jobId?{xTerminal:true}:undefined);
   if(msg.xReceipt && msg.message)await xFileResult({tabId:msg.tabId,xAssembled:true,owner:msg.xReceipt},msg.message,true);
   else if (msg.failed && msg.owner) await offerAfterFailure(msg.tabId,msg.owner);
   if (Number.isInteger(msg.tabId)) await syncBadge(msg.tabId);

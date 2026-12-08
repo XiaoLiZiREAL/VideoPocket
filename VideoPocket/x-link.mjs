@@ -30,10 +30,53 @@ const submit = form.querySelector('button');
 const choices = document.getElementById('x-link-items');
 const status = document.getElementById('x-link-result');
 let active, generation = 0;
+// A receipt lives only as long as this set of previews. Other clips remain selectable.
+const sent=new Map();
+let currentReceipt=null;
+export function syncXLinkNotice(note){
+  if(!note)return;
+  for(const r of sent.values()){
+    if(r.tabId!==undefined && note.tabId!==undefined && r.tabId!==note.tabId)continue;
+    if(Number.isInteger(r.id) && note.xFromDownloadId===r.id && note.jobId)r.jobId=note.jobId;
+    const native=Number.isInteger(r.id) && note.id===r.id,job=!!r.jobId && note.jobId===r.jobId;
+    if(!(native||job) || !note.message || (note.time<r.last) || (r.last===note.time && r.message===note.message))continue;
+    r.last=note.time;r.message=note.message;
+    const saved=!note.failed && note.message.startsWith('已保存到下载文件夹');
+    if(!saved && !note.failed && !note.xTerminal)continue;
+    if(saved)r.saved=true;
+    if(r.badge)r.badge.textContent=saved?'已保存':'下载未完成';
+    if(currentReceipt===r)status.textContent=note.message;
+    // Only release a selection after a confirmed terminal failure. A resumable
+    // transfer can still finish in Downloads without another file request.
+    if(!saved && note.xTerminal){
+      sent.delete(r.item);
+      if(r.button){delete r.button.dataset.sent;r.button.disabled=submit.disabled;}
+    }
+  }
+}
+async function checkNativeCompletion(r){
+  if(!Number.isInteger(r.id) || !chrome.downloads?.search)return;
+  try{
+    const [d]=await chrome.downloads.search({id:r.id});
+    if(sent.get(r.item)!==r || !d || d.id!==r.id || d.state!=='complete' || d.byExtensionId!==chrome.runtime.id ||
+        d.url!==r.item.url || (d.finalUrl && d.finalUrl!==d.url) || (d.danger && d.danger!=='safe') ||
+        !/^video\/mp4(?:$|;)/i.test(d.mime || '') || !(d.fileSize>0) || d.exists===false)return;
+    if(!r.saved && !r.jobId){
+      if(r.badge)r.badge.textContent='已保存';
+      if(currentReceipt===r)status.textContent='已保存到下载文件夹';
+    }
+  }catch{/* The worker's matching download notice can still confirm delivery. */}
+}
+// Another clip may finish before the next popup status poll. Recheck only
+// our own accepted ID, and the initial snapshot covers very small files.
+globalThis.chrome?.downloads?.onChanged?.addListener(d=>{
+  if(d.state?.current==='complete')for(const r of sent.values())if(r.id===d.id)void checkNativeCompletion(r);
+});
 export {parseXPostLink,blueskyPostLink,redditLink};
 
 function reset() {
   ++generation;
+  sent.clear();currentReceipt=null;
   active?.abort();
   active = null;
   input.disabled=false;
@@ -43,40 +86,40 @@ function reset() {
   submit.disabled = false;
 }
 
-async function download(item, source, version, page, requestedOrdinal,preferHls=false,retryOf) {
+async function download(item, source, version, page, requestedOrdinal,button,badge) {
+  if(sent.has(item) || submit.disabled && button)return;
+  currentReceipt=null;delete status.dataset.jobId;
   submit.disabled = true;
   input.disabled = true;
   for (const button of choices.children) button.disabled = true;
-  status.textContent = preferHls || item.kind==='hls'?'正在获取分段视频…':item.kind==='vmap' || item.hlsUrl?'正在核对这段视频的清晰度…':'正在获取 MP4…';
-  let assembled=false,nativeId;
+  status.textContent = item.kind==='hls'?'正在获取分段视频…':item.kind==='vmap' || item.hlsUrl?'正在核对这段视频的清晰度…':'正在获取 MP4…';
   try {
     const [tab] = await chrome.tabs.query({active:true, lastFocusedWindow:true});
     if (generation!==version)return;
     if (page && tab?.id !== page.id) throw Error('当前标签页已切换，请重新打开视频口袋。');
-    const result = await chrome.runtime.sendMessage({type:'X_LINK_SAVE', tabId:tab?.id,...(preferHls && {preferHls:true,retryOf}),
+    const result = await chrome.runtime.sendMessage({type:'X_LINK_SAVE', tabId:tab?.id,
       ...(page && {pageOrdinal:page.ordinal}),...(item.photoOrdinal && {photoOrdinal:item.photoOrdinal}),...(requestedOrdinal !== undefined && {requestedOrdinal}),postId:item.parentPostId || item.postId,mediaPostId:item.postId, index:item.index, mediaId:item.mediaId, poster:item.poster,...(item.promoRole && {promoRole:item.promoRole}),source});
     if (!result?.ok || !(Number.isInteger(result.id) || result.jobId)) throw Error(result?.error || '下载未开始，请重试。');
+    if(generation!==version)return;
+    currentReceipt={item,id:result.id,jobId:result.jobId,tabId:tab?.id,button,badge};
+    sent.set(item,currentReceipt);
+    if(Number.isInteger(result.id))void checkNativeCompletion(currentReceipt);
+    if(button)button.dataset.sent='1';
+    if(badge)badge.textContent=result.queued?'已排队':'已提交下载';
     if(result.jobId){
-      assembled=true;
-      if(generation===version){status.dataset.jobId=result.jobId;status.textContent=result.message || '已开始下载并合并分段，可以关闭面板。';}
+      status.dataset.jobId=result.jobId;status.textContent=result.message || '已开始下载并合并分段，可以关闭面板。';
       return;
     }
-    nativeId=result.id;
     const dimensions=result.width && result.height ? '（'+result.width+'×'+result.height+'）' : '';
     const name=item.promoRole==='cover'?'封面片段':item.promoRole==='main'?'正文片段':(item.parentPostId ? '引用帖' : '') + (item.mixedClipName || '第 ' + (item.index + 1) + ' 段');
-    if (generation === version) status.textContent = name+dimensions+'已开始下载，可按 Ctrl+J 查看。';
+    status.textContent = name+dimensions+'已交给浏览器保存，可按 Ctrl+J 查看。';
   } catch (error) {
     if (generation === version) status.textContent = error.message;
   } finally {
     if (generation === version) {
       input.disabled = false;
       submit.disabled = false;
-      for (const button of choices.children) button.disabled = false;
-      if(!assembled && !preferHls && item.kind!=='hls' && item.hlsUrl){
-        const retry=document.createElement('button');retry.type='button';retry.textContent='改用分段片源下载';retry.title='重新下载同一段视频，自动合并画面和声音';
-        retry.addEventListener('click',()=>{if(generation===version && !submit.disabled)void download(item,source,version,page,requestedOrdinal,true,nativeId);});
-        status.append(retry);
-      }
+      for (const b of choices.children) b.disabled = b.dataset.sent==='1';
     }
   }
 }
@@ -337,7 +380,7 @@ async function findPost(page,pickedUrl,showArchiveFiles=false,menuTab,resultBox,
       }
       const caption=document.createElement('span');caption.className='x-clip-caption';caption.append(label,detail);
       button.append(caption);
-      button.addEventListener('click', () => { if (version === generation && !submit.disabled) void download(item,source,version,page,otherPosition?item.index+1:undefined); });
+      button.addEventListener('click', () => { if (version === generation && !submit.disabled && !button.disabled) void download(item,source,version,page,otherPosition?item.index+1:undefined,button,detail); });
       choices.append(button);
     }
     status.textContent = post.photo?'链接指向第 '+post.ordinal+' 项图片。下面是同帖其他视频，点选后才会下载。':otherPosition?'链接指向第 '+post.ordinal+' 项，这个位置没有可直接下载的视频。下面是同帖其他视频，点选后才会下载。':visualPost?'点想保存的视频封面，即可下载。':'点想保存的那一段即可下载。';
