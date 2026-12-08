@@ -1,4 +1,4 @@
-import {matchesPost,xWidgetItems,xPostItems,widgetPoster} from './x-player.mjs';
+import {matchesPost,xWidgetItems,xPostItems,widgetPoster,xChoiceThumbnail,xDeclaredSource} from './x-player.mjs';
 import {xChatPostUrl,officialTextPost} from './x-chat-link.mjs';
 
 const embedOrigins = new Set(['https://platform.twitter.com', 'https://platform.x.com']);
@@ -108,6 +108,7 @@ export async function readOnXClick(read,confirm){
 // Use the declared layout. Destination links and unreferenced media are
 // unrelated to the clicked cover and must never supply a download URL.
 const cardPost=Symbol('X card');
+const promoPair=Symbol('X conversation card clips');
 function legacyVideoCard(name){
   return name==='appplayer' || (typeof name==='string' && /^\d{1,22}:video_direct_message$/.test(name));
 }
@@ -135,7 +136,30 @@ function withSinglePlayerMedia(post,type){
   if(typeof seconds==='string' && /^\d{1,6}$/.test(seconds))info.duration_millis=Number(seconds)*1000;
   return {...post,[cardPost]:type,mediaDetails:[{type:'video',id_str:id,media_url_https:poster.url,video_info:info}]};
 }
+function withConversationClips(post){
+  if((post.__typename!=null && post.__typename!=='Tweet') || post.quoted_tweet || post.video ||
+      (post.mediaDetails!==undefined && !(Array.isArray(post.mediaDetails) && !post.mediaDetails.length)) ||
+      post.photos?.length || post.entities?.media?.length || post.extended_entities?.media?.length)return post;
+  const fields=post.card.binding_values,items=[];
+  for(const [prefix,promoRole] of [['cover_','cover'],['','main']]){
+    const field=k=>fields?.[prefix+k], str=k=>field(k)?.type==='STRING' && field(k).string_value;
+    const url=str('player_stream_url'),image=field('player_image');
+    const map=typeof url==='string' && /^https:\/\/video\.twimg\.com\/(amplify_video|ext_tw_video)\/vmap\/(\d{1,22})\.vmap$/.exec(url);
+    const poster=image?.type==='IMAGE' && widgetPoster(image.image_value?.url);
+    if(!map || !poster || !xChoiceThumbnail(poster.url) || poster.asset!==map[1]+'/'+map[2])return post;
+    const mediaId=map[2], extraId=str('player_content_id'), hls=str('player_hls_url');
+    if((field('player_content_id')!==undefined && ![mediaId,'13_'+mediaId,'7_'+mediaId].includes(extraId)) ||
+        (field('player_hls_url')!==undefined && !(typeof hls==='string' && hls.includes('.m3u8') && xDeclaredSource(hls,poster.url))))return post;
+    const rawSeconds=str('content_duration_seconds');
+    const duration=typeof rawSeconds==='string' && /^\d{1,6}$/.test(rawSeconds)?Number(rawSeconds):0;
+    items.push({index:items.length,kind:'vmap',url,pollMap:url,mediaId,poster:poster.url,promoRole,queueAsset:poster.asset,
+      ...(duration>0 && {duration})});
+  }
+  if(items[0].mediaId===items[1].mediaId)return post;
+  return {...post,[promoPair]:items};
+}
 function withCardMedia(post){
+  if(post.card?.name==='promo_video_convo')return withConversationClips(post);
   if(legacyVideoCard(post.card?.name)){
     if((post.__typename!=null && post.__typename!=='Tweet') || post.video ||
         (post.mediaDetails!==undefined && !(Array.isArray(post.mediaDetails) && !post.mediaDetails.length)) ||
@@ -215,6 +239,7 @@ async function readWidgetPost(frameUrl, source, revalidate, cancel) {
 }
 
 function countVideos(post) {
+  if(post?.[promoPair])return post[promoPair].length;
   return Array.isArray(post?.mediaDetails)
     ? post.mediaDetails.filter(m => m?.type === 'video' || m?.type === 'animated_gif').length : 0;
 }
@@ -222,6 +247,9 @@ function countVideos(post) {
 function describeVideos(post, postId, onlyVideo, fromPost=false) {
   const author = typeof post?.user?.screen_name === 'string' && /^[a-z0-9_]{1,15}$/i.test(post.user.screen_name)
     ? '@' + post.user.screen_name : '';
+  if(post?.[promoPair])return post[promoPair].map(item=>({...item,postId,onlyVideo:false,videoOrder:false,
+    label:(author || 'X 帖子 '+postId)+' · '+(item.promoRole==='cover'?'封面片段':'正文片段'),
+    detail:item.duration?item.duration+' 秒':'视频'}));
   const media = Array.isArray(post?.mediaDetails) ? post.mediaDetails : [];
   const videoOrder = !post?.[cardPost] && orderedAttachments(media,postId);
   return (fromPost?xPostItems(post,postId,videoOrder):xWidgetItems(post,postId)).map(item => {
@@ -241,6 +269,7 @@ export async function readXWidgetItems(frameUrl, source, revalidate = false) {
   const includeQuote=quoteId!==postId && matchesPost(quote,quoteId);
   const onlyVideo=countVideos(post)+(includeQuote?countVideos(quote):0)===1;
   const items=describeVideos(post,postId,onlyVideo);
+  if(post?.[promoPair])for(const item of items)item.textVideoCard=true;
   if(post?.[cardPost]===true && post.mediaDetails.length===1 && items.length===1)items[0].linkedCover=true;
   if(post?.[cardPost]==='poll' && !post.quoted_tweet && items.length===1)items[0].pollVideo=true;
   if(post?.[cardPost]==='legacy-video' && !post.quoted_tweet && items.length===1)items[0].textVideoCard=true;
@@ -269,7 +298,7 @@ export async function readXShareResult(link,source,signal){
   if(!post)throw Error('X 没有返回能核对到这条帖子的公开信息。如果你能在原帖播放，可以点画面上的保存按钮。');
   const items=postLinkItems(post,postId,ordinal,photo?ordinal:undefined);
   const external=Array.isArray(post.entities?.urls)?post.entities.urls:[];
-  const pages=!items.length && ordinal==null && !legacyVideoCard(post.card?.name) && !post.quoted_tweet && !post.video && !post.mediaDetails?.length &&
+  const pages=!items.length && ordinal==null && !legacyVideoCard(post.card?.name) && post.card?.name!=='promo_video_convo' && !post.quoted_tweet && !post.video && !post.mediaDetails?.length &&
     !post.entities?.media?.length ? external.slice(0,32).map(e=>e?.expanded_url).filter(u=>typeof u==='string'):[];
   const photosOnly=Array.isArray(post.mediaDetails) && post.mediaDetails.length>0 &&
     post.mediaDetails.every(m=>m?.type==='photo') && !post.video && !post.quoted_tweet;
@@ -284,6 +313,8 @@ function postLinkItems(post,postId,ordinal,photoOrdinal){
       throw Error('无法确认链接指向的图片位置，请使用帖子的完整链接。');
     return describeVideos(post,postId,false,true).map(item=>({...item,photoOrdinal}));
   }
+  // These named clips have no native /video/N positions.
+  if(post?.[promoPair] && ordinal!=null)return [];
   const quoted = post?.quoted_tweet;
   const quoteId = quoted?.id_str ?? (typeof quoted?.id === 'string' || Number.isSafeInteger(quoted?.id) ? String(quoted.id) : null);
   const includeQuote = ordinal == null && quoteId !== postId && matchesPost(quoted,quoteId);
@@ -316,6 +347,7 @@ export async function readXCardVideo(postId,source,poster,signal) {
   const key=widgetPoster(poster)?.key;
   if(!key)return null;
   const post=await readWidgetPost(publicWidgetUrl(postId),source,true,signal);
+  if(post?.[promoPair])return describeVideos(post,postId,false).find(item=>widgetPoster(item.poster)?.key===key) || null;
   const candidates=[];
   for(const entry of [post,post?.quoted_tweet]){
     if(!Array.isArray(entry?.mediaDetails))continue;

@@ -190,7 +190,9 @@ async function finishDownload(id) {
     const task = (await chrome.storage.session.get(key))[key];
     if (!task || Number.isInteger(task.xNextFile)) return;
     const [download] = await chrome.downloads.search({id});
-    const wrongType = !task.blob && /^(?:text\/html|application\/(?:json|xhtml\+xml))\b/i.test(download?.mime || "");
+    const rejectedMime=mime=>!task.blob && (/^(?:text\/html|application\/(?:json|xhtml\+xml))\b/i.test(mime || '') ||
+      (task.xNativeFile && /^(?:text|application)\/(?:[\w.-]+\+)?xml(?:\s*;|$)/i.test(mime || '')));
+    const wrongType = rejectedMime(download?.mime);
     if (download?.state === "in_progress") {
       if (wrongType && !task.rejectedType) {
         await chrome.storage.session.set({[key]:{...task,rejectedType:true}});
@@ -206,7 +208,7 @@ async function finishDownload(id) {
     if(recovery){
       const [current]=await chrome.downloads.search({id});
       if(xRecoveryAction(task,current)!==recovery || current.url!==download.url || current.finalUrl!==download.finalUrl ||
-          /^(?:text\/html|application\/(?:json|xhtml\+xml))\b/i.test(current.mime || '')){
+          rejectedMime(current.mime)){
         void finishDownload(id).catch(console.error);return;
       }
     }
@@ -886,7 +888,7 @@ async function handlePopup(msg) {
       try {
         if(msg.photoOrdinal!==undefined && !Number.isInteger(msg.requestedOrdinal))throw Error('请先选择这个帖子里要保存的视频。');
         const items = await readXPostLinkItems(msg.postId,msg.source,msg.requestedOrdinal ?? msg.pageOrdinal,true,undefined,msg.photoOrdinal);
-        const item = items.find(i => i.postId === (msg.mediaPostId ?? msg.postId) && i.index === msg.index && i.mediaId === msg.mediaId && i.poster === msg.poster);
+        const item = items.find(i => i.postId === (msg.mediaPostId ?? msg.postId) && i.index === msg.index && i.mediaId === msg.mediaId && i.poster === msg.poster && i.promoRole===msg.promoRole);
         if (!item) throw new Error('可下载的视频已变化，请重新提交链接。');
         if (msg.requestedOrdinal === null && !item.onlyVideo) {
           throw Error('帖子中的视频数量已变化，请重新打开链接选取视频。');
@@ -1029,14 +1031,25 @@ async function beginXSegments({tabId,url,title,owner,linkScope,queueAsset,replay
 const startXSegments=recoveryStarter(chrome.storage.session,async request=>(await beginXSegments(request)).jobId);
 
 async function downloadXItem(tabId,item,owner,preferHls=false,retryOf,higher,confirm){
-  if(item.pollMap && item.kind==='hls' && !preferHls){
+  if(item.kind==='vmap'){
+    // This card names only a catalog for each clip. Never hand the catalog
+    // itself to downloads, even when neither official rendition is usable.
+    if(!['cover','main'].includes(item.promoRole) || !item.pollMap || item.url!==item.pollMap)
+      throw Error('无法确认这段视频的来源，请刷新帖子后重试。');
+    await ensureEngine();
+    const {file,hlsUrl}=await engine('promoVariants',{url:item.pollMap,mediaId:item.mediaId});
+    if(!file && !hlsUrl)throw Error('X 暂时没有提供这段视频的下载文件，请稍后重试。');
+    item=file?{...item,...file,kind:'mp4',hlsUrl}:{...item,kind:'hls',url:hlsUrl,hlsUrl};
+    higher=file && !preferHls?await inspectXQuality(item):null;
+  }else if(item.pollMap && item.kind==='hls' && !preferHls){
     try{
       await ensureEngine();
       const {file}=await engine('pollFile',{map:item.pollMap,id:item.mediaId});
       if(file){item={...item,...file,kind:'mp4'};higher=await inspectXQuality(item);}
     }catch{/* The same public card also declares its own HLS source. */}
   }
-  const title='X '+item.postId+' 第 '+(item.index+1)+' 段';
+  const clipName=item.promoRole==='cover'?'封面片段':item.promoRole==='main'?'正文片段':'第 '+(item.index+1)+' 段';
+  const title='X '+item.postId+' '+clipName;
   const xRecovery=item.hlsUrl?{tabId,url:item.hlsUrl,title,owner,queueAsset:item.queueAsset,linkScope:(await chrome.tabs.get(tabId)).incognito?'private':'normal'}:null;
   const changed={ok:true,playerChanged:true,message:'帖子或视频已切换，请在想保存的画面上再点一次。'};
   if(preferHls || item.kind==='hls'){
@@ -1059,7 +1072,7 @@ async function downloadXItem(tabId,item,owner,preferHls=false,retryOf,higher,con
   if(confirm && !(await confirm())?.ok)return changed;
   const warning=higher?'高清合并任务未能启动，已保存同一段的 '+item.width+'×'+item.height+' MP4。':undefined;
   const id=await browserDownload(tabId,item.url,title,'mp4',false,undefined,warning,owner || undefined,undefined,xRecovery);
-  return {ok:true,id,width:item.width,height:item.height,message:'已开始下载第 '+(item.index+1)+' 段'+(item.width && item.height?'（'+item.width+'×'+item.height+'）':'')+'。'};
+  return {ok:true,id,width:item.width,height:item.height,message:'已开始下载'+clipName+(item.width && item.height?'（'+item.width+'×'+item.height+'）':'')+'。'};
 }
 
 async function handleXWidget(msg, sender) {
@@ -1067,7 +1080,7 @@ async function handleXWidget(msg, sender) {
   if (!documentId || !Number.isInteger(frameId) || !Number.isInteger(tab?.id)) throw new Error('这张 X 视频卡片已关闭。');
   if (msg.type === 'PAGE_X_WIDGET_LIST') {
     const items = await readXWidgetItems(sender.url, msg.source, msg.retry === true);
-    return {ok:true, items:items.map(({index,mediaId,poster,label,detail,soleAttachment,linkedCover,pollVideo,textVideoCard,quoteId}) => ({index,mediaId,poster,label,detail,...(quoteId && {quoteId}),...(soleAttachment && {soleAttachment:true}),...(linkedCover && {linkedCover:true}),...(pollVideo && {pollVideo:true}),...(textVideoCard && {textVideoCard:true})}))};
+    return {ok:true, items:items.map(({index,mediaId,poster,label,detail,soleAttachment,linkedCover,pollVideo,textVideoCard,quoteId,promoRole,duration}) => ({index,mediaId,poster,label,detail,...(promoRole && {promoRole,duration}),...(quoteId && {quoteId}),...(soleAttachment && {soleAttachment:true}),...(linkedCover && {linkedCover:true}),...(pollVideo && {pollVideo:true}),...(textVideoCard && {textVideoCard:true})}))};
   }
   if (!Number.isSafeInteger(msg.index) || msg.index < 0 || (msg.quoteId!==undefined && (typeof msg.quoteId!=='string' || !/^\d{1,22}$/.test(msg.quoteId))) || !/^[0-9a-f]{32}$/.test(msg.attemptId || '') ||
       typeof msg.mediaId !== 'string' || typeof msg.poster !== 'string') throw new Error('请再点一次想下载的视频。');
@@ -1077,13 +1090,13 @@ async function handleXWidget(msg, sender) {
   try {
     const confirm = async () => {
       const current=await chrome.tabs.sendMessage(tab.id,{type:'VP_X_WIDGET_CONFIRM',index:msg.index,mediaId:msg.mediaId,
-        poster:msg.poster,attemptId:msg.attemptId,...(msg.quoteId && {quoteId:msg.quoteId})},{documentId}).catch(()=>null);
+        poster:msg.poster,attemptId:msg.attemptId,...(msg.promoRole && {promoRole:msg.promoRole}),...(msg.quoteId && {quoteId:msg.quoteId})},{documentId}).catch(()=>null);
       if(!current?.ok)throw Error('视频卡片已切换，请在想下载的那一段上再点一次。');
       return current;
     };
     const items=await readOnXClick(()=>readXWidgetItems(sender.url,msg.source,true),confirm);
     const item=items.find(i=>i.quoteId===msg.quoteId && i.index===msg.index && i.mediaId===msg.mediaId && i.poster===msg.poster);
-    if(!item || (msg.soleAttachment && !item.soleAttachment) || (msg.pollVideo && !item.pollVideo) ||
+    if(!item || item.promoRole!==msg.promoRole || (msg.soleAttachment && !item.soleAttachment) || (msg.pollVideo && !item.pollVideo) ||
        (msg.textVideoCard && !item.textVideoCard))throw Error('这段视频已变化，请刷新页面后重试。');
     const higher=await inspectXQuality(item);
     return await downloadXItem(tab.id,item,{documentId,attemptId:msg.attemptId},false,undefined,higher,confirm);

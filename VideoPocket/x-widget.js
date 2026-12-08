@@ -6,6 +6,7 @@
   const controls = new Map();
   const transfers = new Map();
   const ownButtons = new WeakSet();
+  let pairGallery = null;
   let items = [], source = '', scheduled = false, hidden = true, hudVersion = 0;
   let loading = false, failures = 0, pendingSource = '', retryTimer, nextGestureRetry = 0;
 
@@ -172,7 +173,10 @@
           Math.min(box.right, card.box.right) - Math.max(box.left, card.box.left) > 1 &&
           Math.min(box.bottom, card.box.bottom) - Math.max(box.top, card.box.top) > 1)) cards.delete(index);
     }
-    if(!cards.size && !videos.length && items.length===1 && (items[0].pollVideo || items[0].textVideoCard)){
+    const pair=items.length===2 && items.every(i=>i.textVideoCard && !i.quoteId) &&
+      items.some(i=>i.promoRole==='cover') && items.some(i=>i.promoRole==='main') &&
+      items[0].mediaId!==items[1].mediaId && posterKey(items[0].poster)!==posterKey(items[1].poster);
+    if(!cards.size && !covers.length && !videos.length && (pair || items.length===1 && (items[0].pollVideo || items[0].textVideoCard))){
       const articles=document.querySelectorAll('article');
       const article=articles.length===1 && articles[0];
       if(!article || article.closest('[hidden],[inert],[aria-hidden="true"]'))return cards;
@@ -180,7 +184,7 @@
       const surface=texts.length===1 && texts[0],link=times.length===1 && times[0].closest('a');
       if(surface && !surface.closest('a,button,[hidden],[inert],[aria-hidden="true"]') && visible(surface) &&
          link && visible(link) && officialPost(link,postId))
-        cards.set(items[0].index,{item:items[0],surface,img:link,inlineText:true});
+        for(const item of items)cards.set(item.index,{item,surface,img:link,inlineText:true,pair});
     }
     return cards;
   }
@@ -188,10 +192,31 @@
   function stillOnCard(state, card) {
     if (!card || card.img !== state.img || card.surface !== state.surface || !state.button.isConnected) return false;
     const rect = state.button.getBoundingClientRect();
+    if(card.pair)return pairGallery?.host.previousElementSibling===card.surface &&
+      state.button.parentNode===pairGallery.root && visible(state.button) && rect.width>0 && rect.height>0;
     if(card.inlineText)return state.button.previousElementSibling===card.surface && visible(state.button) && rect.width>0 && rect.height>0;
     const box = card.box;
     return rect.width > 0 && rect.height > 0 && rect.left >= box.left && rect.right <= box.right &&
       rect.top >= box.top && rect.bottom <= box.bottom;
+  }
+
+  function attachPairButton(surface,button,item) {
+    if(!pairGallery || pairGallery.host.previousElementSibling!==surface || !pairGallery.host.isConnected){
+      pairGallery?.host.remove();
+      const host=document.createElement('div');
+      host.dataset.vpXPair='';host.style.cssText='display:block;width:100%;margin:6px 0;';
+      const root=host.attachShadow({mode:'open'}),style=document.createElement('style');
+      style.textContent=':host{color-scheme:light dark}section{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}button{appearance:none;min-width:0;overflow:hidden;padding:0 0 5px;cursor:pointer;border:1px solid #839991;border-radius:10px;background:#173f36;color:white;font:600 13px/1.4 system-ui,sans-serif}button:focus-visible{outline:3px solid #52a9ff;outline-offset:1px}button:hover{background:#205048}img{display:block;width:100%;aspect-ratio:16/9;object-fit:contain;background:#15242b}small,span{display:block}small{font-weight:400;margin:4px 0 1px}';
+      const group=document.createElement('section');group.setAttribute('aria-label','帖子里的两段视频');
+      root.append(style,group);surface.after(host);
+      pairGallery={host,root:group};
+    }
+    button.style.cssText='';button.dataset.vpPromoRole=item.promoRole;
+    const img=document.createElement('img'),caption=document.createElement('small'),action=document.createElement('span');
+    img.alt='';img.referrerPolicy='no-referrer';img.crossOrigin='anonymous';img.decoding='async';img.src=item.poster;
+    caption.textContent=(item.promoRole==='cover'?'封面片段':'正文片段')+(item.duration?' · '+item.duration+' 秒':'');
+    button.append(img,caption,action);pairGallery.root.append(button);
+    return action;
   }
 
   function createControl(card) {
@@ -203,16 +228,16 @@
     ownButtons.add(button);
     button.type = 'button';
     button.dataset.vpXDownload = String(cardKey(item));
+    let action=button;
     function label(text) {
-      button.textContent = text;
-      button.setAttribute('aria-label', '第 ' + (item.index + 1) + ' 个视频，' + text);
+      action.textContent = text;
+      button.setAttribute('aria-label', (item.promoRole?(item.promoRole==='cover'?'封面片段':'正文片段'):'第 ' + (item.index + 1) + ' 个视频')+'，'+text);
     }
     button.setAttribute('aria-live', 'polite');
     state.paint=()=>{
       label(record.result?(record.failed?'重试下载':'已保存'):record.job?.queued?'已排队':record.job || Number.isInteger(record.downloadId)?'已开始下载':record.pending?'正在获取':'下载视频');
       button.title=record.result || record.job?.message || (Number.isInteger(record.downloadId)?'按 Ctrl+J 查看下载进度':'');
     };
-    state.paint();
     button.style.cssText = 'position:fixed;z-index:2147483647;box-sizing:border-box;padding:5px 10px;border:1px solid #ffffff75;border-radius:16px;background:#173f36;color:white;font:600 13px/18px system-ui,sans-serif;cursor:pointer;white-space:nowrap;';
     state.save = async () => {
       if (record.pending) return {ok:false, error:'这段视频正在核对中，请稍后再试。'};
@@ -233,7 +258,7 @@
         label('正在获取');
         const result = await chrome.runtime.sendMessage({type:'PAGE_X_WIDGET_SAVE', source,
           index:item.index, mediaId:item.mediaId, poster:item.poster, attemptId,...(item.quoteId && {quoteId:item.quoteId}),...(card.watch && {soleAttachment:true}),
-          ...(card.inlineText && (item.pollVideo?{pollVideo:true}:{textVideoCard:true}))});
+          ...(item.promoRole && {promoRole:item.promoRole}),...(card.inlineText && (item.pollVideo?{pollVideo:true}:{textVideoCard:true}))});
         if (!result?.ok || !(Number.isInteger(result.id) || result.jobId)) throw Error(result?.error || '下载未开始，请重试');
         if(!record.result){
           if(Number.isInteger(result.id))record.downloadId=result.id;
@@ -248,7 +273,7 @@
       } finally {
         state.attemptId = null;record.pending=false;
         const mounted=controls.get(key);if(mounted && mounted!==state)mounted.paint();
-        setTimeout(() => { if (button.isConnected && record.latestId===attemptId && !record.result && !record.job && button.textContent === '已开始下载') label('下载视频'); }, 2600);
+        setTimeout(() => { if (button.isConnected && record.latestId===attemptId && !record.result && !record.job && action.textContent === '已开始下载') label('下载视频'); }, 2600);
       }
     };
     button.addEventListener('click', event => {
@@ -256,9 +281,11 @@
       if (event.isTrusted) void state.save();
     });
     resize.observe(surface);
-    if(card.inlineText){
+    if(card.pair)action=attachPairButton(surface,button,item);
+    else if(card.inlineText){
       button.style.position='relative';button.style.alignSelf='flex-start';button.style.margin='4px 0';surface.after(button);
     }else document.body.append(button);
+    state.paint();
     return state;
   }
 
@@ -272,10 +299,13 @@
   function render() {
     scheduled = false;
     const cards = currentCards();
+    if(pairGallery && ![...cards.values()].some(c=>c?.pair && pairGallery.host.previousElementSibling===c.surface)){
+      pairGallery.host.remove();pairGallery=null;
+    }
     for (const [index, state] of controls) {
       const card = cards.get(index);
       if (card?.img === state.img && card.surface === state.surface && state.button.isConnected &&
-          (!card.inlineText || state.button.previousElementSibling===card.surface)) continue;
+          (card.pair?state.button.parentNode===pairGallery?.root:!card.inlineText || state.button.previousElementSibling===card.surface)) continue;
       resize.unobserve(state.surface);
       state.button.remove();
       controls.delete(index);
@@ -341,7 +371,7 @@
       const card = currentCards().get(cardKey(message));
       const state = controls.get(cardKey(message));
       respond({ok:!!state?.attemptId && state.attemptId === message.attemptId && stillOnCard(state, card) &&
-        card.item.mediaId === message.mediaId && card.item.poster === message.poster});
+        card.item.mediaId === message.mediaId && card.item.poster === message.poster && card.item.promoRole === message.promoRole});
     }
   });
   chrome.runtime.sendMessage({type:'VP_QUERY_HUD'}).then(result => {

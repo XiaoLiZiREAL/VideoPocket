@@ -32,40 +32,74 @@
   }
   function mounted(s){return state===s && s.host.isConnected && s.host.previousElementSibling===s.text && same(s,current(false));}
   function paint(s,r){
-    if(!s?.button || s.key!==r.key)return;
-    s.button.disabled=!r.done;s.button.textContent=r.label;s.button.title=r.title || '';
+    const button=s?.controls?.get(r.key)?.button;
+    if(!button)return;
+    button.disabled=!r.done;button.textContent=r.label;button.title=r.title || '';
   }
   function finish(r,failed,title){
     r.done=true;r.label=failed?'重试下载':'已保存';r.title=title;paint(state,r);
     // Keep active transfers across SPA remounts. Limit only old outcomes.
     if(transfers.size>32)for(const [k,v] of transfers){if(v.done && v!==r)transfers.delete(k);if(transfers.size<=32)break;}
   }
-  function show(s,item){
-    const host=document.createElement('span'),button=document.createElement('button');
+  function show(s,items){
+    const pair=items.length===2,host=document.createElement('span');
     (globalThis.__videoPocketControls??=new WeakSet()).add(host);
-    host.style.cssText='display:block;width:max-content;max-width:100%;margin:6px 0;';
+    host.style.cssText='display:block;max-width:100%;margin:6px 0;width:'+(pair?'min(100%, 460px)':'max-content');
     const root=host.attachShadow({mode:'closed'});
+    let gallery=root;
+    if(pair){
+      gallery=document.createElement('span');
+      gallery.style.cssText='display:grid;grid-template-columns:repeat(auto-fit,minmax(min(130px,100%),1fr));gap:8px';
+      root.append(gallery);
+    }
+    s.controls=new Map();s.host=host;
+    for(const item of items){
+      let slot=gallery,label;
+      if(pair){
+        slot=document.createElement('span');slot.style.cssText='display:flex;min-width:0;align-items:start;flex-direction:column;gap:4px';
+        const image=document.createElement('img');image.referrerPolicy='no-referrer';image.alt='';image.src=item.poster;
+        image.style.cssText='display:block;width:100%;aspect-ratio:16/9;object-fit:contain;background:#16181c;border-radius:8px';
+        label=document.createElement('span');label.id='vp-'+item.promoRole;
+        label.textContent=(item.promoRole==='cover'?'封面片段':'正文片段')+(Number.isInteger(item.duration) && item.duration>0?' · '+item.duration+' 秒':'');
+        label.style.cssText='font:600 13px/18px system-ui,sans-serif';slot.append(image,label);gallery.append(slot);
+      }
+      addButton(s,item,slot,label);
+    }
+    s.text.after(host);
+  }
+  function addButton(s,item,slot,label){
+    const button=document.createElement('button');
     button.type='button';button.textContent='下载视频';button.setAttribute('aria-live','polite');
+    if(label)button.setAttribute('aria-describedby',label.id);
     button.style.cssText='appearance:none;cursor:pointer;color:white;background:#173f36;border:1px solid #ffffff66;border-radius:16px;padding:5px 11px;font:600 13px/18px system-ui,sans-serif';
-    const key=JSON.stringify([s.xPost,item.mediaId,item.poster]);
-    root.append(button);Object.assign(s,{host,button,item,key});s.text.after(host);
+    const key=JSON.stringify([s.xPost,item.mediaId,item.poster,item.promoRole]),control={button,item};
+    slot.append(button);s.controls.set(key,control);
     if(transfers.has(key))paint(s,transfers.get(key));
     button.addEventListener('click',async e=>{
       e.stopPropagation();e.preventDefault();
-      if(!e.isTrusted || s.pending || button.disabled || !mounted(s) || transfers.get(key)?.done===false)return;
+      if(!e.isTrusted || control.pending || button.disabled || !mounted(s) || transfers.get(key)?.done===false)return;
       const attemptId=crypto.randomUUID().replaceAll('-','');
       const record={key,attemptId,done:false,label:'正在获取…'};
-      transfers.set(key,record);paint(s,record);s.pending=attemptId;
+      transfers.set(key,record);paint(s,record);control.pending=attemptId;
       try{
         const r=await chrome.runtime.sendMessage({type:'PAGE_X_TEXT_CARD_SAVE',page:s.page,xPost:s.xPost,attemptId,
-          mediaId:item.mediaId,poster:item.poster});
+          mediaId:item.mediaId,poster:item.poster,...(item.promoRole && {promoRole:item.promoRole})});
         if(record.done)return;
         if(!r?.ok || !(Number.isInteger(r.id) || r.jobId))throw Error(r?.error || '下载未开始，请重试。');
         record.label=r.queued?'已排队':'已开始下载';record.title=r.message || '按 Ctrl+J 查看下载进度';paint(state,record);
       }catch(error){
         if(!record.done)finish(record,true,error.message);
-      }finally{s.pending=null;}
+      }finally{control.pending=null;}
     });
+  }
+  function clips(r){
+    if(!r.hasVideo)return [];
+    if(!Array.isArray(r.clips))return r.mediaId && r.poster?[r]:[];
+    const clips=r.clips;
+    if(clips.length!==2 || !clips.every(i=>i?.mediaId && i.poster) ||
+       clips[0].promoRole!=='cover' || clips[1].promoRole!=='main' ||
+       clips[0].mediaId===clips[1].mediaId || clips[0].poster===clips[1].poster)return [];
+    return clips;
   }
   function render(){
     const now=current(!state?.host);
@@ -77,13 +111,13 @@
       entry={};cache.set(k,entry);
       if(cache.size>24)cache.delete(cache.keys().next().value);
       chrome.runtime.sendMessage({type:'PAGE_X_TEXT_CARD_INFO',page:k,xPost:now.xPost}).then(r=>{
-        if(r?.ok){entry.done=true;entry.item=r.hasVideo && r.mediaId && r.poster?r:null;}
+        if(r?.ok){entry.done=true;entry.items=clips(r);}
       }).catch(()=>{}).finally(()=>{
         if(entry.done){schedule();return;}
         entry.retryAt=Date.now()+15000;
       });
     }
-    if(entry.done && entry.item)show(s,entry.item);
+    if(entry.done && entry.items.length)show(s,entry.items);
   }
   chrome.runtime.onMessage.addListener((m,sender,reply)=>{
     if(sender.id!==chrome.runtime.id)return;
@@ -94,8 +128,8 @@
     }
     if(m?.type==='VP_CONFIRM_X_TEXT_CARD'){
       const s=state;
-      reply({ok:!!s?.pending && m.attemptId===s.pending && m.xPost===s.xPost && m.page===s.page &&
-        m.mediaId===s.item.mediaId && m.poster===s.item.poster && mounted(s)});
+      const c=s?.controls?.get(JSON.stringify([m.xPost,m.mediaId,m.poster,m.promoRole]));
+      reply({ok:!!c?.pending && m.attemptId===c.pending && m.xPost===s.xPost && m.page===s.page && mounted(s)});
     }
   });
   new MutationObserver(schedule).observe(document.documentElement,{childList:true,subtree:true,attributes:true,

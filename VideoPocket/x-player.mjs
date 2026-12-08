@@ -93,6 +93,9 @@ export function canQueueXAssets(activeAsset,activeScope,asset,scope){
 // The player may already have a larger progressive file than the widget lists.
 export function withXPlaybackFile(item,file){
   if(!file)return item;
+  // The selected role points to a catalogue. Resolve it before choosing
+  // quality; its own URL is never a progressive video rendition.
+  if(item?.kind==='vmap')return xPlaybackFile(file.url,item.poster)?item:null;
   if(!item || resourceAsset(file.url)!==resourceAsset(item.url))return null;
   return item.width*item.height>file.pixels?item:{...item,kind:'mp4',url:file.url,width:file.width,height:file.height};
 }

@@ -3,7 +3,7 @@ import {savePeerPair} from './peer-pair.mjs';
 import {canQueueXAssets,widgetPoster,xPlaybackFile,xProgressiveFile,xPlayedCoverFile,xDeclaredSource} from './x-player.mjs';
 import {readXCardVideo} from './x-widget-source.mjs';
 import {offscreenTemporary} from './temporary-files.mjs';
-import {readPollFile} from './x-poll-file.mjs';
+import {readPollFile,readPromoVariants} from './x-poll-file.mjs';
 import {saveDouyinPost} from './douyin.mjs';
 import {listenForPages} from './page-lookup.mjs';
 const takeResponse=listenForPages();
@@ -407,6 +407,7 @@ async function saveStreamable({page,tabId,linkScope}) {
 async function handle(message) {
   switch (message.action) {
     case 'pollFile':return {file:await readPollFile(message.map,message.id)};
+    case 'promoVariants':return readPromoVariants(message.url,message.mediaId);
     case 'sweepTemporary': await offscreenTemporary.sweep();return;
     case 'saveTikTok': {
       const file = await readTikTokFile(message.url,message.size,createRecordingSink);

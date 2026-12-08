@@ -47,14 +47,14 @@ async function download(item, source, version, page, requestedOrdinal,preferHls=
   submit.disabled = true;
   input.disabled = true;
   for (const button of choices.children) button.disabled = true;
-  status.textContent = preferHls || item.kind==='hls'?'正在获取分段视频…':item.hlsUrl?'正在核对这段视频的清晰度…':'正在获取 MP4…';
+  status.textContent = preferHls || item.kind==='hls'?'正在获取分段视频…':item.kind==='vmap' || item.hlsUrl?'正在核对这段视频的清晰度…':'正在获取 MP4…';
   let assembled=false,nativeId;
   try {
     const [tab] = await chrome.tabs.query({active:true, lastFocusedWindow:true});
     if (generation!==version)return;
     if (page && tab?.id !== page.id) throw Error('当前标签页已切换，请重新打开视频口袋。');
     const result = await chrome.runtime.sendMessage({type:'X_LINK_SAVE', tabId:tab?.id,...(preferHls && {preferHls:true,retryOf}),
-      ...(page && {pageOrdinal:page.ordinal}),...(item.photoOrdinal && {photoOrdinal:item.photoOrdinal}),...(requestedOrdinal !== undefined && {requestedOrdinal}),postId:item.parentPostId || item.postId,mediaPostId:item.postId, index:item.index, mediaId:item.mediaId, poster:item.poster, source});
+      ...(page && {pageOrdinal:page.ordinal}),...(item.photoOrdinal && {photoOrdinal:item.photoOrdinal}),...(requestedOrdinal !== undefined && {requestedOrdinal}),postId:item.parentPostId || item.postId,mediaPostId:item.postId, index:item.index, mediaId:item.mediaId, poster:item.poster,...(item.promoRole && {promoRole:item.promoRole}),source});
     if (!result?.ok || !(Number.isInteger(result.id) || result.jobId)) throw Error(result?.error || '下载未开始，请重试。');
     if(result.jobId){
       assembled=true;
@@ -63,7 +63,8 @@ async function download(item, source, version, page, requestedOrdinal,preferHls=
     }
     nativeId=result.id;
     const dimensions=result.width && result.height ? '（'+result.width+'×'+result.height+'）' : '';
-    if (generation === version) status.textContent = (item.parentPostId ? '引用帖第 ' : '第 ') + (item.index + 1) + ' 段'+dimensions+'已开始下载，可按 Ctrl+J 查看。';
+    const name=item.promoRole==='cover'?'封面片段':item.promoRole==='main'?'正文片段':(item.parentPostId ? '引用帖第 ' : '第 ') + (item.index + 1) + ' 段';
+    if (generation === version) status.textContent = name+dimensions+'已开始下载，可按 Ctrl+J 查看。';
   } catch (error) {
     if (generation === version) status.textContent = error.message;
   } finally {
@@ -310,7 +311,7 @@ async function findPost(page,pickedUrl,showArchiveFiles=false,menuTab,resultBox,
     const selected = post.ordinal === null ? items.find(i => i.onlyVideo)
       : items.find(i => i.videoOrder && i.index + 1 === post.ordinal);
     if (selected && !post.photo) { await download(selected, source, version, page, post.ordinal); return; }
-    if(page){
+    if(page && !(post.ordinal===null && items.length===2 && items.some(i=>i.promoRole==='cover') && items.some(i=>i.promoRole==='main'))){
       status.textContent='没有确认到你要的那一段。请在想保存的视频画面上直接点「下载视频」。';
       return;
     }
