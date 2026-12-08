@@ -155,13 +155,22 @@
       const path=event.composedPath();
       let video=path.find(n=>n instanceof HTMLVideoElement);
       if(!video){
-        const control=event.target?.closest?.('button,[role="button"]');
-        const area=control?.closest('[data-testid="videoPlayer"],[data-testid="videoComponent"]');
-        if(!area || area.querySelectorAll('video').length!==1 || control.closest('a[href]'))return;
+        const hit=event.target,area=hit?.closest?.(xPlayerArea);
+        if(!area || area.querySelectorAll('video').length!==1 || hit.closest('a[href]'))return;
         video=area.querySelector('video');
-        if(atPoint(document,event.clientX,event.clientY,true)!==video)return;
+        const control=hit.closest('button,[role="button"]');
+        const surface=document.elementFromPoint(event.clientX,event.clientY)===hit &&
+          xVideoUnderControl(hit,area,event.clientX,event.clientY,true)===video;
+        if(control){
+          if(!area.contains(control))return;
+        }else{
+          // Some X players receive the gesture on the visible video's wrapper.
+          if(!hit.matches('div,span') || !hit.contains(video) || hit.matches('[role]:not([role="presentation"]):not([role="none"])') ||
+             !surface)return;
+        }
+        if(!surface && atPoint(document,event.clientX,event.clientY,true)!==video)return;
       }
-      if(!video.isConnected || protectedVideo(video) || !video.currentSrc)return;
+      if(!video.isConnected)return;
       const stamp=sourceStamp(video);stamp.xPost=xPostForVideo(video);stamp.ordinal=xHint(video,stamp.xPost).ordinal;
       xChoice={video:new WeakRef(video),stamp,page:location.href,at:performance.now()};
       xChoiceTimer=setTimeout(forgetXChoice,30000);
@@ -650,11 +659,15 @@
           atPoint(document,l+w/2,t+h/2,true)===v;
       });
       const playing=visible.filter(v=>!v.paused && !v.ended);
-      const recent=xChoice?.page===location.href && performance.now()-xChoice.at<=30000 ? xChoice.video.deref() : null;
-      const chosen=recent && visible.includes(recent);
-      if(chosen && (xPostForVideo(recent)!==xChoice.stamp.xPost || !sameVideo(recent,xChoice.stamp))){
-        forgetXChoice();respond({error:'视频已切换，请在想保存的画面上点「下载视频」。'});return;
+      const choice=xChoice?.page===location.href && performance.now()-xChoice.at<=30000 ? xChoice : null;
+      const recent=choice?.video.deref();
+      if(recent?.isConnected && !recent.currentSrc && !protectedVideo(recent) && sameVideo(recent,choice.stamp)){
+        respond({error:'刚点的视频还没加载好，请播放后再点下载。'});return;
       }
+      if(choice && (!recent || !visible.includes(recent) || xPostForVideo(recent)!==choice.stamp.xPost || !sameVideo(recent,choice.stamp))){
+        respond({error:'刚点过的视频已切换或不在画面上。请直接点想保存的视频上的「下载视频」。'});return;
+      }
+      const chosen=!!recent;
       if(!chosen && !playing.length && visible.length<=1){
         const cover=globalThis.videoPocketToolbarCover?.(message,visible.length===1);
         if(cover){Promise.resolve(cover).then(respond,()=>respond({error:'封面已变化，请再点一次下载。'}));return true;}
@@ -1227,14 +1240,14 @@
   }
 
   const xPlayerArea='[data-testid="videoPlayer"],[data-testid="videoComponent"]';
-  function xVideoUnderControl(hit,area,x,y){
+  function xVideoUnderControl(hit,area,x,y,forChoice=false){
     if(!area || !area.closest('article') || hit.closest('a[href],[hidden],[inert],[aria-hidden="true"]'))return null;
     const players=area.querySelectorAll('video');
     if(players.length!==1)return null;
     const v=players[0],play=hit.closest('[data-testid="playButton"],[data-testid="pauseButton"]');
     if((!hit.contains(v) && (!play || !area.contains(play))) || v.closest('article')!==area.closest('article') ||
        hit.closest('dialog,[role="dialog"]')!==v.closest('dialog,[role="dialog"]') ||
-       v.closest('[hidden],[inert],[aria-hidden="true"]') || !v.currentSrc || v.readyState<2 || !v.videoWidth ||
+       v.closest('[hidden],[inert],[aria-hidden="true"]') || (!forChoice && (!v.currentSrc || v.readyState<2 || !v.videoWidth)) ||
        getComputedStyle(v).pointerEvents!=='none' || !v.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}))return null;
     const r=v.getBoundingClientRect();
     return x>=r.left && x<r.right && y>=r.top && y<r.bottom?v:null;
