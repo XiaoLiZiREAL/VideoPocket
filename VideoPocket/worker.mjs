@@ -1059,7 +1059,7 @@ async function downloadXItem(tabId,item,owner,preferHls=false,retryOf,higher,con
       if(file){item={...item,...file,kind:'mp4'};higher=await inspectXQuality(item);}
     }catch{/* The same public card also declares its own HLS source. */}
   }
-  const clipName=item.promoRole==='cover'?'封面片段':item.promoRole==='main'?'正文片段':'第 '+(item.index+1)+' 段';
+  const clipName=item.promoRole==='cover'?'封面片段':item.promoRole==='main'?'正文片段':item.mixedClipName || '第 '+(item.index+1)+' 段';
   const title='X '+item.postId+' '+clipName;
   const xRecovery=item.hlsUrl?{tabId,url:item.hlsUrl,sourceUrl:item.url,title,owner,queueAsset:item.queueAsset,linkScope:(await chrome.tabs.get(tabId)).incognito?'private':'normal'}:null;
   const changed={ok:true,playerChanged:true,message:'帖子或视频已切换，请在想保存的画面上再点一次。'};
@@ -1091,7 +1091,7 @@ async function handleXWidget(msg, sender) {
   if (!documentId || !Number.isInteger(frameId) || !Number.isInteger(tab?.id)) throw new Error('这张 X 视频卡片已关闭。');
   if (msg.type === 'PAGE_X_WIDGET_LIST') {
     const items = await readXWidgetItems(sender.url, msg.source, msg.retry === true);
-    return {ok:true, items:items.map(({index,mediaId,poster,label,detail,soleAttachment,soleDuration,linkedCover,pollVideo,textVideoCard,quoteId,promoRole,duration}) => ({index,mediaId,poster,label,detail,...(promoRole && {promoRole,duration}),...(quoteId && {quoteId}),...(soleAttachment && {soleAttachment:true}),...(soleDuration && {soleDuration}),...(linkedCover && {linkedCover:true}),...(pollVideo && {pollVideo:true}),...(textVideoCard && {textVideoCard:true})}))};
+    return {ok:true, items:items.map(({index,mediaId,poster,label,detail,mixedClipName,soleAttachment,soleDuration,linkedCover,pollVideo,textVideoCard,quoteId,promoRole,duration}) => ({index,mediaId,poster,label,detail,...(mixedClipName && {mixedClipName}),...(promoRole && {promoRole,duration}),...(quoteId && {quoteId}),...(soleAttachment && {soleAttachment:true}),...(soleDuration && {soleDuration}),...(linkedCover && {linkedCover:true}),...(pollVideo && {pollVideo:true}),...(textVideoCard && {textVideoCard:true})}))};
   }
   if (!Number.isSafeInteger(msg.index) || msg.index < 0 || (msg.quoteId!==undefined && (typeof msg.quoteId!=='string' || !/^\d{1,22}$/.test(msg.quoteId))) || !/^[0-9a-f]{32}$/.test(msg.attemptId || '') ||
       typeof msg.mediaId !== 'string' || typeof msg.poster !== 'string') throw new Error('请再点一次想下载的视频。');
@@ -1222,7 +1222,7 @@ async function savePublicXCard(msg,sender,hasObservedFile=false,playingFile,scro
   if(!item && preview && temporary){
     const last=await confirm();
     if(!last?.ok || last.played!==preview.url)return changed;
-    const title='X '+msg.xPost+(numbered?' 第 '+msg.ordinal+' 段':' · '+poster.asset.split('/')[1]);
+    const title='X '+msg.xPost+(numbered?' 附件 '+msg.ordinal:' · '+poster.asset.split('/')[1]);
     const id=await browserDownload(tabId,preview.url,title,'mp4',false,undefined,undefined,{documentId:sender.documentId,attemptId:msg.attemptId});
     if(preview.animated)return {ok:true,id,message:'已开始保存这张卡片播放过的动图 MP4。'};
     return {ok:true,id,width:preview.width,height:preview.height,message:'已开始下载这张卡片播放过的 '+preview.width+'×'+preview.height+' MP4。'};
@@ -1254,7 +1254,7 @@ async function savePublicXCard(msg,sender,hasObservedFile=false,playingFile,scro
       const file=xPlayedCoverFile(last.played,msg.poster);
       const final=await confirm();
       if(!file || !final?.ok || final.played!==file.url)return changed;
-      const title='X '+msg.xPost+(numbered?' 第 '+msg.ordinal+' 段':' · '+poster.asset.split('/')[1]);
+      const title='X '+msg.xPost+(numbered?' 附件 '+msg.ordinal:' · '+poster.asset.split('/')[1]);
       const warning='原帖信息暂时不可用，已选用这段视频当前播放的 MP4。';
       const id=await browserDownload(tabId,file.url,title,'mp4',false,undefined,warning,{documentId:sender.documentId,attemptId:msg.attemptId});
       return {ok:true,id,stalledAsset:poster.asset,message:warning};
@@ -1270,7 +1270,7 @@ async function savePublicXCard(msg,sender,hasObservedFile=false,playingFile,scro
       return {ok:true,...saved,message:saved.queued?'已排队，前一条保存后会自动下载。':'正在保存刚才播放的分段视频。'};
     }
     if(temporary && direct && !pausedWait && removed(last)){
-      const size=direct.width+'×'+direct.height,title='X '+msg.xPost+(numbered?' 第 '+msg.ordinal+' 段':'');
+      const size=direct.width+'×'+direct.height,title='X '+msg.xPost+(numbered?' 附件 '+msg.ordinal:'');
       const id=await browserDownload(tabId,direct.url,title,'mp4',false,undefined,'帖子信息暂时不可用，保存的是刚才播放的 '+size+' MP4。',
         {documentId:sender.documentId,attemptId:msg.attemptId});
       return {ok:true,id,width:direct.width,height:direct.height,message:'正在保存刚才播放的 '+size+' MP4。'};

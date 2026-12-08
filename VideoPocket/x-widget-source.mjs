@@ -255,7 +255,7 @@ function describeVideos(post, postId, onlyVideo, fromPost=false) {
   return (fromPost?xPostItems(post,postId,videoOrder):xWidgetItems(post,postId)).map(item => {
     const duration = post.mediaDetails[item.index].video_info?.duration_millis;
     const seconds = Number.isSafeInteger(duration) && duration > 0 ? Math.round(duration / 1000) : 0;
-    const label = (author || 'X 帖子 ' + postId) + ' · 第 ' + (item.index + 1) + ' 段';
+    const label = (author || 'X 帖子 ' + postId) + ' · ' + (item.mixedClipName || '第 ' + (item.index + 1) + ' 段');
     const durationLabel = seconds ? Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0') : '';
     const dimensions = item.width && item.height ? item.width + '×' + item.height : '';
     const detail = [durationLabel,dimensions,item.kind==='hls'?'分段视频':'MP4'].filter(Boolean).join(' · ');

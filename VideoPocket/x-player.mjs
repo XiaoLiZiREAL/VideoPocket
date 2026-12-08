@@ -219,6 +219,10 @@ function widgetSelection(media, poster, byId=false) {
 function mediaItems(payload, postId, byPosition) {
   if (!payload || !matchesPost(payload, postId) || !Array.isArray(payload.mediaDetails)) return [];
   const posters = payload.mediaDetails.map(media => widgetPoster(media?.media_url_https));
+  // /video/N counts every attachment. Display numbering counts every video,
+  // even if another video's file cannot be downloaded.
+  const mixed=payload.mediaDetails.some(m=>m?.type==='photo');
+  const videoSlots=payload.mediaDetails.map((m,i)=>['video','animated_gif'].includes(m?.type)?i:-1).filter(i=>i>=0);
   const items = payload.mediaDetails.flatMap((media, index) => {
     const poster = posters[index];
     const needsId=!poster || posters.some((other,i)=>i!==index && other?.key===poster.key);
@@ -232,7 +236,8 @@ function mediaItems(payload, postId, byPosition) {
     const duration=media.video_info?.duration_millis;
     const asset=resourceAsset(selected.hlsUrl);
     const queueAsset=asset && Number.isSafeInteger(duration) && duration>0 && asset.split('/')[1]===selected.mediaId ? asset : '';
-    return [{postId,index,poster:needsId?'':poster.url,...selected,...(queueAsset && {queueAsset})}];
+    const mixedClipName=mixed && videoSlots.includes(index) && (videoSlots.length===1?'视频':'第 '+(videoSlots.indexOf(index)+1)+' 段');
+    return [{postId,index,poster:needsId?'':poster.url,...selected,...(mixedClipName && {mixedClipName}),...(queueAsset && {queueAsset})}];
   });
   return items.filter(item => !items.some(other => other.index !== item.index &&
     (other.mediaId === item.mediaId || other.url === item.url)));

@@ -295,7 +295,7 @@
     let action=button;
     function label(text) {
       action.textContent = text;
-      button.setAttribute('aria-label', (item.promoRole?(item.promoRole==='cover'?'封面片段':'正文片段'):'第 ' + (item.index + 1) + ' 个视频')+'，'+text);
+      button.setAttribute('aria-label', (item.promoRole?(item.promoRole==='cover'?'封面片段':'正文片段'):item.mixedClipName || '第 ' + (item.index + 1) + ' 个视频')+'，'+text);
     }
     button.setAttribute('aria-live', 'polite');
     state.paint=()=>{

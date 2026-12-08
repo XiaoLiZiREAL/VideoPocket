@@ -260,7 +260,7 @@
       coverFrame=requestAnimationFrame(follow);
     }
     const shadow=host.attachShadow({mode:'closed'});
-    button=document.createElement('button');button.type='button';button.textContent=target.ordinal?'下载第 '+target.ordinal+' 段':'下载视频';
+    button=document.createElement('button');button.type='button';button.textContent='下载视频';
     paintResult(receipts.get(key(target)));
     button.style.cssText='border:1px solid #fff8;border-radius:16px;background:#18232c;color:white;padding:6px 12px;font:600 13px/18px system-ui;cursor:pointer;box-shadow:0 1px 5px #0005';
     host.addEventListener('pointerenter',()=>clearTimeout(hideTimer));

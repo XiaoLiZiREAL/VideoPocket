@@ -63,7 +63,7 @@ async function download(item, source, version, page, requestedOrdinal,preferHls=
     }
     nativeId=result.id;
     const dimensions=result.width && result.height ? '（'+result.width+'×'+result.height+'）' : '';
-    const name=item.promoRole==='cover'?'封面片段':item.promoRole==='main'?'正文片段':(item.parentPostId ? '引用帖第 ' : '第 ') + (item.index + 1) + ' 段';
+    const name=item.promoRole==='cover'?'封面片段':item.promoRole==='main'?'正文片段':(item.parentPostId ? '引用帖' : '') + (item.mixedClipName || '第 ' + (item.index + 1) + ' 段');
     if (generation === version) status.textContent = name+dimensions+'已开始下载，可按 Ctrl+J 查看。';
   } catch (error) {
     if (generation === version) status.textContent = error.message;
