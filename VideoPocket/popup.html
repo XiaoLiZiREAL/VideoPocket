@@ -42,10 +42,11 @@
       <output id="x-history-result" role="status" aria-live="polite"></output>
     </details>
   </main>
-  <footer><span class="folder" aria-hidden="true"></span>保存位置跟随浏览器下载设置</footer>
+  <footer><span class="folder" aria-hidden="true"></span><button id="download-settings" type="button" title="打开浏览器的下载设置，更改后会影响今后的浏览器下载">更改下载位置</button><span id="download-settings-help" role="status" hidden></span></footer>
   <aside id="local-update" hidden><button id="apply-update" type="button">启用新版</button><span role="status"></span></aside>
   <script type="module" src="local-update.mjs"></script>
   <script type="module" src="popup.mjs"></script>
   <script type="module" src="x-history-ui.mjs"></script>
+  <script type="module" src="download-settings.mjs"></script>
 </body>
 </html>
