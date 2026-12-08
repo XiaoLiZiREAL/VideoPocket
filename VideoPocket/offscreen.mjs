@@ -408,7 +408,7 @@ async function handle(message) {
     }
     case 'publicXSource': {
       try{return {source:await waitForPublicPlayer(message.postId,
-        message.hasObservedFile===true ? AbortSignal.timeout(3000) : new AbortController().signal)};}
+        message.hasObservedFile===true ? AbortSignal.timeout(3000) : message.stalled===true ? AbortSignal.timeout(8000) : new AbortController().signal)};}
       catch(e){if(message.recoverCover && e.code==='X_PUBLIC_TIMEOUT')return {temporary:true};throw e;}
     }
     case 'status': break;

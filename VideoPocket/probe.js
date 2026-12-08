@@ -661,7 +661,7 @@
        !stamp.xPost || !/^https:\/\/pbs\.twimg\.com\/(?:amplify_video_thumb|ext_tw_video_thumb|tweet_video_thumb)\//.test(stamp.poster))return null;
     const article=v.closest('article'),shell=v.closest(xPlayerArea) || article;
     if(!article || !shell)return null;
-    return {article,shell,stamp,page:location.href,scroll:xScroll};
+    return {article,shell,stamp,page:location.href,scroll:xScroll,sourceWasPresent:!hasNoXPlayerSource(v)};
   }
   function xOnScreen(v,allowLoading=false){
     const r=v.getBoundingClientRect(),l=Math.max(0,r.left),t=Math.max(0,r.top),w=Math.min(innerWidth,r.right)-l,h=Math.min(innerHeight,r.bottom)-t;
@@ -669,21 +669,62 @@
     const x=l+w/2,y=t+h/2,hit=document.elementFromPoint(x,y);
     return atPoint(document,x,y,true)===v || !!(allowLoading && hit && xVideoUnderControl(hit,hit.closest(xPlayerArea),x,y,true)===v);
   }
+  function hasNoXPlayerSource(v){
+    return !v.currentSrc && !v.hasAttribute('src') && !v.querySelector('source[src]') &&
+      !v.srcObject && !v.error && v.readyState===0 && !v.videoWidth;
+  }
+
+  async function saveStalledXPost(v,target,confirm){
+    const choice=xChoice;
+    if(!confirm() || !choice || choice.video.deref()!==v)return {error:'视频已切换，请重新点选。'};
+    // An explicit request survives its original 30-second selection timer.
+    // Page/selection changes still invalidate it immediately.
+    clearTimeout(xChoiceTimer);choice.checkingPost=true;
+    const stamp=sourceStamp(v);stamp.xPost=target.stamp.xPost;stamp.ordinal=target.stamp.ordinal;
+    if(v===activeVideo)showMessage('正在从 X 原帖查找这段视频…');
+    try{return await saveBoundVideo(v,'',null,stamp,stamp.xPost,false,confirm);}
+    finally{
+      delete choice.checkingPost;
+      if(xChoice===choice){
+        const left=30000-(performance.now()-choice.at);
+        if(left<=0)forgetXChoice();else xChoiceTimer=setTimeout(forgetXChoice,left);
+      }
+    }
+  }
   async function saveLoadingX(v,target,stillChosen){
     const stale={error:'视频已切换，请在想保存的视频上重新点下载。'};
     const deadline=performance.now()+4000, guard=new AbortController();
     let replaced=false,loads=0,seenSource=v.currentSrc || target.stamp.url;
+    let sourceWasPresent=target.sourceWasPresent || !hasNoXPlayerSource(v);
+    const observeDeclarations=records=>{
+      for(const r of records){
+        if(r.type==='attributes' && (r.target===v || r.target.localName==='source'))sourceWasPresent=true;
+        if(r.type==='childList' && [...r.addedNodes,...r.removedNodes].some(n=>
+          n.nodeType===1 && (n.matches('source[src]') || n.querySelector('source[src]'))))sourceWasPresent=true;
+      }
+    };
+    const observer=new MutationObserver(observeDeclarations);
+    observer.observe(v,{attributes:true,attributeFilter:['src'],childList:true,subtree:true});
+    const empty=()=>{
+      observeDeclarations(observer.takeRecords());
+      return !sourceWasPresent && !loads && !seenSource && !target.stamp.url && hasNoXPlayerSource(v);
+    };
     const listen=(name,fn)=>v.addEventListener(name,fn,{signal:guard.signal});
     listen('loadstart',e=>{if(e.isTrusted && ++loads>1)replaced=true;});
     for(const name of ['encrypted','abort','error'])listen(name,()=>{replaced=true;});
     listen('emptied',()=>{if(loads || seenSource)replaced=true;});
+    const sameTarget=()=>!replaced && stillChosen() && v.isConnected && location.href===target.page && xScroll===target.scroll &&
+      v.closest('article')===target.article && (v.closest(xPlayerArea) || target.article)===target.shell &&
+      xPostForVideo(v)===target.stamp.xPost && xHint(v,target.stamp.xPost).ordinal===target.stamp.ordinal &&
+      playerPoster(v)===target.stamp.poster && !v.srcObject && !protectedVideo(v) && xOnScreen(v,true);
     try{
       for(;;){
-        if(replaced || !stillChosen() || !v.isConnected || location.href!==target.page || xScroll!==target.scroll ||
-           v.closest('article')!==target.article || (v.closest(xPlayerArea) || target.article)!==target.shell ||
-           xPostForVideo(v)!==target.stamp.xPost || xHint(v,target.stamp.xPost).ordinal!==target.stamp.ordinal ||
-           playerPoster(v)!==target.stamp.poster || v.srcObject || protectedVideo(v) || !xOnScreen(v,true))return stale;
-        if(performance.now()>=deadline)return {error:'刚点的视频还没加载好，请播放后再点下载。'};
+        if(!sameTarget())return stale;
+        if(!hasNoXPlayerSource(v))sourceWasPresent=true;
+        if(performance.now()>=deadline){
+          if(empty())return await saveStalledXPost(v,target,()=>sameTarget() && empty());
+          return {error:'刚点的视频还没加载好，请播放后再点下载。'};
+        }
         const src=v.currentSrc;
         if(src && ((target.stamp.url && src!==target.stamp.url) || (seenSource && src!==seenSource)))return stale;
         if(src)seenSource=src;
@@ -694,7 +735,7 @@
         }
         await new Promise(ok=>setTimeout(ok,100));
       }
-    }finally{guard.abort();}
+    }finally{guard.abort();observer.disconnect();}
   }
 
   chrome.runtime.onMessage.addListener((message, sender, respond) => {
@@ -711,7 +752,7 @@
         return xOnScreen(v);
       });
       const playing=visible.filter(v=>!v.paused && !v.ended);
-      const choice=xChoice?.page===location.href && performance.now()-xChoice.at<=30000 ? xChoice : null;
+      const choice=xChoice?.page===location.href && (xChoice.checkingPost || performance.now()-xChoice.at<=30000) ? xChoice : null;
       const recent=choice?.video.deref();
       if(choice?.loading && recent){
         if(message.photo || (message.postId && message.postId!==choice.stamp.xPost) || (message.ordinal && message.ordinal!==choice.stamp.ordinal)){
@@ -749,7 +790,7 @@
     if(message?.type==='VP_X_FILE_RESULT'){
       const video=xResultPlayers.get(message.attemptId)?.deref() || activeVideo;
       const attempt=video && downloadAttempts.get(video);
-      if(attempt && attempt.id===message.attemptId && (!attempt.page || attempt.page===location.href) && sameVideo(video,attempt.stamp)){
+      if(attempt && attempt.id===message.attemptId && (!attempt.page || attempt.page===location.href) && matchesSave(video,attempt.stamp,attempt.stalled)){
         attempt.fileResult=message.message;
         attempt.fileFailed=message.failed===true;
         if(video===activeVideo && !hudHidden){show(video);if(video===activeVideo)showMessage(message.message);}
@@ -804,6 +845,13 @@
       }
       respond({ok:true});
       return;
+    }
+    if(message?.type==='VP_CONFIRM_X_STALLED'){
+      const video=xResultPlayers.get(message.attemptId)?.deref(),attempt=video && downloadAttempts.get(video);
+      const stamp=attempt?.stamp;
+      respond({ok:!!(attempt && attempt.id===message.attemptId && attempt.page===location.href &&
+        stamp.xPost===message.xPost && stamp.ordinal===message.ordinal && stamp.poster.split(/[?#]/,1)[0]===message.poster &&
+        attempt.confirmStalled?.())});return;
     }
     if (message?.type === 'VP_CONFIRM_PLAYER') {
       if(scrolledXPlayer(message)){respond({ok:false,scrolledPlayer:true,played:xPlayerClicks.get(message.attemptId).played});return;}
@@ -898,9 +946,23 @@
     return Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2,'0')).join('');
   }
 
+  // A saved public attachment may start playing on the formerly empty element.
+  // Keep its receipt only when the new CDN source identifies that exact attachment.
+  function matchesSave(v,stamp,stalled){
+    if(!stalled)return sameVideo(v,stamp);
+    if(!v.isConnected || stalled.page!==location.href || v.closest('article')!==stalled.article ||
+       (v.closest(xPlayerArea) || stalled.article)!==stalled.shell || v.srcObject || protectedVideo(v) ||
+       playerPoster(v)!==stamp.poster || xPostForVideo(v)!==stamp.xPost || xHint(v,stamp.xPost).ordinal!==stamp.ordinal)return false;
+    if(sameVideo(v,stamp))return hasNoXPlayerSource(v);
+    if(!stalled.asset || !v.currentSrc || v.error)return false;
+    const src=v.currentSrc.split(/[?#]/,1)[0];
+    if(stalled.asset.startsWith('tweet_video/'))return src==='https://video.twimg.com/'+stalled.asset+'.mp4';
+    return src.startsWith('https://video.twimg.com/'+stalled.asset+'/') && /\.(mp4|m3u8)$/i.test(src);
+  }
+
   function xRetryFor(video){
     const attempt=downloadAttempts.get(video);
-    return attempt?.fileFailed && attempt.page===location.href && sameVideo(video,attempt.stamp)?attempt:null;
+    return attempt?.fileFailed && attempt.page===location.href && matchesSave(video,attempt.stamp,attempt.stalled)?attempt:null;
   }
 
   function needsTabRecording(video) {
@@ -1005,21 +1067,24 @@
 
   function jobLabel(video) {
     const pageJob=pageJobs.get(video);
-    if (!pageJob || pageJob.source !== mediaSource(video).url || pageJob.stream !== video.srcObject ||
-        (pageJob.stamp && !sameVideo(video,pageJob.stamp))) return '';
+    if (!pageJob || !matchesJob(video,pageJob)) return '';
     if (pageJob.phase === 'live') return '停止并保存';
     if (pageJob.phase === 'queued') return '已排队';
     if (pageJob.phase === 'saving' || pageJob.phase === 'finishing') return '正在保存…';
     return pageJob.total ? '保存中 ' + Math.floor(100 * pageJob.done / pageJob.total) + '%' : '正在读取…';
   }
 
-  function trackJob(id, video, source, stream, stamp) {
-    const watch = {id, video, source, stream, stamp, finalChecks:0};
+  function matchesJob(video,watch){
+    if(watch.stalled)return matchesSave(video,watch.stamp,watch.stalled);
+    return video.isConnected && watch.source===mediaSource(video).url && watch.stream===video.srcObject &&
+      (!watch.stamp || sameVideo(video,watch.stamp));
+  }
+  function trackJob(id, video, source, stream, stamp, stalled) {
+    const watch = {id, video, source, stream, stamp, stalled, finalChecks:0};
     pageJobs.set(video,watch);
     async function poll() {
       if (pageJobs.get(video) !== watch) return;
-      if (!video.isConnected || source !== mediaSource(video).url || stream !== video.srcObject ||
-          (stamp && !sameVideo(video,stamp))) {
+      if (!matchesJob(video,watch)) {
         pageJobs.delete(video);
         chrome.runtime.sendMessage({type:'PAGE_FINISH_LIVE', jobId:id, sourceClosed:true}).catch(() => {});
         return;
@@ -1154,14 +1219,18 @@
       area.querySelectorAll('img').length===1 && area.querySelector('img')===thumb && thumb.src===c.thumbSrc && thumb.srcset===c.thumbSet &&
       (thumb.currentSrc || thumb.src).split(/[?#]/,1)[0]===m.poster);
   }
-  async function saveBoundVideo(video,source,stream,stamp,clickedPost,waitedX=false){
+  async function saveBoundVideo(video,source,stream,stamp,clickedPost,waitedX=false,confirmStalled){
       const previous=downloadAttempts.get(video);
-      if(isXFilePage && Number.isInteger(previous?.downloadId) && previous.page===location.href && sameVideo(video,previous.stamp)){
+      if(isXFilePage && Number.isInteger(previous?.downloadId) && previous.page===location.href && matchesSave(video,previous.stamp,previous.stalled)){
         const running=await globalThis.videoPocketActiveXFile(previous.downloadId,previous.id);
-        if(previous.page!==location.href || !sameVideo(video,stamp) || protectedVideo(video))return {error:'视频已切换，请重新下载。'};
+        if(previous.page!==location.href || !sameVideo(video,stamp) || !matchesSave(video,previous.stamp,previous.stalled) || protectedVideo(video))return {error:'视频已切换，请重新下载。'};
         if(running){if(activeVideo===video && !hudHidden)showMessage(running.message);return running;}
       }
-      const attempt = {id:localId(),stamp};
+      const attempt = {id:localId(),stamp,confirmStalled};
+      if(confirmStalled){
+        const article=video.closest('article');
+        attempt.stalled={article,shell:video.closest(xPlayerArea) || article,page:location.href};
+      }
       if(isXFilePage)attempt.page=location.href;
       if(isXFullscreenPage){
         const prior=downloadAttempts.get(video);
@@ -1180,18 +1249,24 @@
       const clear=xPost && rememberXPlayer(video,attempt,binding);
       let response;
       try{
-        let url=explicitUrl(video);
-        if(!url){
-          if(!waitedX && await blobFormat(video,source))url=source;
-          if(!sameVideo(video,stamp)){
-            if(!scrolledXPlayer({attemptId:attempt.id,playerSrc:source,...binding}))return;
-            url='';
+        if(confirmStalled){
+          if(!confirmStalled())return {error:'视频已切换，请重新点选。'};
+          response=await chrome.runtime.sendMessage({type:'PAGE_X_STALLED_POST',attemptId:attempt.id,...binding});
+        }else{
+          let url=explicitUrl(video);
+          if(!url){
+            if(!waitedX && await blobFormat(video,source))url=source;
+            if(!sameVideo(video,stamp)){
+              if(!scrolledXPlayer({attemptId:attempt.id,playerSrc:source,...binding}))return;
+              url='';
+            }
           }
+          if(!url && video===activeVideo)showMessage('正在查找这条视频…');
+          response=await chrome.runtime.sendMessage(url?{type:'PAGE_SAVE',url,attemptId:attempt.id,...binding}:
+            {type:'PAGE_SAVE_CURRENT',playerSrc:source,attemptId:attempt.id,...binding});
         }
-        if(!url && video===activeVideo)showMessage('正在查找这条视频…');
-        response=await chrome.runtime.sendMessage(url?{type:'PAGE_SAVE',url,attemptId:attempt.id,...binding}:
-          {type:'PAGE_SAVE_CURRENT',playerSrc:source,attemptId:attempt.id,...binding});
-      }finally{if(clear)clear();}
+      }finally{delete attempt.confirmStalled;if(clear)clear();}
+      if(attempt.stalled && response?.stalledAsset)attempt.stalled.asset=response.stalledAsset;
       if(isXFilePage && Number.isInteger(response?.id))attempt.downloadId=response.id;
       if (attempt.failed) return {error:'文件下载中断，请重试。'};
       if (response?.playerChanged && video === activeVideo && video.isConnected && !hudHidden && !protectedVideo(video)) {
@@ -1200,9 +1275,9 @@
         return response;
       }
       if (response?.jobId) trackJob(response.jobId, video, source, stream,
-        /^https:\/\/(?:(?:www|mobile)\.)?(?:x|twitter)\.com$/.test(location.origin)?stamp:undefined);
+        /^https:\/\/(?:(?:www|mobile)\.)?(?:x|twitter)\.com$/.test(location.origin)?stamp:undefined,attempt.stalled);
       if (response?.offerPlayerRecording && offerRecording(video,stamp)) return;
-      if (video === activeVideo && sameVideo(video,stamp)) {
+      if (video === activeVideo && matchesSave(video,stamp,attempt.stalled)) {
         showMessage(attempt.fileResult || response?.message || response?.error || (response?.ok ? '已提交' : '请打开工具栏中的扩展查看'));
       }
       if(attempt.fileFailed && attempt.page===location.href)return {ok:false,error:attempt.fileResult};

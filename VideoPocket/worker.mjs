@@ -1081,15 +1081,17 @@ async function savePublicXCard(msg,sender,hasObservedFile=false,playingFile,scro
       !/^\d{1,22}$/.test(msg.xPost || '') || !/^[0-9a-f]{32}$/.test(msg.attemptId || ''))return;
   const poster=widgetPoster(msg.poster);
   const numbered=Number.isInteger(msg.ordinal) && msg.ordinal>=1 && msg.ordinal<=4;
-  const sole=msg.type!=='PAGE_X_FEED_COVER' && msg.solePlayer===true && msg.poster==='';
+  const stalled=msg.type==='PAGE_X_STALLED_POST';
+  if(stalled && (!poster?.asset || (msg.ordinal!=null && !numbered)))return;
+  const sole=!stalled && msg.type!=='PAGE_X_FEED_COVER' && msg.solePlayer===true && msg.poster==='';
   if(!poster && !sole && !(numbered && msg.poster===''))return;
   const tabId=sender.tab.id;
-  const confirm=()=>chrome.tabs.sendMessage(tabId,{type:msg.type==='PAGE_X_FEED_COVER'?'VP_CONFIRM_X_COVER':'VP_CONFIRM_PLAYER',xPost:msg.xPost,
+  const confirm=()=>chrome.tabs.sendMessage(tabId,{type:stalled?'VP_CONFIRM_X_STALLED':msg.type==='PAGE_X_FEED_COVER'?'VP_CONFIRM_X_COVER':'VP_CONFIRM_PLAYER',xPost:msg.xPost,
     attemptId:msg.attemptId,playerSrc:msg.playerSrc,poster:msg.poster,ordinal:msg.ordinal,...(sole && {solePlayer:true})},{documentId:sender.documentId}).catch(()=>null);
   const changed={ok:true,playerChanged:true,message:'帖子或视频已切换，请在想保存的画面上再点一次。'};
   // After scrolling, only the original public attachment or the exact
   // file or verified playlist bound to this player at click time may be saved.
-  const removed=r=>!!poster?.asset && (msg.type==='PAGE_X_FEED_COVER'?r?.scrolledAway===true:r?.scrolledPlayer===true);
+  const removed=r=>!stalled && !!poster?.asset && (msg.type==='PAGE_X_FEED_COVER'?r?.scrolledAway===true:r?.scrolledPlayer===true);
   const lookupConfirm=async()=>{const r=await confirm();return {ok:!!r?.ok || removed(r)};};
   const first=await confirm();if((scrolledOnly || !first?.ok) && !removed(first))return changed;
   const preview=msg.type==='PAGE_X_FEED_COVER' && xPlayedCoverFile(first.played,msg.poster);
@@ -1099,10 +1101,20 @@ async function savePublicXCard(msg,sender,hasObservedFile=false,playingFile,scro
   let item,official,temporary=false,usePreview=false,unavailableRead=false;
   try {
     await ensureEngine();
-    const {source,temporary:unavailable}=await engine('publicXSource',{postId:msg.xPost,hasObservedFile,...((preview || stream || direct || mse) && {recoverCover:true})});
+    const {source,temporary:unavailable}=await engine('publicXSource',{postId:msg.xPost,hasObservedFile,...(stalled && {stalled:true}),...((preview || stream || direct || mse) && {recoverCover:true})});
     if(unavailable===true)temporary=true;
     else item=await readOnXClick(()=>sole && !numbered?readXSolePlayerVideo(msg.xPost,source):
       numbered?readXNumberedCard(msg.xPost,source,msg.ordinal,msg.poster):readXCardVideo(msg.xPost,source,msg.poster),lookupConfirm);
+    if(stalled && item){
+      if(widgetPoster(item.poster)?.key!==poster.key)item=null;
+      else if(item.hlsUrl){
+        // An official attachment can omit its duration. Queue only its own
+        // asset and require ENDLIST even in that case.
+        if(new URL(item.hlsUrl).pathname.startsWith('/'+poster.asset+'/'))item={...item,queueAsset:poster.asset};
+        else if(item.kind==='hls')item=null;
+        else item={...item,hlsUrl:undefined,queueAsset:''};
+      }
+    }
     official=item;
     if(!removed(first))item=withXPlaybackFile(item,playingFile);
     if(item && item.kind!=='hls' && preview && !preview.animated && preview.pixels>item.width*item.height && xPlaybackFile(item.url,msg.poster)){
@@ -1159,6 +1171,7 @@ async function savePublicXCard(msg,sender,hasObservedFile=false,playingFile,scro
       widgetPoster(item.poster)?.key===poster.key && (!numbered || item.index===msg.ordinal-1))};
   };
   const result=await downloadXItem(tabId,item,owner,false,undefined,await inspectXQuality(item),confirmFile);
+  if(stalled && (Number.isInteger(result?.id) || result?.jobId))return {...result,stalledAsset:poster.asset};
   if(result?.playerChanged && !usePreview && official && official.url!==item.url && removed(await confirm())){
     item=official;return downloadXItem(tabId,item,owner,false,undefined,await inspectXQuality(item),confirmFile);
   }
@@ -1229,6 +1242,8 @@ async function handlePage(msg, sender) {
       }
     }
   }
+  if(msg.type==='PAGE_X_STALLED_POST')return (await savePublicXCard(msg,sender)) ||
+    {ok:false,error:'视频还没加载好，原帖也暂时没有可确认的文件。请播放后再点下载。'};
   if (msg.type === 'PAGE_X_FEED_COVER')return (await savePublicXCard(msg,sender)) || {ok:false,error:'没有匹配到这张封面的视频。'};
   if (msg.type === 'PAGE_X_WIDGET_LIST' || msg.type === 'PAGE_X_WIDGET_SAVE') return handleXWidget(msg, sender);
   if (msg.type.startsWith("PAGE_PLAYER_")) return handlePlayerRecording(msg,sender);
@@ -1428,7 +1443,7 @@ chrome.runtime.onMessage.addListener((msg, sender, respond) => {
   if (sender.url === engineUrl && msg.to === "worker") pending = handleEngine(msg);
   else if (sender.url === popupUrl) pending = handlePopup(msg);
   else if (sender.tab && ["PAGE_SAVE","PAGE_SAVE_CURRENT","PAGE_OPTIONS","PAGE_PROTECTED","PAGE_RECORD_END","PAGE_JOB","PAGE_FINISH_LIVE",
-    "PAGE_PLAYER_BEGIN","PAGE_PLAYER_STARTED","PAGE_PLAYER_CHUNK","PAGE_PLAYER_END","PAGE_X_WIDGET_LIST","PAGE_X_WIDGET_SAVE","PAGE_X_FEED_COVER","PAGE_X_FILE_STATUS"].includes(msg.type)) pending = handlePage(msg, sender);
+    "PAGE_PLAYER_BEGIN","PAGE_PLAYER_STARTED","PAGE_PLAYER_CHUNK","PAGE_PLAYER_END","PAGE_X_WIDGET_LIST","PAGE_X_WIDGET_SAVE","PAGE_X_FEED_COVER","PAGE_X_STALLED_POST","PAGE_X_FILE_STATUS"].includes(msg.type)) pending = handlePage(msg, sender);
   else return false;
   pending.then(respond, error => respond(fail(error)));
   return true;
