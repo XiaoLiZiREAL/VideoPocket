@@ -224,8 +224,13 @@ function draw() {
     } else extra.unshift(['查找本页下载链接',lookup]);
   }
   const waiting=state.waiting || [];
-  if(pageOK && !loading && !assembly && !recording && !media.protected && !selectedUrl &&
-      /^https:\/\/platform\.(?:twitter|x)\.com\/embed\/Tweet\.html\?/.test(tab?.url) && parseXPostLink(tab.url)){
+  const widget=pageOK && !loading && !assembly && !recording &&
+    /^https:\/\/platform\.(?:twitter|x)\.com\//.test(tab?.url) && parseXPostLink(tab.url);
+  if(widget && media.protected){
+    mode='x-embed';el('sources').open=false;extra.length=0;
+    title='播放器已启用内容保护';desc='请查看原站提供的离线下载入口。';
+    caption='受保护的视频';symbol='';action=null;
+  }else if(widget){
     mode='x-embed';el('sources').open=false;
     title='保存这条 X 帖子的视频';desc='只有一段时直接下载；有多段时，点想保存的封面。';
     caption='下载视频';symbol='↓';
@@ -233,6 +238,7 @@ function draw() {
     action=async()=>{
       if(busy)return;busy=true;draw();
       try{
+        if(new URL(tab.url).pathname.startsWith('/widgets/video/')){await downloadCurrentPost(tab);return;}
         const msg={type:'VP_X_WIDGET_CURRENT',page:tab.url};
         const result=await chrome.tabs.sendMessage(tab.id,msg,{frameId:0});
         if(result?.lookup===true){await downloadCurrentPost(tab,result.visualOnly===true);return;}
