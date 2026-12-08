@@ -1,7 +1,25 @@
+import {xProgressiveFile} from './x-player.mjs';
 const retryable=new Set(['NETWORK_FAILED','NETWORK_TIMEOUT','NETWORK_SERVER_DOWN','SERVER_FAILED','SERVER_UNREACHABLE','SERVER_CONTENT_LENGTH_MISMATCH']);
-export function xRecoveryAction(task,download){
+export function missingAsset(task,d,extensionId){
+  const r=task?.xRecovery;
+  if(!r || !task.xNativeFile || !extensionId || d?.byExtensionId!==extensionId || r.tabId!==task.tabId ||
+    r.linkScope!==(d.incognito?'private':'normal') || r.sourceUrl!==d.url || (d.finalUrl && d.finalUrl!==d.url) || !xProgressiveFile(d.url))return '';
+  const asset=new URL(d.url).pathname.split('/').slice(1,3).join('/');
+  if(r.queueAsset && r.queueAsset!==asset)return '';
+  return typeof r.url==='string' && r.url.startsWith('https://video.twimg.com/'+asset+'/') &&
+    /^(?:pu\/)?pl\/[\w-]+\.m3u8(?:\?tag=\d{1,10})?$/.test(r.url.slice(('https://video.twimg.com/'+asset+'/').length))?asset:'';
+}
+export async function confirmedMissing(url,request=fetch){
+  try{
+    const r=await request(url,{method:'HEAD',credentials:'omit',redirect:'error',referrerPolicy:'no-referrer',cache:'no-store',signal:AbortSignal.timeout(4000)});
+    return !r.redirected && r.url===url && [404,410].includes(r.status);
+  }catch{return false;}
+}
+export function xRecoveryAction(task,download,extensionId){
   if(!(task?.xRecovery || task?.xNativeFile) || task.xRestarted || task.blob || task.rejectedType || download?.paused || download?.state!=='interrupted' ||
-      !retryable.has(download.error) || (download.danger && download.danger!=='safe'))return null;
+      (download.danger && download.danger!=='safe'))return null;
+  if(download.error==='SERVER_BAD_CONTENT' && missingAsset(task,download,extensionId))return 'check-missing';
+  if(!retryable.has(download.error))return null;
   if(!download.canResume)return task.xRecovery?'segments':'restart';
   if(task.xResumeBytes===undefined)return 'resume';
   // The native attempt is already over. Extra bytes received before the

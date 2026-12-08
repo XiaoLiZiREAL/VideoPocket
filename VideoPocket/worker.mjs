@@ -1,5 +1,5 @@
 import {publicReplaySource,readReplayPage,sameReplayPoster} from './x-replay-page.mjs';
-import {xRecoveryAction,recoveryStarter} from './x-recovery.mjs';
+import {xRecoveryAction,recoveryStarter,confirmedMissing,missingAsset} from './x-recovery.mjs';
 import {createXTextCardHandler} from './x-text-card-worker.mjs';
 import {attachOpenXTabs,watchXTabThaw,xPendingTabKey} from './x-open-tabs.mjs';
 import {giphyGif} from './giphy.mjs';
@@ -200,16 +200,27 @@ async function finishDownload(id) {
       }
       return;
     }
-    const recovery=wrongType?null:xRecoveryAction(task,download);
+    const action=d=>xRecoveryAction(task,d,chrome.runtime.id);
+    let recovery=action(download),request=task.xRecovery;
+    if(wrongType && recovery!=='check-missing')recovery=null;
     if(recovery && task.xRecovery && await startXSegments.has(id)){
       await chrome.storage.session.remove(key);
       return;
     }
     if(recovery){
       const [current]=await chrome.downloads.search({id});
-      if(xRecoveryAction(task,current)!==recovery || current.url!==download.url || current.finalUrl!==download.finalUrl ||
-          rejectedMime(current.mime)){
+      if(action(current)!==recovery || current.url!==download.url || current.finalUrl!==download.finalUrl ||
+          (recovery!=='check-missing' && rejectedMime(current.mime))){
         void finishDownload(id).catch(console.error);return;
+      }
+      if(recovery==='check-missing'){
+        const gone=await confirmedMissing(current.url);
+        const [latest]=await chrome.downloads.search({id});
+        if(action(latest)!==recovery || latest.url!==current.url || latest.finalUrl!==current.finalUrl){
+          void finishDownload(id).catch(console.error);return;
+        }
+        recovery=gone?'segments':null;
+        if(gone)request={...request,queueAsset:missingAsset(task,latest,chrome.runtime.id)};
       }
     }
     if(recovery==='resume'){
@@ -234,7 +245,7 @@ async function finishDownload(id) {
     }
     let replaced=false;
     try {
-      if (task.rejectedType || wrongType) {
+      if (task.rejectedType || (wrongType && recovery!=='segments')) {
         await notice(task.tabId, "网站返回了网页，视频保存失败。", true, id, task.jobId, task.linkScope);
         if(task.xNativeFile)await xFileResult(task,'网站返回了网页，视频未保存',true);
         else await offerAfterFailure(task.tabId,task.owner);
@@ -262,7 +273,7 @@ async function finishDownload(id) {
         }finally{startingXFiles.delete(id);}
       } else if(recovery==='segments'){
         try{
-          const jobId=await startXSegments(id,task.xRecovery);
+          const jobId=await startXSegments(id,request);
           await notice(task.tabId,'MP4 下载中断，已改用同一段视频的分段片源。',false,null,jobId,task.xRecovery.linkScope);
         }catch(e){await notice(task.tabId,'MP4 下载中断，分段下载未启动。'+(e.message || '请稍后重试。'),true,id,undefined,task.xRecovery.linkScope);await xFileResult(task,'下载中断，请重试',true);}
       } else {
@@ -1050,7 +1061,7 @@ async function downloadXItem(tabId,item,owner,preferHls=false,retryOf,higher,con
   }
   const clipName=item.promoRole==='cover'?'封面片段':item.promoRole==='main'?'正文片段':'第 '+(item.index+1)+' 段';
   const title='X '+item.postId+' '+clipName;
-  const xRecovery=item.hlsUrl?{tabId,url:item.hlsUrl,title,owner,queueAsset:item.queueAsset,linkScope:(await chrome.tabs.get(tabId)).incognito?'private':'normal'}:null;
+  const xRecovery=item.hlsUrl?{tabId,url:item.hlsUrl,sourceUrl:item.url,title,owner,queueAsset:item.queueAsset,linkScope:(await chrome.tabs.get(tabId)).incognito?'private':'normal'}:null;
   const changed={ok:true,playerChanged:true,message:'帖子或视频已切换，请在想保存的画面上再点一次。'};
   if(preferHls || item.kind==='hls'){
     if(!xRecovery)throw Error('X 已不再提供这段视频的分段片源。请重新打开帖子。');
@@ -1381,10 +1392,10 @@ async function xNativeFileStatus(msg,sender,advance=true){
   const [file]=await chrome.downloads.search({id});
   if(file?.byExtensionId!==chrome.runtime.id || !!file.incognito!==!!sender.tab.incognito ||
       (task.xRecovery && task.xRecovery.linkScope!==(sender.tab.incognito?'private':'normal')))return {ok:true};
-  const action=xRecoveryAction(task,file),pending=startingXFiles.get(id);
+  const action=xRecoveryAction(task,file,chrome.runtime.id),pending=startingXFiles.get(id);
   const wrongType=/^(?:text\/html|application\/(?:json|xhtml\+xml))\b/i.test(file.mime || '');
   if(observe){
-    if(wrongType || task.rejectedType || (file.danger && file.danger!=='safe' && file.danger!=='accepted'))return {ok:true};
+    if((wrongType && action!=='check-missing') || task.rejectedType || (file.danger && file.danger!=='safe' && file.danger!=='accepted'))return {ok:true};
     if(file.state==='in_progress')return {ok:true,active:true,id,paused:!!file.paused,progressLabel:xTransferProgress(file)};
     if(action || (owns(pending) && xRecoveryAction(pending,file)))return {ok:true,active:true,id,progressLabel:'下载中断，正在等待恢复'};
     return {ok:true};
@@ -1394,7 +1405,7 @@ async function xNativeFileStatus(msg,sender,advance=true){
     if(!finishing.has(id))void finishDownload(id).catch(console.error);
     return {ok:true,active:true,id,message:'正在恢复这条视频的下载。'};
   }
-  if(advance && (action==='segments' || action==='restart')){
+  if(advance && (action==='segments' || action==='restart' || action==='check-missing')){
     await finishDownload(id);
     // Resolve the actual successor once: it may be a native record, an HLS
     // job, or no task if the user canceled or recovery did not start.
