@@ -19,7 +19,7 @@ import {findMangoPlayback,getMedia, installDiscovery, savePageBlob, setCaptureHu
 import {matchMangoFragment} from "./hls.mjs";
 import {resolveBiliShare} from './bili-share.mjs';
 import {biliPage,biliTargetMatches,getBiliMedia,readBiliPageRange,releaseBiliRead} from "./bili.mjs";
-import {isXPlayerFrame,widgetPoster,xProgressiveFile,xGifAsset,xPlaybackFile,xPlayedCoverFile,xPlayedCoverHls,xDeclaredSource,withXPlaybackFile,xQueuedAsset,xPlayingWidgetFile,xPlayingFeedPost} from "./x-player.mjs";
+import {isXPlayerFrame,widgetPoster,xProgressiveFile,xGifAsset,xPlaybackFile,xPlayedCoverFile,xPlayedCoverHls,xDeclaredSource,withXPlaybackFile,xQueuedAsset,xPlayingWidgetFile,xPlayingFeedPost,confirmPlayingXFile} from "./x-player.mjs";
 import {publicWidgetUrl,parseXPostLink, parseXUserLink, readXCardVideo, readXSolePlayerVideo, readXNumberedCard, readXPostLinkItems, readXWidgetItems, readOnXClick, saveWidgetPopupChoice, widgetPopupChoices} from "./x-widget-source.mjs";
 import {resolveTikTokFile,tikTokPostLink} from "./tiktok.mjs";
 import {bindBlueskyVideo, resolveBlueskyFile, blueskyPostLink, resolveBlueskyPost} from "./bsky.mjs";
@@ -1588,9 +1588,8 @@ async function handlePage(msg, sender) {
             }
           }catch{/* A missing or slow metadata reply leaves the verified HLS route available. */}
           if(direct){
-            const saved=await downloadXItem(tabId,{...direct,queueAsset:asset,playbackTitle:selected.title},{documentId:sender.documentId,attemptId:msg.attemptId},false,undefined,null,confirm);
-            if(saved?.playerChanged && feedPost)return scrolledOrChanged(selected.boundPoster);
-            return saved;
+            const stillSelected=async()=>({ok:confirmPlayingXFile(await confirm(),direct,selected,feedPost,msg.ordinal)});
+            return downloadXItem(tabId,{...direct,queueAsset:asset,playbackTitle:selected.title},{documentId:sender.documentId,attemptId:msg.attemptId},false,undefined,null,stillSelected);
           }
           if(!(await confirm())?.ok)return scrolledOrChanged(selected.boundPoster);
         }

@@ -108,6 +108,14 @@ export function xPlayingWidgetFile(items,selected,postId,ordinal){
   return matches.length===1?matches[0]:null;
 }
 
+// The content script checks the original click, document, player, post,
+// poster and ordinal before it reports that scrolling removed the article.
+export function confirmPlayingXFile(reply,file,selected,feedPost,ordinal){
+  if(reply?.ok===true)return true;
+  return reply?.ok===false && reply.scrolledPlayer===true && /^\d{1,22}$/.test(feedPost || '') &&
+    !!file && xPlayingWidgetFile([file],selected,feedPost,ordinal)===file;
+}
+
 // The player may already have a larger progressive file than the widget lists.
 export function withXPlaybackFile(item,file){
   if(!file)return item;
