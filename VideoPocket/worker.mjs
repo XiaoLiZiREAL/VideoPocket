@@ -19,7 +19,7 @@ import {matchMangoFragment} from "./hls.mjs";
 import {resolveBiliShare} from './bili-share.mjs';
 import {biliPage,biliTargetMatches,getBiliMedia,readBiliPageRange,releaseBiliRead} from "./bili.mjs";
 import {isXPlayerFrame,widgetPoster,xProgressiveFile,xGifAsset,xPlaybackFile,xPlayedCoverFile,xPlayedCoverHls,xDeclaredSource,withXPlaybackFile,xQueuedAsset} from "./x-player.mjs";
-import {parseXUserLink, readXCardVideo, readXSolePlayerVideo, readXNumberedCard, readXPostLinkItems, readXWidgetItems, readOnXClick, saveWidgetPopupChoice, widgetPopupChoices} from "./x-widget-source.mjs";
+import {parseXPostLink, parseXUserLink, readXCardVideo, readXSolePlayerVideo, readXNumberedCard, readXPostLinkItems, readXWidgetItems, readOnXClick, saveWidgetPopupChoice, widgetPopupChoices} from "./x-widget-source.mjs";
 import {resolveTikTokFile,tikTokPostLink} from "./tiktok.mjs";
 import {bindBlueskyVideo, resolveBlueskyFile, blueskyPostLink, resolveBlueskyPost} from "./bsky.mjs";
 import {bindWeiboPost,saveWeiboFile} from "./weibo.mjs";
@@ -1088,6 +1088,35 @@ async function savePublicXCard(msg,sender,hasObservedFile=false,playingFile,scro
   const poster=widgetPoster(msg.poster);
   const numbered=Number.isInteger(msg.ordinal) && msg.ordinal>=1 && msg.ordinal<=4;
   const stalled=msg.type==='PAGE_X_STALLED_POST';
+  // A finite post attachment may omit its duration. Supplying its asset to
+  // the HLS engine requires an ended VOD playlist before any file is saved.
+  function bindPostHls(item,asset){
+    if(!item?.hlsUrl)return item;
+    if(new URL(item.hlsUrl).pathname.startsWith('/'+asset+'/'))return {...item,queueAsset:asset};
+    return item.kind==='hls'?null:{...item,hlsUrl:undefined,queueAsset:''};
+  }
+  if(stalled && msg.viewerPage!==undefined){
+    const link=parseXPostLink(msg.viewerPage);
+    if(!numbered || msg.poster!=='' || msg.declaredSrc!=null || link?.postId!==msg.xPost ||
+      link.ordinal!==msg.ordinal || !msg.viewerPage.startsWith(new URL(sender.url).origin+'/'))return;
+    const tabId=sender.tab.id,owner={documentId:sender.documentId,attemptId:msg.attemptId};
+    const confirm=async()=>{
+      const r=await chrome.tabs.sendMessage(tabId,{type:'VP_CONFIRM_X_STALLED',xPost:msg.xPost,ordinal:msg.ordinal,
+        attemptId:msg.attemptId,poster:'',viewerPage:msg.viewerPage},{documentId:sender.documentId}).catch(()=>null);
+      return {ok:r?.ok===true && Object.keys(r).length===1};
+    };
+    if(!(await confirm()).ok)return;
+    await ensureEngine();
+    const {source}=await engine('publicXSource',{postId:msg.xPost,stalled:true});
+    if(!source)return;
+    let item=await readOnXClick(()=>readXNumberedCard(msg.xPost,source,msg.ordinal,''),confirm);
+    if(!item || item.postId!==msg.xPost || item.index!==msg.ordinal-1 || !item.videoOrder || item.parentPostId)return;
+    const asset=widgetPoster(item.poster)?.asset;
+    if(!asset)return;
+    item=bindPostHls(item,asset);if(!item)return;
+    const result=await downloadXItem(tabId,item,owner,false,undefined,await inspectXQuality(item),confirm);
+    return Number.isInteger(result?.id) || result?.jobId?{...result,stalledAsset:asset}:result;
+  }
   const declared=stalled && msg.declaredSrc!=null;
   if(declared && !xDeclaredSource(msg.declaredSrc,msg.poster))return;
   const declaredFile=declared && xPlayedCoverFile(msg.declaredSrc,msg.poster);
@@ -1097,10 +1126,17 @@ async function savePublicXCard(msg,sender,hasObservedFile=false,playingFile,scro
   const tabId=sender.tab.id;
   const pausedWait=msg.waitedX===true && msg.waitedPaused===true &&
     (msg.type==='PAGE_SAVE' || msg.type==='PAGE_SAVE_CURRENT');
-  let stalledOffscreen=false;
+  let stalledOffscreen=false,coverMounted=false;
   const confirm=()=>chrome.tabs.sendMessage(tabId,{type:stalled?'VP_CONFIRM_X_STALLED':msg.type==='PAGE_X_FEED_COVER'?'VP_CONFIRM_X_COVER':'VP_CONFIRM_PLAYER',xPost:msg.xPost,
     attemptId:msg.attemptId,playerSrc:msg.playerSrc,poster:msg.poster,ordinal:msg.ordinal,...(declared && {declaredSrc:msg.declaredSrc}),...(sole && {solePlayer:true})},{documentId:sender.documentId})
     .then(r=>{
+      if(msg.type==='PAGE_X_FEED_COVER'){
+        if(r?.mountedPlayer===true){
+          if(r.ok!==false || Object.keys(r).length!==2)return {ok:false};
+          coverMounted=true;
+        }else if(!r?.ok && !r?.scrolledAway)return {ok:false};
+        return coverMounted?{ok:false,mountedPlayer:true}:r;
+      }
       if(!stalled && !pausedWait)return r;
       if(r?.scrolledStalled===true){
         if(r.ok!==false || Object.keys(r).length!==2)return {ok:false};
@@ -1117,7 +1153,8 @@ async function savePublicXCard(msg,sender,hasObservedFile=false,playingFile,scro
   const changed={ok:true,playerChanged:true,message:'帖子或视频已切换，请在想保存的画面上再点一次。'};
   // After scrolling, only the original public attachment or the exact
   // file or verified playlist bound to this player at click time may be saved.
-  const removed=r=>!!poster?.asset && (stalled || pausedWait?r?.scrolledStalled===true:msg.type==='PAGE_X_FEED_COVER'?r?.scrolledAway===true:r?.scrolledPlayer===true);
+  const removed=r=>!!poster?.asset && (stalled || pausedWait?r?.scrolledStalled===true:
+    msg.type==='PAGE_X_FEED_COVER'?r?.scrolledAway===true || r?.mountedPlayer===true:r?.scrolledPlayer===true);
   const lookupConfirm=async()=>{const r=await confirm();return {ok:!!r?.ok || removed(r)};};
   const first=await confirm();if((scrolledOnly || !first?.ok) && !removed(first))return changed;
   const preview=msg.type==='PAGE_X_FEED_COVER' && xPlayedCoverFile(first.played,msg.poster);
@@ -1139,13 +1176,9 @@ async function savePublicXCard(msg,sender,hasObservedFile=false,playingFile,scro
       if(widgetPoster(item.poster)?.key!==poster.key)item=null;
       else if(declared && new URL(msg.declaredSrc).pathname.endsWith('.m3u8') &&
           (!item.hlsUrl || !xDeclaredSource(item.hlsUrl,msg.poster) || new URL(item.hlsUrl).pathname!==new URL(msg.declaredSrc).pathname))item=null;
-      else if(item.hlsUrl){
-        // An official attachment can omit its duration. Queue only its own
-        // asset and require ENDLIST even in that case.
-        if(new URL(item.hlsUrl).pathname.startsWith('/'+poster.asset+'/'))item={...item,queueAsset:poster.asset};
-        else if(item.kind==='hls')item=null;
-        else item={...item,hlsUrl:undefined,queueAsset:''};
-      }
+      else item=bindPostHls(item,poster.asset);
+    }else if(msg.type==='PAGE_X_FEED_COVER' && poster?.asset){
+      item=bindPostHls(item,poster.asset);
     }
     official=item;
     if(!removed(first))item=withXPlaybackFile(item,playingFile);
@@ -1227,13 +1260,13 @@ async function savePublicXCard(msg,sender,hasObservedFile=false,playingFile,scro
     const current=await confirm();
     if(higherPlaying)return {ok:!!current?.ok && current.played===higherPlaying};
     if(usePreview)return {ok:!!current?.ok && current.played===preview.url};
-    const fromPost=official?.postId===msg.xPost || (!stalled && !pausedWait && !numbered && official?.parentPostId===msg.xPost);
+    const fromPost=official?.postId===msg.xPost || (!coverMounted && !stalled && !pausedWait && !numbered && official?.parentPostId===msg.xPost);
     return {ok:!!current?.ok || (removed(current) && item.url===official?.url && fromPost &&
       widgetPoster(item.poster)?.key===poster.key && (!numbered || item.index===msg.ordinal-1))};
   };
   let result=await downloadXItem(tabId,item,owner,false,undefined,await inspectXQuality(item),confirmFile);
-  if(result?.playerChanged && !usePreview && official && official.url!==item.url && removed(await confirm())){
-    item=official;higherPlaying=undefined;
+  if(result?.playerChanged && official && official.url!==item.url && removed(await confirm()) && (!usePreview || coverMounted)){
+    item=official;higherPlaying=undefined;usePreview=false;
     result=await downloadXItem(tabId,item,owner,false,undefined,await inspectXQuality(item),confirmFile);
   }
   if(stalled && (Number.isInteger(result?.id) || result?.jobId))return {...result,stalledAsset:poster.asset};

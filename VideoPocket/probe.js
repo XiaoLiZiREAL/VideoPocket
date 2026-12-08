@@ -47,7 +47,7 @@
     const prior=xChoice;
     if(prior?.loading && pendingClicks.has(video) && prior.video.deref()===video && prior.page===location.href &&
        prior.stamp.xPost===stamp.xPost && prior.stamp.ordinal===stamp.ordinal && prior.stamp.poster===stamp.poster &&
-       prior.loading.article===video.closest('article') && prior.loading.shell===(video.closest(xPlayerArea) || video.closest('article')))return prior;
+       prior.loading.article===loading?.article && prior.loading.shell===loading?.shell && prior.loading.viewer===loading?.viewer)return prior;
     // A new toolbar selection must not revoke an earlier download click.
     // Submitted choices retain their own source watcher until they finish.
     clearXSelection();
@@ -62,6 +62,8 @@
     return result?.active?result:null;
   };
   if(isXFullscreenPage){
+    globalThis.videoPocketCoverVideoProtected=protectedVideo;
+    globalThis.videoPocketCoverVideoPoster=playerPoster;
     let previews=new WeakMap();
     let slots=new WeakMap();
     function slotOf(node){
@@ -683,16 +685,21 @@
   // While a feed player is loading its source stamp is expected to change once.
   // Bind that transition to the original attachment, never to the other playing video.
   function xLoadingTarget(v,stamp){
-    if(!isXFullscreenPage || (v.currentSrc && v.readyState>=2 && v.videoWidth) || v.srcObject || protectedVideo(v) ||
-       !stamp.xPost || !/^https:\/\/pbs\.twimg\.com\/(?:amplify_video_thumb|ext_tw_video_thumb|tweet_video_thumb)\//.test(stamp.poster))return null;
-    const article=v.closest('article'),shell=v.closest(xPlayerArea) || article;
-    if(!article || !shell)return null;
-    return {article,shell,stamp,page:location.href,scroll:xScroll,sourceWasPresent:!hasNoXPlayerSource(v)};
+    if(!isXFullscreenPage || (v.currentSrc && v.readyState>=2 && v.videoWidth) || v.srcObject || protectedVideo(v) || !stamp.xPost)return null;
+    const article=v.closest('article'),selected=!article && xViewerSelection(v);
+    const viewer=selected && selected.id===stamp.xPost && selected.ordinal===stamp.ordinal &&
+      (v.closest('[role="dialog"]') || document.fullscreenElement);
+    const shell=v.closest(xPlayerArea) || article || viewer;
+    if(!shell || (!article && (!viewer || !viewer.contains(shell))))return null;
+    const link=viewer && !stamp.poster && hasNoXPlayerSource(v) && v.closest('a[href]');
+    if(!link && !/^https:\/\/pbs\.twimg\.com\/(?:amplify_video_thumb|ext_tw_video_thumb|tweet_video_thumb)\//.test(stamp.poster))return null;
+    return {article,shell,viewer:viewer || null,link,stamp,page:location.href,scroll:xScroll,sourceWasPresent:!hasNoXPlayerSource(v)};
   }
   function xOnScreen(v,allowLoading=false){
     const r=v.getBoundingClientRect(),l=Math.max(0,r.left),t=Math.max(0,r.top),w=Math.min(innerWidth,r.right)-l,h=Math.min(innerHeight,r.bottom)-t;
     if(w<70 || h<45 || !v.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}))return false;
     const x=l+w/2,y=t+h/2,hit=document.elementFromPoint(x,y);
+    if(isXFullscreenPage && !xViewerFront(v,x,y))return false;
     return atPoint(document,x,y,true)===v || !!(allowLoading && hit && xVideoUnderControl(hit,hit.closest(xPlayerArea),x,y,true)===v);
   }
   function hasNoXPlayerSource(v){
@@ -802,11 +809,14 @@
     for(const name of ['encrypted','abort','error'])listen(name,()=>{replaced=true;});
     listen('emptied',()=>{if(loads || seenSource)replaced=true;});
     const sameIdentity=()=>!replaced && submittedXChoices.has(choice) && location.href===target.page &&
-      v.closest('article')===target.article && (v.closest(xPlayerArea) || target.article)===target.shell &&
+      v.closest('article')===target.article && (v.closest(xPlayerArea) || target.article || target.viewer)===target.shell &&
+      (!target.viewer || (v.closest('[role="dialog"]') || document.fullscreenElement)===target.viewer &&
+        target.viewer.isConnected && !v.closest('[hidden],[inert],[aria-hidden="true"]')) &&
+      (!target.link || v.closest('a[href]')===target.link) &&
       xPostForVideo(v)===target.stamp.xPost && xHint(v,target.stamp.xPost).ordinal===target.stamp.ordinal &&
       !v.srcObject && !protectedVideo(v);
     const sameTarget=()=>{
-      if(!v.isConnected || xScroll!==target.scroll || !sameIdentity() ||
+      if(!v.isConnected || (!target.viewer && xScroll!==target.scroll) || !sameIdentity() ||
         playerPoster(v)!==target.stamp.poster || !xOnScreen(v,true))return false;
       // The first source may arrive while a public lookup is already waiting.
       // Pin it only while the submitted player is still visible and unchanged.
@@ -814,7 +824,7 @@
       return true;
     };
     const confirmScrolled=()=>{
-      if(!target.scrolled || performance.now()-choice.at>90000 || !sameIdentity() || v.error || v.duration===Infinity ||
+      if(!target.article || !target.scrolled || performance.now()-choice.at>90000 || !sameIdentity() || v.error || v.duration===Infinity ||
         (v.seekable?.length && v.seekable.start(0)>1) || (v.readyState>=2 && movingTimeline(v)) ||
         v.isConnected!==target.article.isConnected || v.isConnected!==target.shell.isConnected)return false;
       if(v.isConnected){
@@ -842,6 +852,12 @@
           if(!confirmScrolled())return stale;
           return await saveStalledXPost(v,target,()=>false,sameTarget,declaredAtTarget,confirmScrolled);
         }
+        // Some expanded viewers expose only the numbered attachment link.
+        // A source-less click can fetch exactly that public attachment.
+        if(target.link){
+          if(!empty())return stale;
+          return await saveStalledXPost(v,target,()=>sameTarget() && empty(),sameTarget);
+        }
         if(!hasNoXPlayerSource(v))sourceWasPresent=true;
         const expired=performance.now()>=deadline;
         if((expired || v.preload==='none') && v.readyState<2 && !v.videoWidth){
@@ -868,7 +884,7 @@
           // Preloading the first frame while paused does not prove playback.
           // Keep the ordinary on-screen file path and its original scroll guard.
           return await saveBoundVideo(v,src,null,stamp,stamp.xPost,true,undefined,undefined,undefined,undefined,
-            v.paused && {sameTarget,confirmScrolled});
+            (v.paused || target.viewer) && {sameTarget,confirmScrolled,paused:v.paused});
         }
         await new Promise(ok=>setTimeout(ok,100));
       }
@@ -996,6 +1012,10 @@
       const belongs=()=>attempt && attempt===downloadAttempts.get(video) && attempt.id===message.attemptId && attempt.page===location.href &&
         stamp.xPost===message.xPost && stamp.ordinal===message.ordinal && stamp.poster.split(/[?#]/,1)[0]===message.poster && !!attempt.confirmStalled;
       if(!belongs()){respond({ok:false});return;}
+      if(!stamp.poster){
+        respond({ok:!!attempt.stalled?.viewer && message.viewerPage===attempt.page &&
+          message.declaredSrc==null && attempt.confirmStalled()});return;
+      }
       if(attempt.confirmScrolled?.() && message.declaredSrc===attempt.stalled?.declared?.url){
         respond({ok:false,scrolledStalled:true});return;
       }
@@ -1165,7 +1185,8 @@
   function matchesSave(v,stamp,stalled){
     if(!stalled)return sameVideo(v,stamp);
     if(!v.isConnected || stalled.page!==location.href || v.closest('article')!==stalled.article ||
-       (v.closest(xPlayerArea) || stalled.article)!==stalled.shell || v.srcObject || protectedVideo(v) ||
+       (v.closest(xPlayerArea) || stalled.article || stalled.viewer)!==stalled.shell ||
+       (stalled.viewer && (v.closest('[role="dialog"]') || document.fullscreenElement)!==stalled.viewer) || v.srcObject || protectedVideo(v) ||
        playerPoster(v)!==stamp.poster || xPostForVideo(v)!==stamp.xPost || xHint(v,stamp.xPost).ordinal!==stamp.ordinal)return false;
     if(stalled.declared){
       const {owner,url}=stalled.declared;
@@ -1448,8 +1469,8 @@
       }
       const attempt = {id:localId(),stamp,confirmStalled,readPlayback,confirmScrolled,waitedGuard};
       if(confirmStalled){
-        const article=video.closest('article');
-        attempt.stalled={article,shell:video.closest(xPlayerArea) || article,page:location.href,declared};
+        const article=video.closest('article'),viewer=!article && (video.closest('[role="dialog"]') || document.fullscreenElement);
+        attempt.stalled={article,viewer,shell:video.closest(xPlayerArea) || article || viewer,page:location.href,declared};
       }
       if(isXFilePage)attempt.page=location.href;
       if(isXFullscreenPage){
@@ -1465,14 +1486,15 @@
         return;
       }
       const xPost = clickedPost;
-      const binding=xPost?{xPost,...(waitedX && {waitedX:true}),...(waitedGuard && {waitedPaused:true}),...(confirmStalled ?
+      const binding=xPost?{xPost,...(waitedX && {waitedX:true}),...(waitedGuard?.paused && {waitedPaused:true}),...(confirmStalled ?
         {poster:stamp.poster.split(/[?#]/,1)[0],ordinal:stamp.ordinal} : {poster:playerPoster(video).split(/[?#]/,1)[0],...xHint(video,xPost)})}:{};
       const clear=!waitedGuard && xPost && rememberXPlayer(video,attempt,binding);
       let response;
       try{
         if(confirmStalled){
           if(!confirmStalled() && !confirmScrolled?.())return {error:'视频已切换，请重新点选。'};
-          response=await chrome.runtime.sendMessage({type:'PAGE_X_STALLED_POST',attemptId:attempt.id,...binding,...(declared && {declaredSrc:declared.url})});
+          response=await chrome.runtime.sendMessage({type:'PAGE_X_STALLED_POST',attemptId:attempt.id,...binding,
+            ...(!stamp.poster && attempt.stalled.viewer && {viewerPage:attempt.page}),...(declared && {declaredSrc:declared.url})});
         }else{
           let url=explicitUrl(video);
           if(!url){
@@ -1610,11 +1632,26 @@
   }
 
   const xPlayerArea='[data-testid="videoPlayer"],[data-testid="videoComponent"]';
+  function xViewerFront(v,x,y){
+    const dialog=v.closest('[role="dialog"]'),front=document.elementsFromPoint(x,y).find(el=>el!==overlay);
+    if(!front || front.closest('[role="dialog"]')!==dialog)return false;
+    const fullscreen=document.fullscreenElement;
+    if(front===v || (!dialog && !fullscreen?.contains(v)))return true;
+    // Do not follow a hit through an unrelated overlay into the modal below.
+    const area=v.closest(xPlayerArea);
+    return !!area && front.closest(xPlayerArea)===area && xVideoUnderControl(front,area,x,y,true)===v;
+  }
   function xVideoUnderControl(hit,area,x,y,forChoice=false){
-    if(!area || !area.closest('article') || hit.closest('a[href],[hidden],[inert],[aria-hidden="true"]'))return null;
+    if(!area || hit.closest('[hidden],[inert],[aria-hidden="true"]'))return null;
     const players=area.querySelectorAll('video');
     if(players.length!==1)return null;
     const v=players[0],play=hit.closest('[data-testid="playButton"],[data-testid="pauseButton"]');
+    const article=area.closest('article'),link=hit.closest('a[href]');
+    if(!article){
+      // X may mount its numbered attachment viewer outside the feed article.
+      const scope=v.closest('[role="dialog"]') || (typeof document!=='undefined' && document.fullscreenElement);
+      if(!scope || !scope.contains(area) || !xViewerSelection(v) || (link && v.closest('a[href]')!==link))return null;
+    }else if(link)return null;
     if((!hit.contains(v) && (!play || !area.contains(play))) || v.closest('article')!==area.closest('article') ||
        hit.closest('dialog,[role="dialog"]')!==v.closest('dialog,[role="dialog"]') ||
        v.closest('[hidden],[inert],[aria-hidden="true"]') || (!forChoice && (!v.currentSrc || v.readyState<2 || !v.videoWidth)) ||
@@ -1650,11 +1687,12 @@
 
   function hudVideoAt(x,y,ignoreHud=false){
     const painted=atPoint(document,x,y,ignoreHud);
-    if(painted || !isXFullscreenPage)return painted;
+    if(!isXFullscreenPage)return painted;
+    if(painted)return xViewerFront(painted,x,y)?painted:null;
     const hit=document.elementsFromPoint(x,y).find(el=>el!==overlay);
     const v=hit && xVideoUnderControl(hit,hit.closest(xPlayerArea),x,y,true);
     if(!v || (v.currentSrc && v.readyState>=2 && v.videoWidth))return null;
-    const stamp=sourceStamp(v);stamp.xPost=xPostForVideo(v);
+    const stamp=sourceStamp(v);stamp.xPost=xPostForVideo(v);stamp.ordinal=xHint(v,stamp.xPost).ordinal;
     return xLoadingTarget(v,stamp)?v:null;
   }
 

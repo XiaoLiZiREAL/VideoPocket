@@ -101,6 +101,79 @@
     return ids.size===1?{img,area,article,poster:image,xPost:[...ids][0],...(paint && {thumb:paint.thumb,anchor})}:null;
   }
   function same(a,b){return !!a && !!b && a.img===b.img && a.area===b.area && a.article===b.article && a.poster===b.poster && a.xPost===b.xPost && a.ordinal===b.ordinal && a.thumb===b.thumb && a.anchor===b.anchor;}
+  // X may replace a cover with a paused player before the public post lookup
+  // finishes. Keep the original component and first video for this click only.
+  function watchMount(t){
+    const area=t.area;
+    if(!area || !t.poster || !globalThis.MutationObserver || area.querySelector('video'))return;
+    let player,invalid=false;
+    const revoke=()=>{invalid=true;};
+    const select=v=>{
+      if(player && player!==v)revoke();
+      if(!player){
+        player=v;
+        for(const event of ['encrypted','error','abort'])v.addEventListener(event,revoke);
+      }
+    };
+    const changes=rows=>{
+      for(const row of rows){
+        if(row.type==='attributes'){
+          const n=row.target;
+          if(player && (n===player || n.localName==='source' && n.parentElement===player) &&
+              row.oldValue && row.oldValue!==n.getAttribute(row.attributeName))revoke();
+          continue;
+        }
+        for(const n of row.addedNodes){
+          if(n.nodeType!==1)continue;
+          if(n.matches('video'))select(n);else for(const v of n.querySelectorAll('video'))select(v);
+        }
+        for(const n of row.removedNodes)if(player && (n===player || n.contains?.(player) ||
+            n.localName==='source' && row.target===player))revoke();
+      }
+    };
+    const observer=new MutationObserver(changes);
+    observer.observe(area,{childList:true,subtree:true,attributes:true,attributeOldValue:true,attributeFilter:['src','poster']});
+    const expected=/^https:\/\/pbs\.twimg\.com\/(ext_tw_video|amplify_video)_thumb\/(\d+)\//.exec(t.poster);
+    const gif=/^https:\/\/pbs\.twimg\.com\/tweet_video_thumb\/([\w-]+)/.exec(t.poster);
+    function sourceMatches(raw){
+      if(!raw)return true;
+      if(raw.startsWith('blob:'+location.origin+'/'))return true;
+      let u;try{u=new URL(raw);}catch{return false;}
+      if(u.origin!=='https://video.twimg.com' || u.username || u.password || u.hash)return false;
+      return expected?u.pathname.startsWith('/'+expected[1]+'/'+expected[2]+'/') && /\.(mp4|m3u8)$/i.test(u.pathname):
+        !!gif && u.pathname==='/tweet_video/'+gif[1]+'.mp4';
+    }
+    return {
+      player(){changes(observer.takeRecords());return player;},
+      valid(){
+        const v=player,thumb=t.clickThumb;
+        if(invalid || !v?.isConnected || !area.isConnected || !t.article.isConnected || area.closest('article')!==t.article ||
+            v.closest('article')!==t.article || area.querySelector('article') || !area.contains(v) || area.querySelectorAll('video').length!==1 ||
+            globalThis.videoPocketCoverVideoProtected?.(v)!==false || v.mediaKeys || v.srcObject || v.error || v.duration===Infinity ||
+            (v.seekable?.length && v.seekable.start(0)>1) || Date.now()-t.at>90000)return false;
+        if(thumb && (thumb.src!==t.src || thumb.srcset!==t.srcset || (thumb.isConnected && (poster(thumb)!==t.poster ||
+            thumb.closest('article')!==t.article || !(area.contains(thumb) || t.ordinal && t.img.contains(thumb))))))return false;
+        if(v.poster){
+          if(poster({src:v.poster})!==t.poster)return false;
+        }else{
+          // With no native poster, require the original paint to remain in
+          // this component and to match what is actually drawn for the video.
+          if(thumb?(!thumb.isConnected || area.querySelectorAll('img').length!==1 || area.querySelector('img')!==thumb ||
+              t.thumb && (!t.img.isConnected || t.img.parentElement!==thumb.parentElement || t.img.style.backgroundImage!==t.paint)):
+              (t.img!==area || area.querySelector('img')))return false;
+          if(poster({src:globalThis.videoPocketCoverVideoPoster?.(v)})!==t.poster)return false;
+        }
+        const posts=articlePosts(t.article),anchor=v.closest('a[href]'),number=anchor && /^\/(?:\w{1,15}|i\/web)\/status\/(\d{1,22})\/video\/([1-4])\/?$/.exec(anchor.pathname);
+        if(t.ordinal && (!t.img.isConnected || t.img.href!==t.href || !officialLink(t.img) || !t.img.contains(v) ||
+            anchor!==t.img || number?.[1]!==t.xPost || Number(number[2])!==t.ordinal))return false;
+        if((!t.ordinal && number) || (posts.size?posts.size!==1 || !posts.has(t.xPost):!t.ordinal))return false;
+        const sources=v.querySelectorAll('source[src]');
+        return sources.length<=1 && !(sources.length && v.hasAttribute('src')) && sourceMatches(v.currentSrc) &&
+          sourceMatches(v.src) && (!sources.length || sourceMatches(sources[0].src));
+      },
+      close(){observer.disconnect();if(player)for(const e of ['encrypted','error','abort'])player.removeEventListener(e,revoke);}
+    };
+  }
   function remove(){clearTimeout(hideTimer);if(coverFrame)cancelAnimationFrame(coverFrame);coverFrame=0;epoch++;shown=null;host?.remove();host=null;button=null;}
   function later(){if(!host)return;clearTimeout(hideTimer);hideTimer=setTimeout(remove,210);}
   async function saveTarget(target){
@@ -108,8 +181,9 @@
     if([...requests.values()].some(p=>key(p)===key(target)))return {error:'这段视频正在处理，请稍候。'};
     const id=crypto.randomUUID().replaceAll('-',''),v=same(shown,target)?epoch:-1;
     const clickThumb=target.thumb || (target.img instanceof HTMLImageElement?target.img:target.ordinal && target.img.querySelector('img'));
-    requests.set(id,{...target,clickThumb,src:clickThumb?.src,srcset:clickThumb?.srcset,href:target.img.href,
-      paint:target.img.style?.backgroundImage,clickScroll:scrollCount,page:location.href,at:Date.now()});
+    const pending={...target,clickThumb,src:clickThumb?.src,srcset:clickThumb?.srcset,href:target.img.href,
+      paint:target.img.style?.backgroundImage,clickScroll:scrollCount,page:location.href,at:Date.now()};
+    pending.mount=watchMount(pending);requests.set(id,pending);
     if(epoch===v){button.disabled=true;button.textContent='正在查找…';}
     const k=key(target),previous=receipts.get(k),record={id};
     if(epoch===v)button.title='';
@@ -128,7 +202,7 @@
       if(epoch===v && !paintResult(record))button.textContent=reply?.queued?'已排队':record.accepted?'已开始下载':reply?.playerChanged?'视频已切换，请重新点选':'请播放后重试';
       return reply || {error:'下载没有开始，请稍后再试。'};
     }catch{if(epoch===v)button.textContent='请播放后重试';return {error:'下载没有开始，请稍后再试。'};}
-    finally{requests.delete(id);if(epoch===v){button.disabled=!!record.accepted && !record.failed;clearTimeout(hideTimer);hideTimer=setTimeout(remove,1800);}}
+    finally{pending.mount?.close();requests.delete(id);if(epoch===v){button.disabled=!!record.accepted && !record.failed;clearTimeout(hideTimer);hideTimer=setTimeout(remove,1800);}}
   }
   // Called only from the authenticated popup handler in the same isolated world.
   globalThis.videoPocketToolbarCover=(message,hasPausedPlayer)=>{
@@ -231,7 +305,7 @@
     if(host)remove();
     refreshAtPointer();
   },{capture:true,passive:true});
-  addEventListener('resize',remove);addEventListener('pagehide',()=>{pointer=null;requests.clear();receipts.clear();remove();});
+  addEventListener('resize',remove);addEventListener('pagehide',()=>{pointer=null;for(const t of requests.values())t.mount?.close();requests.clear();receipts.clear();remove();});
   chrome.runtime.onMessage.addListener((m,_s,reply)=>{
     if(m?.type==='VP_X_FILE_RESULT' && _s?.id===chrome.runtime.id){
       for(const [k,r] of receipts)if(r.id===m.attemptId){
@@ -244,6 +318,9 @@
     if(m?.type!=='VP_CONFIRM_X_COVER')return;
     const target=requests.get(m.attemptId);
     const matches=!!target && target.xPost===m.xPost && target.poster===m.poster && target.ordinal===m.ordinal && target.page===location.href;
+    if(matches && target.mount?.player()){
+      reply(target.mount.valid()?{ok:false,mountedPlayer:true}:{ok:false});return;
+    }
     const ok=matches && same(target,identify(target.img,false));
     const played=ok && globalThis.videoPocketPlayedCover?.(target);
     reply({ok,...(played && {played}),...(!ok && matches && scrolledAway(target) && {scrolledAway:true})});
