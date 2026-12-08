@@ -175,7 +175,7 @@
       return !!next && next.area===initial.area && next.article===initial.article && next.link===initial.link &&
         next.item===item && next.sole===sole && source===address;
     }
-    return async()=>{
+    const save=async()=>{
       const stale={ok:false,playerChanged:true,message:'视频已切换，请在想保存的画面上再点一次。'};
       if(!current())return stale;
       const record=transfers.get(key) || {};transfers.set(key,record);
@@ -206,6 +206,8 @@
         return {ok:false,error:error.message};
       }finally{playerAttempts.delete(attemptId);record.pending=false;controls.get(key)?.paint();}
     };
+    save.widgetSource=address;
+    return save;
   };
   function currentCards() {
     const cards = new Map();

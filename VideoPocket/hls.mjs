@@ -163,6 +163,26 @@ export async function inspectXQuality(item){
     return xHigherPair(item,new TextDecoder().decode(bytes));
   }catch{return null;}
 }
+// For a verified playing VOD, keep the selected HLS route unless all
+// advertised renditions fit the official file. Unknown quality stays on HLS.
+export function xMasterFitsFile(text,item){
+  if(!item?.width || !item.height || !item.bitrate || !item.hlsUrl || typeof text!=='string')return false;
+  const lines=text.split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
+  if(lines[0]!=='#EXTM3U' || lines.some(l=>/^#EXT-X-(?:KEY|SESSION-KEY):/.test(l) || l.includes('{$')))return false;
+  try{
+    const infos=lines.filter(l=>l.startsWith('#EXT-X-STREAM-INF:')).map(attributes);
+    const all=variants(lines,item.hlsUrl);
+    return infos.length===all.length && infos.every(i=>/^\d+x\d+$/.test(i.RESOLUTION) &&
+      (!i['FRAME-RATE'] || Number(i['FRAME-RATE'])>0 && Number(i['FRAME-RATE'])<=30) &&
+      (!i['VIDEO-RANGE'] || i['VIDEO-RANGE']==='SDR') && /(?:^|,)\s*avc1\./i.test(i.CODECS || '')) &&
+      all.every(v=>v.width>0 && v.height>0 && v.width<=item.width && v.height<=item.height &&
+        v.bitrate>0 && v.bitrate<=item.bitrate);
+  }catch{return false;}
+}
+export async function checkPlayingXFile(item,signal){
+  const {bytes}=await readBytes(item.hlsUrl,{exactPublicUrl:true,signal,limit:192*1024});
+  return xMasterFitsFile(new TextDecoder().decode(bytes),item);
+}
 export async function saveXHigherPair(pair,options){
   return downloadPair(pair.url,pair.audioUrl,{...options,credentialOrigin:null,finishSignal:undefined,independent:pair.independent});
 }

@@ -263,8 +263,8 @@ function describeVideos(post, postId, onlyVideo, fromPost=false) {
   });
 }
 
-export async function readXWidgetItems(frameUrl, source, revalidate = false) {
-  const post = await readWidgetPost(frameUrl,source,revalidate);
+export async function readXWidgetItems(frameUrl, source, revalidate = false, signal) {
+  const post = await readWidgetPost(frameUrl,source,revalidate,signal);
   const postId=widgetPost(frameUrl),quote=post?.quoted_tweet,quoteId=quote?.id_str;
   const includeQuote=quoteId!==postId && matchesPost(quote,quoteId);
   const onlyVideo=countVideos(post)+(includeQuote?countVideos(quote):0)===1;

@@ -90,6 +90,14 @@ export function canQueueXAssets(activeAsset,activeScope,asset,scope){
   return !!(activeAsset && asset && (scope==='normal' || scope==='private') && activeScope===scope);
 }
 
+export function xPlayingWidgetFile(items,selected){
+  const poster=widgetPoster(selected.boundPoster);
+  if(!poster?.asset || !Array.isArray(items))return null;
+  const matches=items.filter(i=>!i.quoteId && !i.promoRole && i.hlsUrl===selected.url &&
+    widgetPoster(i.poster)?.key===poster.key && xPlaybackFile(i.url,selected.boundPoster));
+  return matches.length===1?matches[0]:null;
+}
+
 // The player may already have a larger progressive file than the widget lists.
 export function withXPlaybackFile(item,file){
   if(!file)return item;

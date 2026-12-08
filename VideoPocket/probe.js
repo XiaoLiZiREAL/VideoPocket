@@ -1521,7 +1521,7 @@
           }
           if(!url && video===activeVideo)showMessage('正在查找这条视频…');
           response=await chrome.runtime.sendMessage(url?{type:'PAGE_SAVE',url,attemptId:attempt.id,...binding}:
-            {type:'PAGE_SAVE_CURRENT',playerSrc:source,attemptId:attempt.id,...binding});
+            {type:'PAGE_SAVE_CURRENT',playerSrc:source,attemptId:attempt.id,...binding,...(widgetSave?.widgetSource && {widgetSource:widgetSave.widgetSource})});
           if(!url && response?.widgetLookup && widgetSave)response=await widgetSave() || response;
         }
       }finally{delete attempt.confirmStalled;delete attempt.confirmScrolled;delete attempt.readPlayback;delete attempt.waitedGuard;if(clear)clear();}

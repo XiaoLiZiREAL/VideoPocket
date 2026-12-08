@@ -8,7 +8,7 @@ import {archivePage,getArchiveFiles,publicArchiveFile} from './archive.mjs';
 import {commonsVideo} from './commons.mjs';
 import {readMastodon,selectedMastodon} from './mastodon.mjs';
 import {readPeer} from './peertube.mjs';
-import {inspectXQuality} from './hls.mjs';
+import {inspectXQuality,checkPlayingXFile} from './hls.mjs';
 import {installLinkMenu} from './x-link-menu.mjs';
 import {douyinPost} from './douyin.mjs';
 import {weiboLink,inspectWeiboPost} from './weibo-link.mjs';
@@ -19,7 +19,7 @@ import {findMangoPlayback,getMedia, installDiscovery, savePageBlob, setCaptureHu
 import {matchMangoFragment} from "./hls.mjs";
 import {resolveBiliShare} from './bili-share.mjs';
 import {biliPage,biliTargetMatches,getBiliMedia,readBiliPageRange,releaseBiliRead} from "./bili.mjs";
-import {isXPlayerFrame,widgetPoster,xProgressiveFile,xGifAsset,xPlaybackFile,xPlayedCoverFile,xPlayedCoverHls,xDeclaredSource,withXPlaybackFile,xQueuedAsset} from "./x-player.mjs";
+import {isXPlayerFrame,widgetPoster,xProgressiveFile,xGifAsset,xPlaybackFile,xPlayedCoverFile,xPlayedCoverHls,xDeclaredSource,withXPlaybackFile,xQueuedAsset,xPlayingWidgetFile} from "./x-player.mjs";
 import {parseXPostLink, parseXUserLink, readXCardVideo, readXSolePlayerVideo, readXNumberedCard, readXPostLinkItems, readXWidgetItems, readOnXClick, saveWidgetPopupChoice, widgetPopupChoices} from "./x-widget-source.mjs";
 import {resolveTikTokFile,tikTokPostLink} from "./tiktok.mjs";
 import {bindBlueskyVideo, resolveBlueskyFile, blueskyPostLink, resolveBlueskyPost} from "./bsky.mjs";
@@ -1061,7 +1061,7 @@ async function downloadXItem(tabId,item,owner,preferHls=false,retryOf,higher,con
     }catch{/* The same public card also declares its own HLS source. */}
   }
   const clipName=item.promoRole==='cover'?'封面片段':item.promoRole==='main'?'正文片段':item.mixedClipName || '第 '+(item.index+1)+' 段';
-  const title='X '+item.postId+' '+clipName;
+  const title=item.playbackTitle || 'X '+item.postId+' '+clipName;
   const xRecovery=item.hlsUrl?{tabId,url:item.hlsUrl,sourceUrl:item.url,title,owner,queueAsset:item.queueAsset,linkScope:(await chrome.tabs.get(tabId)).incognito?'private':'normal'}:null;
   const changed={ok:true,playerChanged:true,message:'帖子或视频已切换，请在想保存的画面上再点一次。'};
   if(preferHls || item.kind==='hls'){
@@ -1566,7 +1566,21 @@ async function handlePage(msg, sender) {
         poster: selected.boundPoster, mangoVideoId,
         attemptId:isXPlayerFrame(sender.url) ? msg.attemptId : undefined}, {documentId: sender.documentId}).catch(() => null);
       if (!current?.ok)return scrolledOrChanged(selected.boundPoster);
-      if(!media.protected && /^[0-9a-f]{32}$/.test(msg.attemptId || '') && xQueuedAsset(sender.url,selected)){
+      const asset=!media.protected && /^[0-9a-f]{32}$/.test(msg.attemptId || '') && xQueuedAsset(sender.url,selected);
+      if(asset){
+        if(msg.widgetSource && !media.incompatibleSource && /^https:\/\/platform\.(?:x|twitter)\.com\/embed\/Tweet\.html\?/.test(sender.url)){
+          let direct;
+          try{
+            const signal=AbortSignal.timeout(3500);
+            const items=await readXWidgetItems(sender.url,msg.widgetSource,true,signal);
+            const file=xPlayingWidgetFile(items,selected);
+            if(file && await checkPlayingXFile(file,signal))direct=file;
+          }catch{/* A missing or slow metadata reply leaves the verified HLS route available. */}
+          const confirm=()=>chrome.tabs.sendMessage(tabId,{type:'VP_CONFIRM_PLAYER',playerSrc:msg.playerSrc,
+            poster:selected.boundPoster,attemptId:msg.attemptId},{documentId:sender.documentId}).catch(()=>null);
+          if(direct)return downloadXItem(tabId,{...direct,queueAsset:asset,playbackTitle:selected.title},{documentId:sender.documentId,attemptId:msg.attemptId},false,undefined,null,confirm);
+          if(!(await confirm())?.ok)return scrolledOrChanged(selected.boundPoster);
+        }
         const file=media.xObserved?.poster===selected.boundPoster && xPlaybackFile(media.xObserved.url,selected.boundPoster);
         const postId=sender.frameId===0 && /^\d{1,22}$/.test(msg.xPost || '') && msg.poster===selected.boundPoster ? msg.xPost : '';
         if(file || postId)selected.xBackup={poster:selected.boundPoster,file:file?.url,postId};
