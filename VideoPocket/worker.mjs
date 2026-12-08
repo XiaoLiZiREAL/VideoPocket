@@ -563,8 +563,8 @@ async function save(tabId, url, currentMedia, sender, attemptId, report) {
       return {ok:true,message:'完整 MP4 已交给浏览器保存。'};
     }
     if (item.kind === 'tiktok') throw new Error('这条帖子的公开页面暂未提供可用的视频文件。');
-    const id = await browserDownload(tabId, item.url, item.title, item.ext, false, undefined, undefined, owner);
-    return {ok: true, id, message: "已发起下载"};
+    const id = await browserDownload(tabId, item.url, item.title, item.ext, false, undefined, report?.nativeWarning, owner);
+    return {ok:true,id,message:report?.nativeWarning || '已发起下载'};
   } finally {
     starting.delete(lock);
   }
@@ -1205,6 +1205,11 @@ async function handlePage(msg, sender) {
     return {ok:true,active:true,id,paused:!!file.paused,message:file.paused?'这条视频的下载已暂停，可在浏览器下载记录里继续。':'这条视频正在下载。'};
   }
   if(msg.type==='PAGE_SAVE' || msg.type==='PAGE_SAVE_CURRENT'){
+    if(msg.waitedX && (sender.frameId!==0 || !isXPlayerFrame(sender.url) || !/^\d{1,22}$/.test(msg.xPost || '') ||
+        !widgetPoster(msg.poster)?.asset || (msg.type==='PAGE_SAVE' ? !xPlayedCoverFile(msg.url,msg.poster) :
+        !msg.playerSrc?.startsWith('blob:'+new URL(sender.url).origin+'/')))){
+      return {ok:false,error:'新加载的视频和刚点的封面不一致，请重新点选。'};
+    }
     const replay=await saveEndedXReplay(msg,sender);if(replay)return replay;
     const source=msg.type==='PAGE_SAVE'?msg.url:msg.playerSrc,p=vimeoPlayback(source);
     if(p && sender.documentId && /^[0-9a-f]{32}$/.test(msg.attemptId || '')){
@@ -1259,13 +1264,14 @@ async function handlePage(msg, sender) {
     if(playingFile){
       // The click can upgrade the playing file. Give the official widget its
       // normal lookup window before falling back to the current rendition.
-      const result=await savePublicXCard({...msg,playerSrc:msg.url},sender,false,playingFile);
+      const result=await savePublicXCard({...msg,playerSrc:msg.url},sender,msg.waitedX===true,playingFile);
       if(result)return result;
     }
     const current = await chrome.tabs.sendMessage(tabId, {type:'VP_CONFIRM_PLAYER',playerSrc:msg.url,
       attemptId:msg.attemptId,explicit:true,...(playingFile && {xPost:msg.xPost,poster:msg.poster,ordinal:msg.ordinal,solePlayer:msg.solePlayer})}, {documentId}).catch(() => null);
     if (!current?.ok) return {ok:true, playerChanged:true, message:"播放器已切换，请在想保存的视频上再点一次。"};
-    return save(tabId,msg.url,media,sender,msg.attemptId);
+    const nativeWarning=msg.waitedX && playingFile ? '未能确认更高清晰度，保存的是当前播放的 '+playingFile.width+'×'+playingFile.height+' MP4。' : undefined;
+    return save(tabId,msg.url,media,sender,msg.attemptId,{nativeWarning});
   }
   if (msg.type === "PAGE_PROTECTED") {
     const state = await engineState();
@@ -1293,6 +1299,7 @@ async function handlePage(msg, sender) {
     const mangoVideoId = /^https:\/\/(?:w|www)\.mgtv\.com\/b\/\d+\/(\d+)\.html(?:[?#]|$)/.exec(sender.url || "")?.[1];
     const pick = () => media.items.find(item => (item.soleFrameManifest
       || (["bili","tiktok","bsky"].includes(item.kind) && item.playerSrc && item.playerSrc === msg.playerSrc)) && !item.ambiguous
+      && (!msg.waitedX || (item.playerSrc===msg.playerSrc && item.boundPoster===msg.poster && xQueuedAsset(sender.url,item)))
       && (!mangoVideoId || mangoVideoId === item.mangoVideoId)
       && item.frameId === sender.frameId && (!item.documentId || item.documentId === sender.documentId));
     let selected = pick();
@@ -1349,7 +1356,7 @@ async function handlePage(msg, sender) {
       const result=await savePublicXCard(msg,sender,!!media.xObserved);
       if(result)return result;
     }
-    if(media.xObserved && !media.protected && /^[0-9a-f]{32}$/.test(msg.attemptId || '')){
+    if(media.xObserved && !media.protected && (!msg.waitedX || (media.xObserved.poster===msg.poster && xPlayedCoverFile(media.xObserved.url,msg.poster))) && /^[0-9a-f]{32}$/.test(msg.attemptId || '')){
       const file=media.xObserved;
       const confirmed=await chrome.tabs.sendMessage(tabId,{type:'VP_CONFIRM_PLAYER',playerSrc:msg.playerSrc,
         poster:file.poster,attemptId:msg.attemptId,xPost:msg.xPost},{documentId:sender.documentId}).catch(()=>null);
