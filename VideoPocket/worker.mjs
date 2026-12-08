@@ -18,7 +18,7 @@ import {findMangoPlayback,getMedia, installDiscovery, savePageBlob, setCaptureHu
 import {matchMangoFragment} from "./hls.mjs";
 import {resolveBiliShare} from './bili-share.mjs';
 import {biliPage,biliTargetMatches,getBiliMedia,readBiliPageRange,releaseBiliRead} from "./bili.mjs";
-import {isXPlayerFrame,widgetPoster,xProgressiveFile,xGifAsset,xPlaybackFile,xPlayedCoverFile,xPlayedCoverHls,withXPlaybackFile,xQueuedAsset} from "./x-player.mjs";
+import {isXPlayerFrame,widgetPoster,xProgressiveFile,xGifAsset,xPlaybackFile,xPlayedCoverFile,xPlayedCoverHls,xDeclaredSource,withXPlaybackFile,xQueuedAsset} from "./x-player.mjs";
 import {parseXUserLink, readXCardVideo, readXSolePlayerVideo, readXNumberedCard, readXPostLinkItems, readXWidgetItems, readOnXClick, saveWidgetPopupChoice, widgetPopupChoices} from "./x-widget-source.mjs";
 import {resolveTikTokFile,tikTokPostLink} from "./tiktok.mjs";
 import {bindBlueskyVideo, resolveBlueskyFile, blueskyPostLink, resolveBlueskyPost} from "./bsky.mjs";
@@ -1082,13 +1082,16 @@ async function savePublicXCard(msg,sender,hasObservedFile=false,playingFile,scro
   const poster=widgetPoster(msg.poster);
   const numbered=Number.isInteger(msg.ordinal) && msg.ordinal>=1 && msg.ordinal<=4;
   const stalled=msg.type==='PAGE_X_STALLED_POST';
+  const declared=stalled && msg.declaredSrc!=null;
+  if(declared && !xDeclaredSource(msg.declaredSrc,msg.poster))return;
   if(stalled && (!poster?.asset || (msg.ordinal!=null && !numbered)))return;
   const sole=!stalled && msg.type!=='PAGE_X_FEED_COVER' && msg.solePlayer===true && msg.poster==='';
   if(!poster && !sole && !(numbered && msg.poster===''))return;
   const tabId=sender.tab.id;
   const confirm=()=>chrome.tabs.sendMessage(tabId,{type:stalled?'VP_CONFIRM_X_STALLED':msg.type==='PAGE_X_FEED_COVER'?'VP_CONFIRM_X_COVER':'VP_CONFIRM_PLAYER',xPost:msg.xPost,
-    attemptId:msg.attemptId,playerSrc:msg.playerSrc,poster:msg.poster,ordinal:msg.ordinal,...(sole && {solePlayer:true})},{documentId:sender.documentId})
-    .then(r=>stalled && r?.ok && r.played && !xPlayedCoverFile(r.played,msg.poster)?{ok:false}:r).catch(()=>null);
+    attemptId:msg.attemptId,playerSrc:msg.playerSrc,poster:msg.poster,ordinal:msg.ordinal,...(declared && {declaredSrc:msg.declaredSrc}),...(sole && {solePlayer:true})},{documentId:sender.documentId})
+    .then(r=>declared ? {ok:!!r?.ok && r.declared===msg.declaredSrc && !r.played} :
+      stalled && r?.ok && (r.declared || r.played && !xPlayedCoverFile(r.played,msg.poster))?{ok:false}:r).catch(()=>null);
   const changed={ok:true,playerChanged:true,message:'帖子或视频已切换，请在想保存的画面上再点一次。'};
   // After scrolling, only the original public attachment or the exact
   // file or verified playlist bound to this player at click time may be saved.
@@ -1102,12 +1105,16 @@ async function savePublicXCard(msg,sender,hasObservedFile=false,playingFile,scro
   let item,official,temporary=false,usePreview=false,unavailableRead=false;
   try {
     await ensureEngine();
-    const {source,temporary:unavailable}=await engine('publicXSource',{postId:msg.xPost,hasObservedFile,...(stalled && {stalled:true}),...((preview || stream || direct || mse) && {recoverCover:true})});
+    // A preload=none player may never start. Give its public widget the same
+    // cold-start window as a pasted post link.
+    const {source,temporary:unavailable}=await engine('publicXSource',{postId:msg.xPost,hasObservedFile,...(stalled && !declared && {stalled:true}),...((preview || stream || direct || mse) && {recoverCover:true})});
     if(unavailable===true)temporary=true;
     else item=await readOnXClick(()=>sole && !numbered?readXSolePlayerVideo(msg.xPost,source):
       numbered?readXNumberedCard(msg.xPost,source,msg.ordinal,msg.poster):readXCardVideo(msg.xPost,source,msg.poster),lookupConfirm);
     if(stalled && item){
       if(widgetPoster(item.poster)?.key!==poster.key)item=null;
+      else if(declared && new URL(msg.declaredSrc).pathname.endsWith('.m3u8') &&
+          (!item.hlsUrl || !xDeclaredSource(item.hlsUrl,msg.poster) || new URL(item.hlsUrl).pathname!==new URL(msg.declaredSrc).pathname))item=null;
       else if(item.hlsUrl){
         // An official attachment can omit its duration. Queue only its own
         // asset and require ENDLIST even in that case.
@@ -1143,7 +1150,7 @@ async function savePublicXCard(msg,sender,hasObservedFile=false,playingFile,scro
   }
   if(!item){
     const last=await confirm();
-    if(stalled && temporary && last?.ok && last.played){
+    if(stalled && !declared && temporary && last?.ok && last.played){
       const file=xPlayedCoverFile(last.played,msg.poster);
       const final=await confirm();
       if(!file || !final?.ok || final.played!==file.url)return changed;
@@ -1174,7 +1181,7 @@ async function savePublicXCard(msg,sender,hasObservedFile=false,playingFile,scro
   }
   const owner={documentId:sender.documentId,attemptId:msg.attemptId};
   let higherPlaying;
-  if(stalled && item.kind!=='hls' && item.width>0 && item.height>0){
+  if(stalled && !declared && item.kind!=='hls' && item.width>0 && item.height>0){
     const current=await confirm();
     if(!current?.ok)return changed;
     const file=current.played && xPlaybackFile(current.played,msg.poster);

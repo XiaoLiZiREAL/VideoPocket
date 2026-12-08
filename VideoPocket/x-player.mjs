@@ -48,6 +48,17 @@ export function xPlayedCoverFile(address,poster){
   return xPlaybackFile(address,poster);
 }
 
+// A preloaded declaration identifies the attachment only. The worker must get
+// the actual download URL independently from the clicked public post.
+export function xDeclaredSource(address,poster){
+  if(typeof address!=='string' || address.length>2048)return false;
+  const source=officialUrl(address,'video.twimg.com');
+  if(!source || source.hash || (source.search && !/^\?tag=\d{1,10}$/.test(source.search)))return false;
+  if(xPlayedCoverFile(address,poster))return true;
+  return /^\/(?:amplify_video|ext_tw_video)\/\d{1,22}\/(?:pu\/)?pl\/[\w-]+\.m3u8$/.test(source.pathname) &&
+    resourceAsset(address)===widgetPoster(poster)?.asset;
+}
+
 export function xPlayedCoverHls(proof,poster){
   const asset=widgetPoster(poster)?.asset;
   if(!asset || proof?.kind!=='played-hls' || !Number.isFinite(proof.duration) || proof.duration<=0 ||

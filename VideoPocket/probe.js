@@ -31,13 +31,14 @@
   const xResultPlayers=new Map();
   let xScroll=0;
   let xChoice,xChoiceTimer;
-  const forgetXChoice=()=>{clearTimeout(xChoiceTimer);xChoice=undefined;};
+  const forgetXChoice=()=>{clearTimeout(xChoiceTimer);xChoice?.loading?.declarations?.close();xChoice=undefined;};
   function rememberXChoice(video,stamp,loading){
     const prior=xChoice;
     if(prior?.loading && pendingClicks.has(video) && prior.video.deref()===video && prior.page===location.href &&
        prior.stamp.xPost===stamp.xPost && prior.stamp.ordinal===stamp.ordinal && prior.stamp.poster===stamp.poster &&
        prior.loading.article===video.closest('article') && prior.loading.shell===(video.closest(xPlayerArea) || video.closest('article')))return prior;
     forgetXChoice();
+    if(loading)loading.declarations=watchXPostPlayback(video);
     const choice={video:new WeakRef(video),stamp,page:location.href,at:performance.now(),loading};
     xChoice=choice;xChoiceTimer=setTimeout(forgetXChoice,30000);return choice;
   }
@@ -674,10 +675,31 @@
       !v.srcObject && !v.error && v.readyState===0 && !v.videoWidth;
   }
 
-  // Start observing only after the four-second wait proved this player had
-  // never declared a source. Allow its first, single media declaration to load.
-  function watchXPostPlayback(v,sameTarget){
-    let owner,assigned=false,invalid=false,closed=false;
+  function singleXSource(v){
+    const children=v.querySelectorAll('source[src]');
+    return v.hasAttribute('src') ? (children.length?null:v) :
+      children.length===1 && children[0].parentElement===v ? children[0] : null;
+  }
+  function currentXSource(v,owner){
+    if(!owner || v.error || singleXSource(v)!==owner)return '';
+    const url=owner.src;
+    if(!url?.startsWith('https://video.twimg.com/') || !/\.(?:mp4|m3u8)(?:\?|$)/i.test(url) ||
+       (v.currentSrc && v.currentSrc!==url))return '';
+    if(owner!==v){
+      if(owner.media && !matchMedia(owner.media).matches)return '';
+      const type=owner.getAttribute('type')?.trim() || '';
+      const mime=type.split(';',1)[0].trim().toLowerCase();
+      if(type && (/\.mp4(?:\?|$)/i.test(url) ? mime!=='video/mp4' || (/;\s*codecs\s*=/i.test(type) && !v.canPlayType(type)) :
+          !['application/vnd.apple.mpegurl','application/x-mpegurl'].includes(mime)))return '';
+    }
+    return url;
+  }
+  // Track the original source node from the selection, even before a toolbar
+  // click. Reading a declaration does not mean the video has played.
+  function watchXPostPlayback(v){
+    let owner=singleXSource(v),assigned=!!owner,invalid=!owner && !hasNoXPlayerSource(v),closed=false;
+    const events=new AbortController();
+    for(const type of ['encrypted','abort','error'])v.addEventListener(type,()=>{invalid=true;},{signal:events.signal});
     function claim(n){
       if(owner && owner!==n)invalid=true;
       owner=n;
@@ -685,6 +707,10 @@
     function changes(records){
       for(const r of records){
         if(r.type==='attributes' && (r.target===v || r.target.localName==='source')){
+          if(r.attributeName==='type' || r.attributeName==='media'){
+            if(r.target===owner && r.target!==v)invalid=true;
+            continue;
+          }
           if(assigned || r.oldValue!==null || !r.target.hasAttribute('src'))invalid=true;
           assigned=true;claim(r.target);
         }
@@ -700,26 +726,26 @@
       }
     }
     const observer=new MutationObserver(changes);
-    observer.observe(v,{subtree:true,childList:true,attributes:true,attributeFilter:['src'],attributeOldValue:true});
-    const read=async()=>{
+    observer.observe(v,{subtree:true,childList:true,attributes:true,attributeFilter:['src','type','media'],attributeOldValue:true});
+    const current=()=>{
+      changes(observer.takeRecords());
+      const url=!closed && !invalid && currentXSource(v,owner);
+      return url?{owner,url}:null;
+    };
+    const read=async(sameTarget)=>{
       const deadline=performance.now()+2500;
       for(;;){
-        changes(observer.takeRecords());
-        if(closed || invalid || performance.now()>=deadline || !sameTarget() || v.error || !owner)return '';
-        const children=v.querySelectorAll('source[src]');
-        if(owner===v ? children.length || !v.hasAttribute('src') :
-          v.hasAttribute('src') || children.length!==1 || children[0]!==owner || owner.parentElement!==v)return '';
-        const src=owner.src;
-        if(!src?.startsWith('https://video.twimg.com/') || !/\.mp4(?:\?|$)/i.test(src) ||
-           (v.currentSrc && src!==v.currentSrc))return '';
+        const src=current()?.url;
+        if(!src || !/\.mp4(?:\?|$)/i.test(src) || performance.now()>=deadline || !sameTarget())return '';
         if(v.currentSrc===src && v.readyState>=2 && v.videoWidth && v.videoHeight && !movingTimeline(v))return src;
         await new Promise(ok=>setTimeout(ok,60));
       }
     };
-    return {read,close(){closed=true;observer.disconnect();}};
+    return {read,current,pristine(){changes(observer.takeRecords());return !closed && !invalid && !owner;},
+      close(){closed=true;events.abort();observer.disconnect();}};
   }
 
-  async function saveStalledXPost(v,target,confirm,sameTarget){
+  async function saveStalledXPost(v,target,confirm,sameTarget,declared){
     const choice=xChoice;
     if(!confirm() || !choice || choice.video.deref()!==v)return {error:'视频已切换，请重新点选。'};
     // An explicit request survives its original 30-second selection timer.
@@ -727,10 +753,9 @@
     clearTimeout(xChoiceTimer);choice.checkingPost=true;
     const stamp=sourceStamp(v);stamp.xPost=target.stamp.xPost;stamp.ordinal=target.stamp.ordinal;
     if(v===activeVideo)showMessage('正在从 X 原帖查找这段视频…');
-    const playback=watchXPostPlayback(v,sameTarget);
-    try{return await saveBoundVideo(v,'',null,stamp,stamp.xPost,false,confirm,playback.read);}
+    try{return await saveBoundVideo(v,declared?.url || '',null,stamp,stamp.xPost,false,confirm,
+      ()=>target.declarations.read(sameTarget),declared);}
     finally{
-      playback.close();
       delete choice.checkingPost;
       if(xChoice===choice){
         const left=30000-(performance.now()-choice.at);
@@ -743,18 +768,9 @@
     const deadline=performance.now()+4000, guard=new AbortController();
     let replaced=false,loads=0,seenSource=v.currentSrc || target.stamp.url;
     let sourceWasPresent=target.sourceWasPresent || !hasNoXPlayerSource(v);
-    const observeDeclarations=records=>{
-      for(const r of records){
-        if(r.type==='attributes' && (r.target===v || r.target.localName==='source'))sourceWasPresent=true;
-        if(r.type==='childList' && [...r.addedNodes,...r.removedNodes].some(n=>
-          n.nodeType===1 && (n.matches('source[src]') || n.querySelector('source[src]'))))sourceWasPresent=true;
-      }
-    };
-    const observer=new MutationObserver(observeDeclarations);
-    observer.observe(v,{attributes:true,attributeFilter:['src'],childList:true,subtree:true});
     const empty=()=>{
-      observeDeclarations(observer.takeRecords());
-      return !sourceWasPresent && !loads && !seenSource && !target.stamp.url && hasNoXPlayerSource(v);
+      return !sourceWasPresent && !loads && !seenSource && !target.stamp.url && hasNoXPlayerSource(v) &&
+        target.declarations.pristine();
     };
     const listen=(name,fn)=>v.addEventListener(name,fn,{signal:guard.signal});
     listen('loadstart',e=>{if(e.isTrusted && ++loads>1)replaced=true;});
@@ -768,7 +784,19 @@
       for(;;){
         if(!sameTarget())return stale;
         if(!hasNoXPlayerSource(v))sourceWasPresent=true;
-        if(performance.now()>=deadline){
+        const expired=performance.now()>=deadline;
+        if((expired || v.preload==='none') && v.readyState<2 && !v.videoWidth){
+          const declared=target.declarations.current();
+          if(declared && (!target.stamp.url || target.stamp.url===declared.url)){
+            const confirm=()=>{
+              const now=target.declarations.current();
+              return now?.owner===declared.owner && now.url===declared.url && sameTarget() && v.duration!==Infinity &&
+                !(v.seekable?.length && v.seekable.start(0)>1) && (v.readyState<2 || !!v.videoWidth && !movingTimeline(v));
+            };
+            return await saveStalledXPost(v,target,confirm,sameTarget,declared);
+          }
+        }
+        if(expired){
           if(empty())return await saveStalledXPost(v,target,()=>sameTarget() && empty(),sameTarget);
           return {error:'刚点的视频还没加载好，请播放后再点下载。'};
         }
@@ -782,7 +810,7 @@
         }
         await new Promise(ok=>setTimeout(ok,100));
       }
-    }finally{guard.abort();observer.disconnect();}
+    }finally{guard.abort();}
   }
 
   chrome.runtime.onMessage.addListener((message, sender, respond) => {
@@ -831,7 +859,10 @@
         respond({error:protectedVideo(video)?'这个播放器已启用内容保护。':'这段视频正在处理，请稍候。'});return;
       }
       pendingClicks.add(video);const stamp=sourceStamp(video);stamp.xPost=xPostForVideo(video);stamp.ordinal=xHint(video,stamp.xPost).ordinal;
-      saveBoundVideo(video,stamp.url,stamp.stream,stamp,stamp.xPost).then(r=>respond(r || {error:'播放器已切换，请再点一次。'}),e=>respond({error:e.message})).finally(()=>pendingClicks.delete(video));
+      const loading=xLoadingTarget(video,stamp);
+      const choiceAtClick=loading && rememberXChoice(video,stamp,loading);
+      (loading?saveLoadingX(video,choiceAtClick.loading,()=>xChoice===choiceAtClick):saveBoundVideo(video,stamp.url,stamp.stream,stamp,stamp.xPost))
+        .then(r=>respond(r || {error:'播放器已切换，请再点一次。'}),e=>respond({error:e.message})).finally(()=>pendingClicks.delete(video));
       return true;
     }
     if(message?.type==='VP_X_FILE_RESULT'){
@@ -899,6 +930,11 @@
       const belongs=()=>attempt && attempt===downloadAttempts.get(video) && attempt.id===message.attemptId && attempt.page===location.href &&
         stamp.xPost===message.xPost && stamp.ordinal===message.ordinal && stamp.poster.split(/[?#]/,1)[0]===message.poster && !!attempt.confirmStalled;
       if(!belongs()){respond({ok:false});return;}
+      if(attempt.stalled?.declared){
+        const {url}=attempt.stalled.declared;
+        respond(attempt.confirmStalled() && message.declaredSrc===url?{ok:true,declared:url}:{ok:false});return;
+      }
+      if(message.declaredSrc!=null){respond({ok:false});return;}
       if(attempt.confirmStalled()){respond({ok:true});return;}
       attempt.readPlayback().then(played=>respond(played && belongs()?{ok:true,played}:{ok:false}),()=>respond({ok:false}));
       return true;
@@ -1003,6 +1039,10 @@
     if(!v.isConnected || stalled.page!==location.href || v.closest('article')!==stalled.article ||
        (v.closest(xPlayerArea) || stalled.article)!==stalled.shell || v.srcObject || protectedVideo(v) ||
        playerPoster(v)!==stamp.poster || xPostForVideo(v)!==stamp.xPost || xHint(v,stamp.xPost).ordinal!==stamp.ordinal)return false;
+    if(stalled.declared){
+      const {owner,url}=stalled.declared;
+      return currentXSource(v,owner)===url;
+    }
     if(sameVideo(v,stamp))return hasNoXPlayerSource(v);
     if(!stalled.asset || !v.currentSrc || v.error)return false;
     const src=v.currentSrc.split(/[?#]/,1)[0];
@@ -1226,7 +1266,7 @@
       const choice=isXFullscreenPage && rememberXChoice(video,stamp,loading);
       if(loading){
         showMessage('正在等这条视频加载…');
-        const r=await saveLoadingX(video,loading,()=>xChoice===choice);
+        const r=await saveLoadingX(video,choice.loading,()=>xChoice===choice);
         if(activeVideo===video && (r?.error || r?.playerChanged))showMessage(r.error || r.message);
       }else await saveBoundVideo(video,source,stream,stamp,clickedPost);
     } catch (error) {
@@ -1269,7 +1309,7 @@
       area.querySelectorAll('img').length===1 && area.querySelector('img')===thumb && thumb.src===c.thumbSrc && thumb.srcset===c.thumbSet &&
       (thumb.currentSrc || thumb.src).split(/[?#]/,1)[0]===m.poster);
   }
-  async function saveBoundVideo(video,source,stream,stamp,clickedPost,waitedX=false,confirmStalled,readPlayback){
+  async function saveBoundVideo(video,source,stream,stamp,clickedPost,waitedX=false,confirmStalled,readPlayback,declared){
       const previous=downloadAttempts.get(video);
       if(isXFilePage && Number.isInteger(previous?.downloadId) && previous.page===location.href && matchesSave(video,previous.stamp,previous.stalled)){
         const running=await globalThis.videoPocketActiveXFile(previous.downloadId,previous.id);
@@ -1279,7 +1319,7 @@
       const attempt = {id:localId(),stamp,confirmStalled,readPlayback};
       if(confirmStalled){
         const article=video.closest('article');
-        attempt.stalled={article,shell:video.closest(xPlayerArea) || article,page:location.href};
+        attempt.stalled={article,shell:video.closest(xPlayerArea) || article,page:location.href,declared};
       }
       if(isXFilePage)attempt.page=location.href;
       if(isXFullscreenPage){
@@ -1301,7 +1341,7 @@
       try{
         if(confirmStalled){
           if(!confirmStalled())return {error:'视频已切换，请重新点选。'};
-          response=await chrome.runtime.sendMessage({type:'PAGE_X_STALLED_POST',attemptId:attempt.id,...binding});
+          response=await chrome.runtime.sendMessage({type:'PAGE_X_STALLED_POST',attemptId:attempt.id,...binding,...(declared && {declaredSrc:declared.url})});
         }else{
           let url=explicitUrl(video);
           if(!url){
