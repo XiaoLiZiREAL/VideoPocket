@@ -119,6 +119,70 @@
     return !!anchor && !anchor.username && !anchor.password && ['https://x.com','https://twitter.com'].includes(anchor.origin) &&
       new RegExp('^/(?:[a-zA-Z0-9_]{1,15}|i/web)/status/'+id+'/?$').test(anchor.pathname);
   }
+  // A widget may replace its cover with a decoded MediaSource. Retain the
+  // exact clicked element and article while ordinary playback matching runs.
+  const playerAttempts=new Map();
+  function playingAttachment(video,stillPlaying){
+    if(hidden || !source || !samePost() || !stillPlaying() || !video.isConnected || video.srcObject || video.mediaKeys ||
+       video.error || video.readyState<2 || !video.videoWidth || !video.currentSrc.startsWith('blob:'+location.origin+'/') ||
+       video.closest('[hidden],[inert],[aria-hidden="true"]') || !visible(video))return;
+    const area=video.closest('[data-testid="videoComponent"]'),article=video.closest('article');
+    if(!area || !article || area.closest('article')!==article || article.parentElement?.closest('article') ||
+       area.querySelectorAll('video').length!==1 || area.querySelector('article'))return;
+    const times=[...article.querySelectorAll('a[href] time')].filter(t=>t.closest('article')===article);
+    const link=times.length===1 && times[0].closest('a');
+    if(!officialPost(link,postId))return;
+    const key=posterKey(video.poster);
+    const matches=key?items.filter(i=>posterKey(i.poster)===key):[];
+    const sole=!video.poster && items.length===1 && items[0].soleAttachment &&
+      !article.querySelector('article') && article.querySelectorAll('video').length===1 &&
+      article.querySelectorAll('[data-testid="videoComponent"]').length===1 && items[0].soleDuration>0 &&
+      Math.abs(video.duration-items[0].soleDuration)<=Math.min(2,Math.max(.25,items[0].soleDuration*.01));
+    const item=sole?items[0]:matches.length===1?matches[0]:null;
+    if(!item || item.quoteId)return;
+    return {area,article,link,item,sole};
+  }
+  globalThis.videoPocketWidgetPlayer=(video,attemptId,stillPlaying)=>{
+    const initial=playingAttachment(video,stillPlaying);
+    if(!initial)return;
+    const {item,sole}=initial,key=cardKey(item),address=source;
+    function current(){
+      const next=playingAttachment(video,stillPlaying);
+      return !!next && next.area===initial.area && next.article===initial.article && next.link===initial.link &&
+        next.item===item && next.sole===sole && source===address;
+    }
+    return async()=>{
+      const stale={ok:false,playerChanged:true,message:'视频已切换，请在想保存的画面上再点一次。'};
+      if(!current())return stale;
+      const record=transfers.get(key) || {};transfers.set(key,record);
+      if(record.pending)return {ok:false,error:'这段视频正在核对中，请稍后再试。'};
+      if(record.job)return record.job;
+      record.pending=true;
+      try{
+        if(Number.isInteger(record.downloadId)){
+          const running=await globalThis.videoPocketActiveXFile(record.downloadId,record.latestId);
+          if(!current())return stale;
+          if(running)return running;
+        }
+        record.latestId=attemptId;record.result=null;record.downloadId=null;
+        playerAttempts.set(attemptId,m=>current() && m.index===item.index && m.mediaId===item.mediaId &&
+          m.poster===item.poster && m.promoRole===item.promoRole && m.quoteId===undefined);
+        const result=await chrome.runtime.sendMessage({type:'PAGE_X_WIDGET_SAVE',source:address,index:item.index,
+          mediaId:item.mediaId,poster:item.poster,attemptId,...(sole && {soleAttachment:true,soleDuration:item.soleDuration}),
+          ...(item.promoRole && {promoRole:item.promoRole})});
+        if(!result?.ok || !(Number.isInteger(result.id) || result.jobId))throw Error(result?.error || '下载未开始，请重试。');
+        if(!record.result){
+          if(Number.isInteger(result.id))record.downloadId=result.id;
+          if(result.jobId)record.job=result;
+        }
+        return result;
+      }catch(error){
+        if(!current())return stale;
+        if(!record.result){record.result=error.message;record.failed=true;}
+        return {ok:false,error:error.message};
+      }finally{playerAttempts.delete(attemptId);record.pending=false;controls.get(key)?.paint();}
+    };
+  };
   function currentCards() {
     const cards = new Map();
     if (hidden || !source || new URL(location.href).searchParams.get('id') !== postId) return cards;
@@ -368,6 +432,8 @@
         return true;
       }
     } else if (message?.type === 'VP_X_WIDGET_CONFIRM') {
+      const playing=playerAttempts.get(message.attemptId);
+      if(playing){respond({ok:playing(message)});return;}
       const card = currentCards().get(cardKey(message));
       const state = controls.get(cardKey(message));
       respond({ok:!!state?.attemptId && state.attemptId === message.attemptId && stillOnCard(state, card) &&

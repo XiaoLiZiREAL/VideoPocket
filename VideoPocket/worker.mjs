@@ -1080,7 +1080,7 @@ async function handleXWidget(msg, sender) {
   if (!documentId || !Number.isInteger(frameId) || !Number.isInteger(tab?.id)) throw new Error('这张 X 视频卡片已关闭。');
   if (msg.type === 'PAGE_X_WIDGET_LIST') {
     const items = await readXWidgetItems(sender.url, msg.source, msg.retry === true);
-    return {ok:true, items:items.map(({index,mediaId,poster,label,detail,soleAttachment,linkedCover,pollVideo,textVideoCard,quoteId,promoRole,duration}) => ({index,mediaId,poster,label,detail,...(promoRole && {promoRole,duration}),...(quoteId && {quoteId}),...(soleAttachment && {soleAttachment:true}),...(linkedCover && {linkedCover:true}),...(pollVideo && {pollVideo:true}),...(textVideoCard && {textVideoCard:true})}))};
+    return {ok:true, items:items.map(({index,mediaId,poster,label,detail,soleAttachment,soleDuration,linkedCover,pollVideo,textVideoCard,quoteId,promoRole,duration}) => ({index,mediaId,poster,label,detail,...(promoRole && {promoRole,duration}),...(quoteId && {quoteId}),...(soleAttachment && {soleAttachment:true}),...(soleDuration && {soleDuration}),...(linkedCover && {linkedCover:true}),...(pollVideo && {pollVideo:true}),...(textVideoCard && {textVideoCard:true})}))};
   }
   if (!Number.isSafeInteger(msg.index) || msg.index < 0 || (msg.quoteId!==undefined && (typeof msg.quoteId!=='string' || !/^\d{1,22}$/.test(msg.quoteId))) || !/^[0-9a-f]{32}$/.test(msg.attemptId || '') ||
       typeof msg.mediaId !== 'string' || typeof msg.poster !== 'string') throw new Error('请再点一次想下载的视频。');
@@ -1096,7 +1096,8 @@ async function handleXWidget(msg, sender) {
     };
     const items=await readOnXClick(()=>readXWidgetItems(sender.url,msg.source,true),confirm);
     const item=items.find(i=>i.quoteId===msg.quoteId && i.index===msg.index && i.mediaId===msg.mediaId && i.poster===msg.poster);
-    if(!item || item.promoRole!==msg.promoRole || (msg.soleAttachment && !item.soleAttachment) || (msg.pollVideo && !item.pollVideo) ||
+    if(!item || item.promoRole!==msg.promoRole || (msg.soleAttachment && !item.soleAttachment) ||
+       (msg.soleDuration!==undefined && (!msg.soleAttachment || msg.soleDuration!==item.soleDuration)) || (msg.pollVideo && !item.pollVideo) ||
        (msg.textVideoCard && !item.textVideoCard))throw Error('这段视频已变化，请刷新页面后重试。');
     const higher=await inspectXQuality(item);
     return await downloadXItem(tab.id,item,{documentId,attemptId:msg.attemptId},false,undefined,higher,confirm);
@@ -1575,7 +1576,9 @@ async function handlePage(msg, sender) {
       return {ok:true,id,message:'已开始下载这段视频的 MP4。'};
     }
   }
-  if(clicked && isXPlayerFrame(sender.url))return {ok:false,error:media.protected?'这个播放器已启用内容保护。':'没能确认你点的这条视频。请让这段视频播放一下，再点下载。'};
+  if(clicked && isXPlayerFrame(sender.url))return {ok:false,
+    ...(!media.protected && /^https:\/\/platform\.(?:x|twitter)\.com\/embed\/Tweet\.html\?/.test(sender.url) && {widgetLookup:true}),
+    error:media.protected?'这个播放器已启用内容保护。':'没能确认你点的这条视频。请让这段视频播放一下，再点下载。'};
   if (media.protected && !media.items.length) return {ok: true, message: "播放器已启用内容保护，请使用网站的离线入口。"};
   if (clicked && !media.protected && !media.items.length) {
     return {ok:true, offerPlayerRecording:true, message:"点工具栏里的「视频口袋」，可以录制当前标签页。"};

@@ -273,8 +273,11 @@ export async function readXWidgetItems(frameUrl, source, revalidate = false) {
   if(post?.[cardPost]===true && post.mediaDetails.length===1 && items.length===1)items[0].linkedCover=true;
   if(post?.[cardPost]==='poll' && !post.quoted_tweet && items.length===1)items[0].pollVideo=true;
   if(post?.[cardPost]==='legacy-video' && !post.quoted_tweet && items.length===1)items[0].textVideoCard=true;
-  if(!post?.quoted_tweet && post?.mediaDetails?.length===1 && items.length===1)
+  if(!post?.quoted_tweet && post?.mediaDetails?.length===1 && items.length===1){
     items[0].soleAttachment=true;
+    const millis=post.mediaDetails[0].video_info?.duration_millis;
+    if(Number.isSafeInteger(millis) && millis>0)items[0].soleDuration=millis/1000;
+  }
   if(includeQuote){
     for(const item of describeVideos(quote,quoteId,onlyVideo)){
       if(item.poster)items.push({...item,quoteId,label:'引用帖 '+item.label});

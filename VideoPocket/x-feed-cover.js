@@ -59,10 +59,12 @@
     return ids;
   }
   function scrolledAway(t){
-    if(!t.clickThumb || t.clickScroll===scrollCount || t.page!==location.href || Date.now()-t.at>90000 ||
-       t.article.isConnected!==false || t.img.isConnected || t.clickThumb.isConnected ||
-       t.img.closest('article')!==t.article || t.clickThumb.closest('article')!==t.article ||
-       t.clickThumb.src!==t.src || t.clickThumb.srcset!==t.srcset || poster(t.clickThumb)!==t.poster)return false;
+    if(t.clickScroll===scrollCount || t.page!==location.href || Date.now()-t.at>90000 ||
+       t.article.isConnected!==false || t.img.isConnected || t.img.closest('article')!==t.article)return false;
+    if(t.clickThumb){
+      if(t.clickThumb.isConnected || t.clickThumb.closest('article')!==t.article || t.clickThumb.src!==t.src ||
+         t.clickThumb.srcset!==t.srcset || poster(t.clickThumb)!==t.poster)return false;
+    }else if(t.img!==t.area || !t.css?.valid())return false;
     if(t.thumb && (t.img.parentElement!==t.thumb.parentElement || t.img.closest('a[href]')!==t.anchor ||
        t.img.style.backgroundImage!==t.paint))return false;
     if(t.ordinal && (t.img.href!==t.href || t.img.querySelectorAll('img').length!==1 || t.img.querySelector('img')!==t.clickThumb))return false;
@@ -176,6 +178,7 @@
   }
   function remove(){clearTimeout(hideTimer);if(coverFrame)cancelAnimationFrame(coverFrame);coverFrame=0;epoch++;shown=null;host?.remove();host=null;button=null;}
   function later(){if(!host)return;clearTimeout(hideTimer);hideTimer=setTimeout(remove,210);}
+  function closeClick(t){t.mount?.close();t.css?.close();t.mount=t.css=null;}
   async function saveTarget(target){
     if(!same(target,identify(target.img)))return {error:'视频已切换，请重新下载。'};
     if([...requests.values()].some(p=>key(p)===key(target)))return {error:'这段视频正在处理，请稍候。'};
@@ -183,6 +186,8 @@
     const clickThumb=target.thumb || (target.img instanceof HTMLImageElement?target.img:target.ordinal && target.img.querySelector('img'));
     const pending={...target,clickThumb,src:clickThumb?.src,srcset:clickThumb?.srcset,href:target.img.href,
       paint:target.img.style?.backgroundImage,clickScroll:scrollCount,page:location.href,at:Date.now()};
+    if(!clickThumb && target.img===target.area && !target.ordinal)
+      pending.css=globalThis.videoPocketCssReceipt?.(target.area,null,target.poster);
     pending.mount=watchMount(pending);requests.set(id,pending);
     if(epoch===v){button.disabled=true;button.textContent='正在查找…';}
     const k=key(target),previous=receipts.get(k),record={id};
@@ -202,7 +207,7 @@
       if(epoch===v && !paintResult(record))button.textContent=reply?.queued?'已排队':record.accepted?'已开始下载':reply?.playerChanged?'视频已切换，请重新点选':'请播放后重试';
       return reply || {error:'下载没有开始，请稍后再试。'};
     }catch{if(epoch===v)button.textContent='请播放后重试';return {error:'下载没有开始，请稍后再试。'};}
-    finally{pending.mount?.close();requests.delete(id);if(epoch===v){button.disabled=!!record.accepted && !record.failed;clearTimeout(hideTimer);hideTimer=setTimeout(remove,1800);}}
+    finally{closeClick(pending);requests.delete(id);if(epoch===v){button.disabled=!!record.accepted && !record.failed;clearTimeout(hideTimer);hideTimer=setTimeout(remove,1800);}}
   }
   // Called only from the authenticated popup handler in the same isolated world.
   globalThis.videoPocketToolbarCover=(message,hasPausedPlayer)=>{
@@ -305,7 +310,7 @@
     if(host)remove();
     refreshAtPointer();
   },{capture:true,passive:true});
-  addEventListener('resize',remove);addEventListener('pagehide',()=>{pointer=null;for(const t of requests.values())t.mount?.close();requests.clear();receipts.clear();remove();});
+  addEventListener('resize',remove);addEventListener('pagehide',()=>{pointer=null;for(const t of requests.values())closeClick(t);requests.clear();receipts.clear();remove();});
   chrome.runtime.onMessage.addListener((m,_s,reply)=>{
     if(m?.type==='VP_X_FILE_RESULT' && _s?.id===chrome.runtime.id){
       for(const [k,r] of receipts)if(r.id===m.attemptId){
