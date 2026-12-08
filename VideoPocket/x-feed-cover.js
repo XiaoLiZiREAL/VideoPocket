@@ -323,6 +323,14 @@
     if(m?.type!=='VP_CONFIRM_X_COVER')return;
     const target=requests.get(m.attemptId);
     const matches=!!target && target.xPost===m.xPost && target.poster===m.poster && target.ordinal===m.ordinal && target.page===location.href;
+    if(m.mountedFile===true){
+      const v=matches && target.mount?.player();
+      const file=v && target.mount.valid() && !v.paused && v.readyState>=2 && v.videoWidth>0 &&
+        v.currentTime>0 && v.duration>0 && Number.isFinite(v.duration) && v.played?.length>0 &&
+        v.played.end(0)>v.played.start(0) && v.currentSrc && (!v.src || v.src===v.currentSrc) &&
+        globalThis.videoPocketPlayedCover?.(target)===v.currentSrc && v.currentSrc;
+      reply(file?{mountedFile:file}:{ok:false});return;
+    }
     if(matches && target.mount?.player()){
       reply(target.mount.valid()?{ok:false,mountedPlayer:true}:{ok:false});return;
     }

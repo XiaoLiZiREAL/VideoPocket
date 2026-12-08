@@ -1276,6 +1276,22 @@ async function savePublicXCard(msg,sender,hasObservedFile=false,playingFile,scro
         {documentId:sender.documentId,attemptId:msg.attemptId});
       return {ok:true,id,width:direct.width,height:direct.height,message:'正在保存刚才播放的 '+size+' MP4。'};
     }
+    if(msg.type==='PAGE_X_FEED_COVER' && temporary && unavailableRead && last?.mountedPlayer===true){
+      // A mount alone is enough only for an official metadata match. For a
+      // temporary read failure, require this same click's actual new playback.
+      const read=async()=>{
+        const r=await chrome.tabs.sendMessage(tabId,{type:'VP_CONFIRM_X_COVER',mountedFile:true,
+          xPost:msg.xPost,poster:msg.poster,ordinal:msg.ordinal,attemptId:msg.attemptId},{documentId:sender.documentId}).catch(()=>null);
+        return r && Object.keys(r).length===1 && xPlayedCoverFile(r.mountedFile,msg.poster);
+      };
+      const file=await read();
+      if(file && (await read())?.url===file.url){
+        const title='X '+msg.xPost+(numbered?' 附件 '+msg.ordinal:' · '+poster.asset.split('/')[1]);
+        const warning='原帖信息暂时不可用，已选用这段视频当前播放的 MP4。';
+        const id=await browserDownload(tabId,file.url,title,'mp4',false,undefined,warning,{documentId:sender.documentId,attemptId:msg.attemptId});
+        return {ok:true,id,...(!file.animated && {width:file.width,height:file.height}),message:warning};
+      }
+    }
     if(!last?.ok)return changed;
     if(msg.type==='PAGE_X_FEED_COVER' && unavailableRead)return {ok:false,temporary:true,error:'X 暂时没有返回视频信息，稍后可以直接点「重试下载」。'};
     return;
