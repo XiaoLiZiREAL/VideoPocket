@@ -1095,14 +1095,29 @@ async function savePublicXCard(msg,sender,hasObservedFile=false,playingFile,scro
   const sole=!stalled && msg.type!=='PAGE_X_FEED_COVER' && msg.solePlayer===true && msg.poster==='';
   if(!poster && !sole && !(numbered && msg.poster===''))return;
   const tabId=sender.tab.id;
+  const pausedWait=msg.waitedX===true && msg.waitedPaused===true &&
+    (msg.type==='PAGE_SAVE' || msg.type==='PAGE_SAVE_CURRENT');
+  let stalledOffscreen=false;
   const confirm=()=>chrome.tabs.sendMessage(tabId,{type:stalled?'VP_CONFIRM_X_STALLED':msg.type==='PAGE_X_FEED_COVER'?'VP_CONFIRM_X_COVER':'VP_CONFIRM_PLAYER',xPost:msg.xPost,
     attemptId:msg.attemptId,playerSrc:msg.playerSrc,poster:msg.poster,ordinal:msg.ordinal,...(declared && {declaredSrc:msg.declaredSrc}),...(sole && {solePlayer:true})},{documentId:sender.documentId})
-    .then(r=>declared ? {ok:!!r?.ok && r.declared===msg.declaredSrc && !r.played} :
-      stalled && r?.ok && (r.declared || r.played && !xPlayedCoverFile(r.played,msg.poster))?{ok:false}:r).catch(()=>null);
+    .then(r=>{
+      if(!stalled && !pausedWait)return r;
+      if(r?.scrolledStalled===true){
+        if(r.ok!==false || Object.keys(r).length!==2)return {ok:false};
+        stalledOffscreen=true;
+      }else{
+        if(!r?.ok)return {ok:false};
+        if(declared && (r.declared!==msg.declaredSrc || r.played))return {ok:false};
+        if(stalled && !declared && (r.declared || r.played && !xPlayedCoverFile(r.played,msg.poster)))return {ok:false};
+      }
+      // Once this click leaves the screen, it can finish only from official
+      // post metadata, even if the same player later comes back into view.
+      return stalledOffscreen?{ok:false,scrolledStalled:true}:r;
+    }).catch(()=>null);
   const changed={ok:true,playerChanged:true,message:'帖子或视频已切换，请在想保存的画面上再点一次。'};
   // After scrolling, only the original public attachment or the exact
   // file or verified playlist bound to this player at click time may be saved.
-  const removed=r=>!stalled && !!poster?.asset && (msg.type==='PAGE_X_FEED_COVER'?r?.scrolledAway===true:r?.scrolledPlayer===true);
+  const removed=r=>!!poster?.asset && (stalled || pausedWait?r?.scrolledStalled===true:msg.type==='PAGE_X_FEED_COVER'?r?.scrolledAway===true:r?.scrolledPlayer===true);
   const lookupConfirm=async()=>{const r=await confirm();return {ok:!!r?.ok || removed(r)};};
   const first=await confirm();if((scrolledOnly || !first?.ok) && !removed(first))return changed;
   const preview=msg.type==='PAGE_X_FEED_COVER' && xPlayedCoverFile(first.played,msg.poster);
@@ -1188,7 +1203,7 @@ async function savePublicXCard(msg,sender,hasObservedFile=false,playingFile,scro
         queueAsset:played.asset,owner:{documentId:sender.documentId,attemptId:msg.attemptId},linkScope:sender.tab.incognito?'private':'normal'});
       return {ok:true,...saved,message:saved.queued?'已排队，前一条保存后会自动下载。':'正在保存刚才播放的分段视频。'};
     }
-    if(temporary && direct && removed(last)){
+    if(temporary && direct && !pausedWait && removed(last)){
       const size=direct.width+'×'+direct.height,title='X '+msg.xPost+(numbered?' 第 '+msg.ordinal+' 段':'');
       const id=await browserDownload(tabId,direct.url,title,'mp4',false,undefined,'帖子信息暂时不可用，保存的是刚才播放的 '+size+' MP4。',
         {documentId:sender.documentId,attemptId:msg.attemptId});
@@ -1202,8 +1217,8 @@ async function savePublicXCard(msg,sender,hasObservedFile=false,playingFile,scro
   let higherPlaying;
   if(stalled && !declared && item.kind!=='hls' && item.width>0 && item.height>0){
     const current=await confirm();
-    if(!current?.ok)return changed;
-    const file=current.played && xPlaybackFile(current.played,msg.poster);
+    if(!current?.ok && !removed(current))return changed;
+    const file=current?.ok && current.played && xPlaybackFile(current.played,msg.poster);
     if(file && file.pixels>item.width*item.height && xPlaybackFile(item.url,msg.poster)){
       item=withXPlaybackFile(item,file);higherPlaying=file.url;
     }
@@ -1212,15 +1227,16 @@ async function savePublicXCard(msg,sender,hasObservedFile=false,playingFile,scro
     const current=await confirm();
     if(higherPlaying)return {ok:!!current?.ok && current.played===higherPlaying};
     if(usePreview)return {ok:!!current?.ok && current.played===preview.url};
-    const fromPost=official?.postId===msg.xPost || (!numbered && official?.parentPostId===msg.xPost);
+    const fromPost=official?.postId===msg.xPost || (!stalled && !pausedWait && !numbered && official?.parentPostId===msg.xPost);
     return {ok:!!current?.ok || (removed(current) && item.url===official?.url && fromPost &&
       widgetPoster(item.poster)?.key===poster.key && (!numbered || item.index===msg.ordinal-1))};
   };
-  const result=await downloadXItem(tabId,item,owner,false,undefined,await inspectXQuality(item),confirmFile);
-  if(stalled && (Number.isInteger(result?.id) || result?.jobId))return {...result,stalledAsset:poster.asset};
+  let result=await downloadXItem(tabId,item,owner,false,undefined,await inspectXQuality(item),confirmFile);
   if(result?.playerChanged && !usePreview && official && official.url!==item.url && removed(await confirm())){
-    item=official;return downloadXItem(tabId,item,owner,false,undefined,await inspectXQuality(item),confirmFile);
+    item=official;higherPlaying=undefined;
+    result=await downloadXItem(tabId,item,owner,false,undefined,await inspectXQuality(item),confirmFile);
   }
+  if(stalled && (Number.isInteger(result?.id) || result?.jobId))return {...result,stalledAsset:poster.asset};
   return result;
 }
 
