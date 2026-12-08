@@ -19,7 +19,7 @@ import {findMangoPlayback,getMedia, installDiscovery, savePageBlob, setCaptureHu
 import {matchMangoFragment} from "./hls.mjs";
 import {resolveBiliShare} from './bili-share.mjs';
 import {biliPage,biliTargetMatches,getBiliMedia,readBiliPageRange,releaseBiliRead} from "./bili.mjs";
-import {isXPlayerFrame,widgetPoster,xProgressiveFile,xGifAsset,xPlaybackFile,xPlayedCoverFile,xPlayedCoverHls,xDeclaredSource,withXPlaybackFile,xQueuedAsset,xPlayingWidgetFile,xPlayingFeedPost,confirmPlayingXFile} from "./x-player.mjs";
+import {isXPlayerFrame,widgetPoster,xProgressiveFile,xGifAsset,xPlaybackFile,xPlayedCoverFile,xPlayedCoverHls,xDeclaredSource,withXPlaybackFile,xQueuedAsset,xPlayingWidgetFile,xPlayingFeedPost,confirmPlayingXFile,confirmScrolledXStream} from "./x-player.mjs";
 import {publicWidgetUrl,parseXPostLink, parseXUserLink, readXCardVideo, readXSolePlayerVideo, readXNumberedCard, readXPostLinkItems, readXWidgetItems, readOnXClick, saveWidgetPopupChoice, widgetPopupChoices} from "./x-widget-source.mjs";
 import {resolveTikTokFile,tikTokPostLink} from "./tiktok.mjs";
 import {bindBlueskyVideo, resolveBlueskyFile, blueskyPostLink, resolveBlueskyPost} from "./bsky.mjs";
@@ -1574,7 +1574,7 @@ async function handlePage(msg, sender) {
           const confirm=()=>chrome.tabs.sendMessage(tabId,{type:'VP_CONFIRM_PLAYER',playerSrc:msg.playerSrc,
             poster:selected.boundPoster,attemptId:msg.attemptId,...(feedPost && {xPost:feedPost,ordinal:msg.ordinal})},{documentId:sender.documentId}).catch(()=>null);
           if(feedPost && !(await confirm())?.ok)return scrolledOrChanged(selected.boundPoster);
-          let direct;
+          let direct,temporaryMetadata=false;
           try{
             const signal=AbortSignal.timeout(feedPost?9000:3500);
             // The feed has no widget source of its own. Only inspect an
@@ -1582,7 +1582,9 @@ async function handlePage(msg, sender) {
             if(feedPost)await ensureEngine();
             const source=feedPost?(await engine('publicXSource',{postId:feedPost,playingFeed:true})).source:embedSource;
             if(source){
-              const items=await readXWidgetItems(feedPost?publicWidgetUrl(feedPost):sender.url,source,true,signal);
+              let items;
+              try{items=await readXWidgetItems(feedPost?publicWidgetUrl(feedPost):sender.url,source,true,signal);}
+              catch(error){temporaryMetadata=error?.temporary===true || error?.name==='TimeoutError';throw error;}
               const file=xPlayingWidgetFile(items,selected,feedPost,msg.ordinal);
               if(file && await checkPlayingXFile(file,signal))direct=file;
             }
@@ -1591,7 +1593,9 @@ async function handlePage(msg, sender) {
             const stillSelected=async()=>({ok:confirmPlayingXFile(await confirm(),direct,selected,feedPost,msg.ordinal)});
             return downloadXItem(tabId,{...direct,queueAsset:asset,playbackTitle:selected.title},{documentId:sender.documentId,attemptId:msg.attemptId},false,undefined,null,stillSelected);
           }
-          if(!(await confirm())?.ok)return scrolledOrChanged(selected.boundPoster);
+          const final=await confirm();
+          if(!final?.ok && !(temporaryMetadata && feedPost && confirmScrolledXStream(final,sender,msg,selected)))
+            return scrolledOrChanged(selected.boundPoster);
         }
         const file=media.xObserved?.poster===selected.boundPoster && xPlaybackFile(media.xObserved.url,selected.boundPoster);
         const postId=sender.frameId===0 && /^\d{1,22}$/.test(msg.xPost || '') && msg.poster===selected.boundPoster ? msg.xPost : '';

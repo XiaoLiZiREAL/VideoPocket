@@ -116,6 +116,21 @@ export function confirmPlayingXFile(reply,file,selected,feedPost,ordinal){
     !!file && xPlayingWidgetFile([file],selected,feedPost,ordinal)===file;
 }
 
+// checkedMedia already matched this VOD to the player before the article
+// left the document. Require the original scroll receipt and the same master,
+// child playlist and video fragment before keeping that match off screen.
+export function confirmScrolledXStream(reply,sender,msg,selected){
+  if(reply?.ok!==false || reply.scrolledPlayer!==true || !xPlayingFeedPost(sender,msg,selected) ||
+      selected.inferred!==true || selected.ambiguous || selected.protected || selected.unavailable ||
+      !Array.isArray(selected.manifestEvidence))return false;
+  const urls=[...new Set(selected.manifestEvidence.map(e=>e?.url).filter(u=>typeof u==='string' && /\.(?:m3u8|m4s)(?:\?|$)/.test(u)))];
+  const stream=xPlayedCoverHls({kind:'played-hls',duration:selected.mediaDuration,urls},msg.poster);
+  if(!stream || stream.url!==selected.url)return false;
+  if(reply.played==null)return true;
+  const fromClick=xPlayedCoverHls(reply.played,msg.poster);
+  return !!fromClick && fromClick.url===stream.url && Math.abs(fromClick.duration-stream.duration)<=.25;
+}
+
 // The player may already have a larger progressive file than the widget lists.
 export function withXPlaybackFile(item,file){
   if(!file)return item;
