@@ -19,8 +19,8 @@ import {findMangoPlayback,getMedia, installDiscovery, savePageBlob, setCaptureHu
 import {matchMangoFragment} from "./hls.mjs";
 import {resolveBiliShare} from './bili-share.mjs';
 import {biliPage,biliTargetMatches,getBiliMedia,readBiliPageRange,releaseBiliRead} from "./bili.mjs";
-import {isXPlayerFrame,widgetPoster,xProgressiveFile,xGifAsset,xPlaybackFile,xPlayedCoverFile,xPlayedCoverHls,xDeclaredSource,withXPlaybackFile,xQueuedAsset,xPlayingWidgetFile} from "./x-player.mjs";
-import {parseXPostLink, parseXUserLink, readXCardVideo, readXSolePlayerVideo, readXNumberedCard, readXPostLinkItems, readXWidgetItems, readOnXClick, saveWidgetPopupChoice, widgetPopupChoices} from "./x-widget-source.mjs";
+import {isXPlayerFrame,widgetPoster,xProgressiveFile,xGifAsset,xPlaybackFile,xPlayedCoverFile,xPlayedCoverHls,xDeclaredSource,withXPlaybackFile,xQueuedAsset,xPlayingWidgetFile,xPlayingFeedPost} from "./x-player.mjs";
+import {publicWidgetUrl,parseXPostLink, parseXUserLink, readXCardVideo, readXSolePlayerVideo, readXNumberedCard, readXPostLinkItems, readXWidgetItems, readOnXClick, saveWidgetPopupChoice, widgetPopupChoices} from "./x-widget-source.mjs";
 import {resolveTikTokFile,tikTokPostLink} from "./tiktok.mjs";
 import {bindBlueskyVideo, resolveBlueskyFile, blueskyPostLink, resolveBlueskyPost} from "./bsky.mjs";
 import {bindWeiboPost,saveWeiboFile} from "./weibo.mjs";
@@ -1568,17 +1568,30 @@ async function handlePage(msg, sender) {
       if (!current?.ok)return scrolledOrChanged(selected.boundPoster);
       const asset=!media.protected && /^[0-9a-f]{32}$/.test(msg.attemptId || '') && xQueuedAsset(sender.url,selected);
       if(asset){
-        if(msg.widgetSource && !media.incompatibleSource && /^https:\/\/platform\.(?:x|twitter)\.com\/embed\/Tweet\.html\?/.test(sender.url)){
+        const feedPost=xPlayingFeedPost(sender,msg,selected);
+        const embedSource=/^https:\/\/platform\.(?:x|twitter)\.com\/embed\/Tweet\.html\?/.test(sender.url) && msg.widgetSource;
+        if(!media.incompatibleSource && (feedPost || embedSource)){
+          const confirm=()=>chrome.tabs.sendMessage(tabId,{type:'VP_CONFIRM_PLAYER',playerSrc:msg.playerSrc,
+            poster:selected.boundPoster,attemptId:msg.attemptId,...(feedPost && {xPost:feedPost,ordinal:msg.ordinal})},{documentId:sender.documentId}).catch(()=>null);
+          if(feedPost && !(await confirm())?.ok)return scrolledOrChanged(selected.boundPoster);
           let direct;
           try{
-            const signal=AbortSignal.timeout(3500);
-            const items=await readXWidgetItems(sender.url,msg.widgetSource,true,signal);
-            const file=xPlayingWidgetFile(items,selected);
-            if(file && await checkPlayingXFile(file,signal))direct=file;
+            const signal=AbortSignal.timeout(feedPost?9000:3500);
+            // The feed has no widget source of its own. Only inspect an
+            // independent public embed for the post under the clicked player.
+            if(feedPost)await ensureEngine();
+            const source=feedPost?(await engine('publicXSource',{postId:feedPost,playingFeed:true})).source:embedSource;
+            if(source){
+              const items=await readXWidgetItems(feedPost?publicWidgetUrl(feedPost):sender.url,source,true,signal);
+              const file=xPlayingWidgetFile(items,selected,feedPost,msg.ordinal);
+              if(file && await checkPlayingXFile(file,signal))direct=file;
+            }
           }catch{/* A missing or slow metadata reply leaves the verified HLS route available. */}
-          const confirm=()=>chrome.tabs.sendMessage(tabId,{type:'VP_CONFIRM_PLAYER',playerSrc:msg.playerSrc,
-            poster:selected.boundPoster,attemptId:msg.attemptId},{documentId:sender.documentId}).catch(()=>null);
-          if(direct)return downloadXItem(tabId,{...direct,queueAsset:asset,playbackTitle:selected.title},{documentId:sender.documentId,attemptId:msg.attemptId},false,undefined,null,confirm);
+          if(direct){
+            const saved=await downloadXItem(tabId,{...direct,queueAsset:asset,playbackTitle:selected.title},{documentId:sender.documentId,attemptId:msg.attemptId},false,undefined,null,confirm);
+            if(saved?.playerChanged && feedPost)return scrolledOrChanged(selected.boundPoster);
+            return saved;
+          }
           if(!(await confirm())?.ok)return scrolledOrChanged(selected.boundPoster);
         }
         const file=media.xObserved?.poster===selected.boundPoster && xPlaybackFile(media.xObserved.url,selected.boundPoster);

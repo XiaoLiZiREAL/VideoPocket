@@ -423,7 +423,7 @@ async function handle(message) {
       try{
         const checked=message.checkDeclaredFile===true;
         const result=await waitForPublicPlayer(message.postId,
-          message.hasObservedFile===true ? AbortSignal.timeout(3000) : message.stalled===true ? AbortSignal.timeout(8000) : new AbortController().signal,checked);
+          message.hasObservedFile===true ? AbortSignal.timeout(3000) : message.stalled===true || message.playingFeed===true ? AbortSignal.timeout(8000) : new AbortController().signal,checked);
         return checked?result:{source:result};
       }
       catch(e){

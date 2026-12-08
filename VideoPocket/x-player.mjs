@@ -90,10 +90,20 @@ export function canQueueXAssets(activeAsset,activeScope,asset,scope){
   return !!(activeAsset && asset && (scope==='normal' || scope==='private') && activeScope===scope);
 }
 
-export function xPlayingWidgetFile(items,selected){
+export function xPlayingFeedPost(sender,msg,selected){
+  if(sender.frameId!==0 || !sender.documentId || selected.documentId!==sender.documentId || selected.frameId!==0 ||
+    !/^https:\/\/(?:(?:www|mobile)\.)?(?:x|twitter)\.com(?:\/|$)/.test(sender.url || '') ||
+    typeof msg.xPost!=='string' || !/^\d{1,22}$/.test(msg.xPost) ||
+    (msg.ordinal!=null && (!Number.isInteger(msg.ordinal) || msg.ordinal<1 || msg.ordinal>4)) ||
+    !msg.poster || msg.poster!==selected.boundPoster || typeof msg.playerSrc!=='string' ||
+    !msg.playerSrc.startsWith('blob:'+new URL(sender.url).origin+'/') || msg.playerSrc!==selected.playerSrc)return '';
+  return xQueuedAsset(sender.url,selected)?msg.xPost:'';
+}
+export function xPlayingWidgetFile(items,selected,postId,ordinal){
   const poster=widgetPoster(selected.boundPoster);
   if(!poster?.asset || !Array.isArray(items))return null;
-  const matches=items.filter(i=>!i.quoteId && !i.promoRole && i.hlsUrl===selected.url &&
+  const matches=items.filter(i=>!i.quoteId && !i.promoRole && (!postId || i.postId===postId &&
+    (ordinal==null || (i.videoOrder && i.index===ordinal-1))) && i.hlsUrl===selected.url &&
     widgetPoster(i.poster)?.key===poster.key && xPlaybackFile(i.url,selected.boundPoster));
   return matches.length===1?matches[0]:null;
 }
