@@ -233,7 +233,9 @@ function draw() {
       if(!assembly){title='本页视频已排队';desc='前一条处理完就会自动开始。';extra.length=0;}
       desc+=' 可以继续下载下一条。';
     }else{
-      title='保存正在看的 X 视频';desc='同屏有多条时，优先下载你刚点过的那条。也可以直接点视频画面上的「下载视频」。';
+      title='保存正在看的 X 视频';
+      desc=typeof state.nativeProgress==='string' && state.nativeProgress?'本页最近的下载 · '+state.nativeProgress:
+        '同屏有多条时，优先下载你刚点过的那条。也可以直接点视频画面上的「下载视频」。';
     }
     symbol='↓';
     caption=parseXPostLink(tab.url)?'下载这条 X 帖子的视频':'下载正在看的视频';

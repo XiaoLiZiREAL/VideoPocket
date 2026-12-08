@@ -922,7 +922,9 @@ async function handlePopup(msg) {
       const job=state.assembly;
       const scope=tab.incognito ? 'private' : 'normal';
       const visible=job && (!job.linkScope || job.linkScope===scope) && (!job.xScope || (job.xScope===scope && job.tabId===tabId));
-      return {ok:true,recording:state.recording,assembly:visible?job:null,waiting:(state.waiting || []).filter(j=>j.tabId===tabId && j.xScope===scope),notice:await getNotice(tabId,tab)};
+      const notice=await getNotice(tabId,tab);
+      const nativeProgress=!visible && !state.recording && await xPopupProgress(tabId,tab,notice).catch(()=>null);
+      return {ok:true,recording:state.recording,assembly:visible?job:null,waiting:(state.waiting || []).filter(j=>j.tabId===tabId && j.xScope===scope),notice,...(nativeProgress && {nativeProgress})};
     }
     case "SAVE": return typeof msg.url === 'string' && msg.url.startsWith('vp-x-widget:')
       ? saveWidgetPopupChoice(tabId, msg.url) : save(tabId, msg.url);
@@ -1246,6 +1248,30 @@ async function saveEndedXReplay(msg,sender){
   return {ok:true,...job,message:job.queued?'这场回放已加入下载队列。':'正在下载这场回放。'};
 }
 
+async function xPopupProgress(tabId,tab,notice){
+  if(!isXPlayerFrame(tab.url) || !Number.isInteger(notice?.id) || notice.failed || (notice.tabId!=null && notice.tabId!==tabId))return;
+  const key=taskKey(notice.id),task=(await chrome.storage.session.get(key))[key];
+  if(!task?.xNativeFile || task.tabId!==tabId || task.rejectedType || !task.owner?.documentId)return;
+  const [frame,files]=await Promise.all([chrome.webNavigation.getFrame({tabId,frameId:0}),chrome.downloads.search({id:notice.id})]);
+  const file=files[0];
+  if(frame?.documentId!==task.owner.documentId || frame.url!==tab.url || (frame.documentLifecycle && frame.documentLifecycle!=='active') ||
+      file?.state!=='in_progress' || file.byExtensionId!==chrome.runtime.id || !!file.incognito!==!!tab.incognito ||
+      (file.danger && file.danger!=='safe' && file.danger!=='accepted') || /^(?:text\/html|application\/(?:json|xhtml\+xml))\b/i.test(file.mime || ''))return;
+  return xTransferProgress(file);
+}
+function xTransferProgress(file){
+  const valid=n=>Number.isSafeInteger(n) && n>=0;
+  const size=n=>{
+    if(n<1000)return n+' 字节';
+    const i=n<1e6?1:n<1e9?2:n<1e12?3:4;
+    return Number((n/1000**i).toFixed(1))+' '+['','KB','MB','GB','TB'][i];
+  };
+  const done=file.bytesReceived,total=file.totalBytes,paused=file.paused===true;
+  if(!valid(done))return paused?'下载已暂停':'正在下载';
+  if(!done && !paused)return '正在等待视频数据';
+  const known=valid(total) && total>0 && done<=total;
+  return (paused?'已暂停 · 已下载 ':'已下载 ')+size(done)+(known?' / '+size(total)+'（'+Math.floor(100*done/total)+'%）':'');
+}
 async function xRecoveryFileStatus(msg,sender){
   const tabId=sender.tab.id,scope=sender.tab.incognito?'private':'normal',id=msg.downloadId;
   const jobId=await startXSegments.forClick(id,tabId,scope,sender.documentId,msg.attemptId);
@@ -1272,7 +1298,7 @@ async function xRecoveryFileStatus(msg,sender){
 }
 
 async function xNativeFileStatus(msg,sender,advance=true){
-  const tabId = sender.tab.id;
+  const tabId = sender.tab.id, observe=msg.type==='PAGE_X_FILE_PROGRESS';
   if(!isXPlayerFrame(sender.url) || !sender.documentId || !Number.isSafeInteger(msg.downloadId) || msg.downloadId<0 ||
      !/^[0-9a-f]{32}$/.test(msg.attemptId || ''))return {ok:false};
   const owns=t=>t?.xNativeFile && t.tabId===tabId && t.owner?.documentId===sender.documentId && t.owner.attemptId===msg.attemptId;
@@ -1285,6 +1311,13 @@ async function xNativeFileStatus(msg,sender,advance=true){
   if(file?.byExtensionId!==chrome.runtime.id || !!file.incognito!==!!sender.tab.incognito ||
       (task.xRecovery && task.xRecovery.linkScope!==(sender.tab.incognito?'private':'normal')))return {ok:true};
   const action=xRecoveryAction(task,file),pending=startingXFiles.get(id);
+  const wrongType=/^(?:text\/html|application\/(?:json|xhtml\+xml))\b/i.test(file.mime || '');
+  if(observe){
+    if(wrongType || task.rejectedType || (file.danger && file.danger!=='safe' && file.danger!=='accepted'))return {ok:true};
+    if(file.state==='in_progress')return {ok:true,active:true,id,paused:!!file.paused,progressLabel:xTransferProgress(file)};
+    if(action || (owns(pending) && xRecoveryAction(pending,file)))return {ok:true,active:true,id,progressLabel:'下载中断，正在等待恢复'};
+    return {ok:true};
+  }
   if(!/^(?:text\/html|application\/(?:json|xhtml\+xml))\b/i.test(file.mime || '') &&
       (action==='resume' || (owns(pending) && xRecoveryAction(pending,file)))){
     if(!finishing.has(id))void finishDownload(id).catch(console.error);
@@ -1301,7 +1334,12 @@ async function xNativeFileStatus(msg,sender,advance=true){
 }
 async function handlePage(msg, sender) {
   const tabId=sender.tab.id;
-  if(msg.type==='PAGE_X_FILE_STATUS')return xNativeFileStatus(msg,sender);
+  if(msg.type==='PAGE_X_FILE_STATUS' || msg.type==='PAGE_X_FILE_PROGRESS'){
+    const result=await xNativeFileStatus(msg,sender);
+    // A recovered HLS transfer has no trustworthy native MP4 byte total.
+    if(msg.type==='PAGE_X_FILE_PROGRESS' && result.active && !result.progressLabel)result.progressLabel=result.message;
+    return result;
+  }
   if(msg.type==='PAGE_SAVE' || msg.type==='PAGE_SAVE_CURRENT'){
     if(msg.waitedX && (sender.frameId!==0 || !isXPlayerFrame(sender.url) || !/^\d{1,22}$/.test(msg.xPost || '') ||
         !widgetPoster(msg.poster)?.asset || (msg.type==='PAGE_SAVE' ? !xPlayedCoverFile(msg.url,msg.poster) :
@@ -1528,7 +1566,7 @@ chrome.runtime.onMessage.addListener((msg, sender, respond) => {
   if (sender.url === engineUrl && msg.to === "worker") pending = handleEngine(msg);
   else if (sender.url === popupUrl) pending = handlePopup(msg);
   else if (sender.tab && ["PAGE_SAVE","PAGE_SAVE_CURRENT","PAGE_OPTIONS","PAGE_PROTECTED","PAGE_RECORD_END","PAGE_JOB","PAGE_FINISH_LIVE",
-    "PAGE_PLAYER_BEGIN","PAGE_PLAYER_STARTED","PAGE_PLAYER_CHUNK","PAGE_PLAYER_END","PAGE_X_WIDGET_LIST","PAGE_X_WIDGET_SAVE","PAGE_X_FEED_COVER","PAGE_X_STALLED_POST","PAGE_X_FILE_STATUS"].includes(msg.type)) pending = handlePage(msg, sender);
+    "PAGE_PLAYER_BEGIN","PAGE_PLAYER_STARTED","PAGE_PLAYER_CHUNK","PAGE_PLAYER_END","PAGE_X_WIDGET_LIST","PAGE_X_WIDGET_SAVE","PAGE_X_FEED_COVER","PAGE_X_STALLED_POST","PAGE_X_FILE_STATUS","PAGE_X_FILE_PROGRESS"].includes(msg.type)) pending = handlePage(msg, sender);
   else return false;
   pending.then(respond, error => respond(fail(error)));
   return true;

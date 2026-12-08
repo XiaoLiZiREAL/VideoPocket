@@ -15,6 +15,7 @@
   let button;
   let rewindButton;
   let notice;
+  let fileProgressText,progressView,progressTimer,progressPending=false,progressEpoch=0,progressErrors=0;
   let feedbackTimer;
   let pointerX;
   let pointerY;
@@ -31,16 +32,28 @@
   const xResultPlayers=new Map();
   let xScroll=0;
   let xChoice,xChoiceTimer;
-  const forgetXChoice=()=>{clearTimeout(xChoiceTimer);xChoice?.loading?.declarations?.close();xChoice=undefined;};
+  const submittedXChoices=new Set();
+  function clearXSelection(){
+    clearTimeout(xChoiceTimer);
+    if(!submittedXChoices.has(xChoice))xChoice?.loading?.declarations?.close();
+    xChoice=undefined;
+  }
+  function forgetXChoice(){
+    clearXSelection();
+    for(const choice of submittedXChoices)choice.loading.declarations.close();
+    submittedXChoices.clear();
+  }
   function rememberXChoice(video,stamp,loading){
     const prior=xChoice;
     if(prior?.loading && pendingClicks.has(video) && prior.video.deref()===video && prior.page===location.href &&
        prior.stamp.xPost===stamp.xPost && prior.stamp.ordinal===stamp.ordinal && prior.stamp.poster===stamp.poster &&
        prior.loading.article===video.closest('article') && prior.loading.shell===(video.closest(xPlayerArea) || video.closest('article')))return prior;
-    forgetXChoice();
+    // A new toolbar selection must not revoke an earlier download click.
+    // Submitted choices retain their own source watcher until they finish.
+    clearXSelection();
     if(loading)loading.declarations=watchXPostPlayback(video);
     const choice={video:new WeakRef(video),stamp,page:location.href,at:performance.now(),loading};
-    xChoice=choice;xChoiceTimer=setTimeout(forgetXChoice,30000);return choice;
+    xChoice=choice;xChoiceTimer=setTimeout(clearXSelection,30000);return choice;
   }
   const isXFullscreenPage = /^https:\/\/(?:(?:www|mobile)\.)?(?:x|twitter)\.com$/.test(location.origin) && window===window.top;
   const isXFilePage=/^https:\/\/(?:(?:www|mobile|platform)\.)?(?:x|twitter)\.com$/.test(location.origin);
@@ -182,6 +195,9 @@
     }
     document.addEventListener('click',event=>{
       if(!event.isTrusted || event.button!==0 || event.target===overlay)return;
+      // The cover HUD is a different extension-owned shadow host. A click
+      // there selects a cover for saving, not a cancellation of earlier clicks.
+      if(globalThis.__videoPocketControls?.has(event.target)){clearXSelection();return;}
       const video=clickedXPlayer(event);
       if(!video){forgetXChoice();return;}
       const stamp=sourceStamp(video);stamp.xPost=xPostForVideo(video);stamp.ordinal=xHint(video,stamp.xPost).ordinal;
@@ -222,6 +238,7 @@
       loadTimes.set(event.target, performance.timeOrigin + event.timeStamp);
       recordKeys.delete(event.target);
       timelines.delete(event.target);
+      if(event.target===activeVideo)syncFileProgress();
     }
   }
   document.addEventListener('loadstart', loadStarted, true);
@@ -746,25 +763,18 @@
   }
 
   async function saveStalledXPost(v,target,confirm,sameTarget,declared){
-    const choice=xChoice;
-    if(!confirm() || !choice || choice.video.deref()!==v)return {error:'视频已切换，请重新点选。'};
-    // An explicit request survives its original 30-second selection timer.
-    // Page/selection changes still invalidate it immediately.
-    clearTimeout(xChoiceTimer);choice.checkingPost=true;
+    if(!confirm())return {error:'视频已切换，请重新点选。'};
     const stamp=sourceStamp(v);stamp.xPost=target.stamp.xPost;stamp.ordinal=target.stamp.ordinal;
     if(v===activeVideo)showMessage('正在从 X 原帖查找这段视频…');
-    try{return await saveBoundVideo(v,declared?.url || '',null,stamp,stamp.xPost,false,confirm,
-      ()=>target.declarations.read(sameTarget),declared);}
-    finally{
-      delete choice.checkingPost;
-      if(xChoice===choice){
-        const left=30000-(performance.now()-choice.at);
-        if(left<=0)forgetXChoice();else xChoiceTimer=setTimeout(forgetXChoice,left);
-      }
-    }
+    return saveBoundVideo(v,declared?.url || '',null,stamp,stamp.xPost,false,confirm,
+      ()=>target.declarations.read(sameTarget),declared);
   }
-  async function saveLoadingX(v,target,stillChosen){
+  async function saveLoadingX(v,choice){
     const stale={error:'视频已切换，请在想保存的视频上重新点下载。'};
+    if(!choice?.loading || xChoice!==choice || choice.video.deref()!==v || submittedXChoices.has(choice))return stale;
+    const target=choice.loading;
+    submittedXChoices.add(choice);
+    clearTimeout(xChoiceTimer);choice.at=performance.now();
     const deadline=performance.now()+4000, guard=new AbortController();
     let replaced=false,loads=0,seenSource=v.currentSrc || target.stamp.url;
     let sourceWasPresent=target.sourceWasPresent || !hasNoXPlayerSource(v);
@@ -776,7 +786,7 @@
     listen('loadstart',e=>{if(e.isTrusted && ++loads>1)replaced=true;});
     for(const name of ['encrypted','abort','error'])listen(name,()=>{replaced=true;});
     listen('emptied',()=>{if(loads || seenSource)replaced=true;});
-    const sameTarget=()=>!replaced && stillChosen() && v.isConnected && location.href===target.page && xScroll===target.scroll &&
+    const sameTarget=()=>!replaced && submittedXChoices.has(choice) && v.isConnected && location.href===target.page && xScroll===target.scroll &&
       v.closest('article')===target.article && (v.closest(xPlayerArea) || target.article)===target.shell &&
       xPostForVideo(v)===target.stamp.xPost && xHint(v,target.stamp.xPost).ordinal===target.stamp.ordinal &&
       playerPoster(v)===target.stamp.poster && !v.srcObject && !protectedVideo(v) && xOnScreen(v,true);
@@ -810,7 +820,14 @@
         }
         await new Promise(ok=>setTimeout(ok,100));
       }
-    }finally{guard.abort();}
+    }finally{
+      guard.abort();submittedXChoices.delete(choice);
+      if(xChoice!==choice)target.declarations.close();
+      else {
+        const left=30000-(performance.now()-choice.at);
+        if(left<=0)clearXSelection();else xChoiceTimer=setTimeout(clearXSelection,left);
+      }
+    }
   }
 
   chrome.runtime.onMessage.addListener((message, sender, respond) => {
@@ -827,18 +844,15 @@
         return xOnScreen(v);
       });
       const playing=visible.filter(v=>!v.paused && !v.ended);
-      const choice=xChoice?.page===location.href && (xChoice.checkingPost || performance.now()-xChoice.at<=30000) ? xChoice : null;
+      const choice=xChoice?.page===location.href && (submittedXChoices.has(xChoice) || performance.now()-xChoice.at<=30000) ? xChoice : null;
       const recent=choice?.video.deref();
       if(choice?.loading && recent){
         if(message.photo || (message.postId && message.postId!==choice.stamp.xPost) || (message.ordinal && message.ordinal!==choice.stamp.ordinal)){
           respond({error:'帖子已切换，请在想保存的视频上重新点下载。'});return;
         }
         if(pendingClicks.has(recent) || jobLabel(recent)){respond({error:'正在处理这条视频，请稍候。'});return;}
-        // The selection was still current when the user submitted the request.
-        // Give that request its full window even near the original selection expiry.
-        clearTimeout(xChoiceTimer);choice.at=performance.now();xChoiceTimer=setTimeout(forgetXChoice,30000);
         pendingClicks.add(recent);
-        saveLoadingX(recent,choice.loading,()=>xChoice===choice).then(r=>respond(r || {error:'播放器已切换，请再点一次。'}),
+        saveLoadingX(recent,choice).then(r=>respond(r || {error:'播放器已切换，请再点一次。'}),
           e=>respond({error:e.message})).finally(()=>pendingClicks.delete(recent));
         return true;
       }
@@ -861,7 +875,7 @@
       pendingClicks.add(video);const stamp=sourceStamp(video);stamp.xPost=xPostForVideo(video);stamp.ordinal=xHint(video,stamp.xPost).ordinal;
       const loading=xLoadingTarget(video,stamp);
       const choiceAtClick=loading && rememberXChoice(video,stamp,loading);
-      (loading?saveLoadingX(video,choiceAtClick.loading,()=>xChoice===choiceAtClick):saveBoundVideo(video,stamp.url,stamp.stream,stamp,stamp.xPost))
+      (loading?saveLoadingX(video,choiceAtClick):saveBoundVideo(video,stamp.url,stamp.stream,stamp,stamp.xPost))
         .then(r=>respond(r || {error:'播放器已切换，请再点一次。'}),e=>respond({error:e.message})).finally(()=>pendingClicks.delete(video));
       return true;
     }
@@ -1009,6 +1023,7 @@
 
   function dismiss() {
     activeVideo = null;
+    syncFileProgress();
     if (overlay) overlay.style.setProperty('display', 'none', 'important');
   }
 
@@ -1016,6 +1031,53 @@
     clearTimeout(feedbackTimer);
     notice.textContent = message;
     feedbackTimer = setTimeout(() => { notice.textContent = ''; feedbackTimer = null; schedulePointer(); }, 3300);
+  }
+
+  // Only the visible original player may ask for this click's native download.
+  // This query reads progress; retry, resume and cancel remain separate actions.
+  function visibleFileAttempt(){
+    const v=activeVideo, a=v && downloadAttempts.get(v);
+    if(!fileProgressText || !isXFilePage || document.hidden || hudHidden || !Number.isInteger(a?.downloadId) ||
+        a.progressEnded || a.fileResult!==undefined || a.failed || a.page!==location.href ||
+        !matchesSave(v,a.stamp,a.stalled) || protectedVideo(v) ||
+        !v.checkVisibility({opacityProperty:true,visibilityProperty:true}))return null;
+    const r=v.getBoundingClientRect();
+    if(Math.min(innerWidth,r.right)-Math.max(0,r.left)<100 || Math.min(innerHeight,r.bottom)-Math.max(0,r.top)<64)return null;
+    const keyboard=(document.activeElement===v && v.matches(':focus-visible')) ||
+      (document.activeElement===overlay && button.matches(':focus-visible'));
+    if(!keyboard && (pointerX==null || hudVideoAt(pointerX,pointerY,true)!==v))return null;
+    return a;
+  }
+  function setFileProgress(text){
+    if(fileProgressText && fileProgressText.textContent!==text)fileProgressText.textContent=text;
+  }
+  function syncFileProgress(){
+    const a=visibleFileAttempt();
+    if(a!==progressView){
+      progressView=a;progressEpoch++;progressErrors=0;
+      clearTimeout(progressTimer);progressTimer=null;setFileProgress('');
+    }
+    if(a && progressTimer==null && !progressPending && progressErrors<3)progressTimer=setTimeout(readFileProgress,0);
+  }
+  async function readFileProgress(){
+    progressTimer=null;
+    const a=visibleFileAttempt(),epoch=progressEpoch;
+    if(!a || a!==progressView){syncFileProgress();return;}
+    progressPending=true;
+    let result;
+    try{result=await chrome.runtime.sendMessage({type:'PAGE_X_FILE_PROGRESS',downloadId:a.downloadId,attemptId:a.id});}
+    catch{ /* A closed extension context cannot refresh this label. */ }
+    progressPending=false;
+    if(epoch!==progressEpoch || a!==visibleFileAttempt()){syncFileProgress();return;}
+    if(!result?.ok){
+      setFileProgress('');
+      if(++progressErrors<3)progressTimer=setTimeout(readFileProgress,2000);
+      return;
+    }
+    progressErrors=0;
+    if(!result.active){a.progressEnded=true;syncFileProgress();return;}
+    setFileProgress(result?.active && typeof result.progressLabel==='string'?result.progressLabel:'');
+    progressTimer=setTimeout(readFileProgress,1000);
   }
 
   function sourceStamp(video) {
@@ -1266,7 +1328,7 @@
       const choice=isXFullscreenPage && rememberXChoice(video,stamp,loading);
       if(loading){
         showMessage('正在等这条视频加载…');
-        const r=await saveLoadingX(video,choice.loading,()=>xChoice===choice);
+        const r=await saveLoadingX(video,choice);
         if(activeVideo===video && (r?.error || r?.playerChanged))showMessage(r.error || r.message);
       }else await saveBoundVideo(video,source,stream,stamp,clickedPost);
     } catch (error) {
@@ -1357,7 +1419,7 @@
         }
       }finally{delete attempt.confirmStalled;delete attempt.readPlayback;if(clear)clear();}
       if(attempt.stalled && response?.stalledAsset)attempt.stalled.asset=response.stalledAsset;
-      if(isXFilePage && Number.isInteger(response?.id))attempt.downloadId=response.id;
+      if(isXFilePage && Number.isInteger(response?.id)){attempt.downloadId=response.id;syncFileProgress();}
       if (attempt.failed) return {error:'文件下载中断，请重试。'};
       if (response?.playerChanged && video === activeVideo && video.isConnected && !hudHidden && !protectedVideo(video)) {
         show(video);
@@ -1389,9 +1451,9 @@
       'font:600 13px/18px system-ui,"Microsoft YaHei",sans-serif;cursor:pointer;box-shadow:0 2px 8px #0003}' +
       'button:hover,button:focus-visible{background:#205e51;outline:2px solid white;outline-offset:1px}' +
       'button[aria-disabled="true"]{opacity:.65} .mark{font:700 16px/16px system-ui}' +
-      'output{position:absolute;right:0;top:calc(100% + 5px);width:max-content;max-width:min(240px,80vw);' +
+      'output,.file-progress{position:absolute;right:0;top:calc(100% + 5px);width:max-content;max-width:min(240px,80vw);' +
       'font:13px/1.5 system-ui,"Microsoft YaHei",sans-serif;color:white;background:#183631f5;' +
-      'border-radius:6px;padding:5px 9px;overflow-wrap:anywhere}output:empty{display:none}';
+      'border-radius:6px;padding:5px 9px;overflow-wrap:anywhere}output:empty,.file-progress:empty,.file-progress:not(:empty)+output{display:none}';
     button = document.createElement('button');
     button.type = 'button';
     const icon = document.createElement('span');
@@ -1408,7 +1470,9 @@
     actions.append(button,rewindButton);
     notice = document.createElement('output');
     notice.setAttribute('aria-live', 'polite');
-    root.append(style, actions, notice);
+    fileProgressText=document.createElement('span');
+    fileProgressText.className='file-progress';
+    root.append(style, actions, fileProgressText, notice);
     for (const control of [button,rewindButton]) {
       control.addEventListener('click',clicked);
       control.addEventListener('blur',event => {
@@ -1473,6 +1537,7 @@
     overlay.style.setProperty('max-width', Math.max(0,right-left-8) + 'px','important');
     overlay.style.setProperty('left', Math.max(left + 4, right - overlay.offsetWidth - 10) + 'px', 'important');
     overlay.style.setProperty('top', top + 10 + 'px', 'important');
+    syncFileProgress();
   }
 
   const xPlayerArea='[data-testid="videoPlayer"],[data-testid="videoComponent"]';
@@ -1541,6 +1606,7 @@
       const video = pointerX == null ? null : hudVideoAt(pointerX,pointerY);
       const keyboardFocus = document.activeElement === overlay && (button?.matches(':focus-visible') || rewindButton?.matches(':focus-visible'));
       if ((moved || (force && !keyboardFocus)) && video && video !== activeVideo) { show(video); return; }
+      if(progressView || (video && video===activeVideo && downloadAttempts.has(video)))syncFileProgress();
       if (document.activeElement === overlay || (feedbackTimer && activeVideo)) {
         if (force || !activeVideo?.isConnected) show(activeVideo);
         return;
@@ -1592,6 +1658,7 @@
     document.addEventListener('click',saveXFullscreenGesture,true);
     document.addEventListener('keydown',saveXFullscreenGesture,true);
   }
+  if(isXFilePage)document.addEventListener('visibilitychange',syncFileProgress);
   document.addEventListener('keydown', event => {
     if (event.key === 'Escape' && activeVideo) { dismiss(); return; }
     if (event.key === 'Tab' && !event.shiftKey && event.target === activeVideo && overlay?.isConnected) {
