@@ -1,6 +1,6 @@
 import {publicWidgetUrl} from './x-widget-source.mjs';
 
-export function waitForPublicPlayer(postId, signal) {
+export function waitForPublicPlayer(postId, signal, checkDeclaredFile=false) {
   const url = publicWidgetUrl(postId);
   const iframe = document.createElement('iframe');
   iframe.hidden = true;
@@ -16,11 +16,15 @@ export function waitForPublicPlayer(postId, signal) {
     }
     function aborted() { cleanup(); reject(new DOMException('已取消', 'AbortError')); }
     function received(event) {
-      if (event.source !== iframe.contentWindow || event.origin !== 'https://platform.twitter.com' ||
-          event.data?.type !== 'VP_PUBLIC_X_SOURCE' || event.data.postId !== postId || typeof event.data.source !== 'string') return;
+      if (event.source !== iframe.contentWindow || event.origin !== 'https://platform.twitter.com' || event.data?.postId!==postId)return;
+      if(event.data.type!=='VP_PUBLIC_X_SOURCE' || typeof event.data.source!=='string')return;
+      const status=event.data.status,readable=[200,408,500,502,503,504].includes(status);
+      if(checkDeclaredFile && Number.isInteger(status) && status>0 && !readable){
+        cleanup();reject(Error('X 未提供这条帖子的公开附件。'));return;
+      }
       const source = event.data.source;
       cleanup();
-      resolve(source);
+      resolve(checkDeclaredFile?{source,widgetReadable:event.data.widgetOK===true && readable}:source);
     }
     const timer = setTimeout(() => {
       cleanup();

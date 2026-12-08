@@ -1084,6 +1084,7 @@ async function savePublicXCard(msg,sender,hasObservedFile=false,playingFile,scro
   const stalled=msg.type==='PAGE_X_STALLED_POST';
   const declared=stalled && msg.declaredSrc!=null;
   if(declared && !xDeclaredSource(msg.declaredSrc,msg.poster))return;
+  const declaredFile=declared && xPlayedCoverFile(msg.declaredSrc,msg.poster);
   if(stalled && (!poster?.asset || (msg.ordinal!=null && !numbered)))return;
   const sole=!stalled && msg.type!=='PAGE_X_FEED_COVER' && msg.solePlayer===true && msg.poster==='';
   if(!poster && !sole && !(numbered && msg.poster===''))return;
@@ -1102,13 +1103,15 @@ async function savePublicXCard(msg,sender,hasObservedFile=false,playingFile,scro
   const stream=msg.type==='PAGE_X_FEED_COVER' && xPlayedCoverHls(first.played,msg.poster);
   const direct=playingFile && msg.type==='PAGE_SAVE' && msg.url===msg.playerSrc && msg.url===playingFile.url && xPlaybackFile(msg.url,msg.poster);
   const mse=msg.type==='PAGE_SAVE_CURRENT' && poster?.asset && msg.playerSrc?.startsWith('blob:'+new URL(sender.url).origin+'/');
-  let item,official,temporary=false,usePreview=false,unavailableRead=false;
+  let item,official,temporary=false,usePreview=false,unavailableRead=false,widgetReadable=false;
   try {
     await ensureEngine();
     // A preload=none player may never start. Give its public widget the same
     // cold-start window as a pasted post link.
-    const {source,temporary:unavailable}=await engine('publicXSource',{postId:msg.xPost,hasObservedFile,...(stalled && !declared && {stalled:true}),...((preview || stream || direct || mse) && {recoverCover:true})});
-    if(unavailable===true)temporary=true;
+    const {source,temporary:unavailable,widgetReadable:readable}=await engine('publicXSource',{postId:msg.xPost,hasObservedFile,...(stalled && !declared && {stalled:true}),
+      ...(declaredFile && {checkDeclaredFile:true}),...((preview || stream || direct || mse) && {recoverCover:true})});
+    widgetReadable=readable===true;
+    if(unavailable===true)temporary=!declared;
     else item=await readOnXClick(()=>sole && !numbered?readXSolePlayerVideo(msg.xPost,source):
       numbered?readXNumberedCard(msg.xPost,source,msg.ordinal,msg.poster):readXCardVideo(msg.xPost,source,msg.poster),lookupConfirm);
     if(stalled && item){
@@ -1150,6 +1153,16 @@ async function savePublicXCard(msg,sender,hasObservedFile=false,playingFile,scro
   }
   if(!item){
     const last=await confirm();
+    if(declaredFile && widgetReadable && temporary && last?.ok){
+      const scope=sender.tab.incognito?'private':'normal',owner={documentId:sender.documentId,attemptId:msg.attemptId};
+      // No public rendition list. Validate the exact bytes of the selected
+      // source anonymously before creating any browser download.
+      const result=await engine('assemble',{tabId,title:'X '+msg.xPost+' · '+poster.asset.split('/')[1],
+        kind:'mp4',url:declaredFile.url,exactFile:true,xDeclaredPoster:msg.poster,linkScope:scope,...xAssemblyOwner(owner,poster.asset,scope)});
+      if(!result.acceptedId)throw Error('未能确认文件检查任务，请查看视频口袋。');
+      return {ok:true,jobId:result.acceptedId,queued:!!result.queued,stalledAsset:poster.asset,
+        message:result.queued?'已排队，将检查并保存这段 MP4。':'正在检查画面中的 MP4，文件完整后会自动保存。'};
+    }
     if(stalled && !declared && temporary && last?.ok && last.played){
       const file=xPlayedCoverFile(last.played,msg.poster);
       const final=await confirm();

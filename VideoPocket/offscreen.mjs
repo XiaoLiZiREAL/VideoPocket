@@ -1,6 +1,6 @@
 import {isFileKind} from './media-link.mjs';
 import {savePeerPair} from './peer-pair.mjs';
-import {canQueueXAssets,widgetPoster,xPlaybackFile,xProgressiveFile} from './x-player.mjs';
+import {canQueueXAssets,widgetPoster,xPlaybackFile,xProgressiveFile,xPlayedCoverFile,xDeclaredSource} from './x-player.mjs';
 import {readXCardVideo} from './x-widget-source.mjs';
 import {offscreenTemporary} from './temporary-files.mjs';
 import {readPollFile} from './x-poll-file.mjs';
@@ -285,7 +285,7 @@ async function saveRedditSelection(url,options){
     return {...file,warning:'无法从 Reddit 清单确认音轨，已保存所选的原文件，可能没有声音。'};
   }
 }
-async function saveFileLink({url,original,kind,exactFile,pending,tikTokPage,douyinPage,commonsPage,peer,xQuality},options) {
+async function saveFileLink({url,original,kind,exactFile,pending,tikTokPage,douyinPage,commonsPage,peer,xQuality,strictXFile},options) {
   if(peer?.companion){
     try{return await savePeerPair(url,peer,options);}
     catch(e){
@@ -301,7 +301,7 @@ async function saveFileLink({url,original,kind,exactFile,pending,tikTokPage,douy
       ()=>saveFileLink({url,kind,original:{cid:original.cid,size:original.size}},options),
       ()=>saveHls(original.playlist,{...options,anonymous:true}),signal);
   }
-  let warning;
+  let warning=strictXFile?'原帖信息暂时不可用，已保存画面里提供的完整 MP4。':undefined;
   if(xQuality){
     try{return await saveXHigherPair(xQuality,options);}
     catch(error){
@@ -317,7 +317,7 @@ async function saveFileLink({url,original,kind,exactFile,pending,tikTokPage,douy
   }
   const commons=commonsPage?await resolveCommons(commonsPage,signal):null;
   const request={redirect:original || commons || exactFile?'error':'follow',referrerPolicy:'no-referrer',signal};
-  const file=douyinPage ? await saveDouyinPost(douyinPage,createRecordingSink,signal,onProgress) : tikTokPage ? await saveTikTokShare(tikTokPage,createRecordingSink,signal,onProgress) : await readVideoFile(commons?.url || url,createRecordingSink,request,commons?.size ?? original?.size ?? peer?.size,onProgress,kind,pending,commons,peer?.audio);
+  const file=douyinPage ? await saveDouyinPost(douyinPage,createRecordingSink,signal,onProgress) : tikTokPage ? await saveTikTokShare(tikTokPage,createRecordingSink,signal,onProgress) : await readVideoFile(commons?.url || url,createRecordingSink,request,commons?.size ?? original?.size ?? peer?.size,onProgress,kind,pending,commons,peer?.audio,strictXFile);
   if (original) {
     try { await verifyBlueskyBlob(file.blob,original.cid,signal); }
     catch (error) { await file.clean?.(); throw error; }
@@ -331,7 +331,14 @@ function runAssembly(job,source) {
   void assemble(job,source);
 }
 
-function startAssembly({tabId, resultTabId, helperToken, title, url, kind, pair, original, exactFile, tikTokPage, douyinPage, commonsPage, peer, xQuality, redditTrack, responseToken, linkScope = false, pageToken, documentId, frameId, cctvPlayer, cctvPlaylist, liveEdges, owner, xAsset, xScope,xBackup,xReceipt,replayDuration}) {
+function startAssembly({tabId, resultTabId, helperToken, title, url, kind, pair, original, exactFile, tikTokPage, douyinPage, commonsPage, peer, xQuality, redditTrack, responseToken, linkScope = false, pageToken, documentId, frameId, cctvPlayer, cctvPlaylist, liveEdges, owner, xAsset, xScope,xBackup,xReceipt,replayDuration,xDeclaredPoster}) {
+  const strictXFile=xDeclaredPoster!=null;
+  if(strictXFile && !(kind==='mp4' && exactFile===true && xReceipt===true && owner?.documentId && owner.documentId===documentId &&
+      /^[a-f0-9]{32}$/.test(owner.attemptId || '') && (linkScope==='normal' || linkScope==='private') && linkScope===xScope &&
+      widgetPoster(xDeclaredPoster)?.asset===xAsset && xDeclaredSource(url,xDeclaredPoster) && xPlayedCoverFile(url,xDeclaredPoster) &&
+      ![responseToken,pageToken,helperToken,pair,original,tikTokPage,douyinPage,commonsPage,peer,xQuality,redditTrack,xBackup,resultTabId].some(v=>v!=null))){
+    throw Error('未能确认所选画面的 MP4 地址。');
+  }
   const queued=!!assembly;
   if(queued){
     if(!canQueueXAssets(assembly.xAsset,assembly.progress.xScope,xAsset,xScope))
@@ -349,9 +356,9 @@ function startAssembly({tabId, resultTabId, helperToken, title, url, kind, pair,
   }};
   if(kind==='hls' && /^broadcast\/[a-zA-Z0-9]{13}$/.test(xAsset) && Number.isFinite(replayDuration) && replayDuration>0)job.replayDuration=replayDuration;
   if(kind==='hls' && xAsset && widgetPoster(xBackup?.poster)?.asset===xAsset)job.xBackup=xBackup;
-  if(xReceipt===true && (kind==='hls' || kind==='mp4' && xQuality) && owner?.documentId===documentId && /^[a-f0-9]{32}$/.test(owner?.attemptId || ''))job.xReceipt=owner;
+  if(xReceipt===true && (kind==='hls' || kind==='mp4' && (xQuality || strictXFile)) && owner?.documentId===documentId && /^[a-f0-9]{32}$/.test(owner?.attemptId || ''))job.xReceipt=owner;
   const pending=responseToken?takeResponse(responseToken,url,kind):null;
-  const source=kind === 'bili' ? pair : isFileKind(kind) ? {url,original,kind,exactFile,pending,tikTokPage,douyinPage,commonsPage,peer,xQuality} : url;
+  const source=kind === 'bili' ? pair : isFileKind(kind) ? {url,original,kind,exactFile,pending,tikTokPage,douyinPage,commonsPage,peer,xQuality,strictXFile} : url;
   if(queued){job.progress.phase='queued';waiting.push({job,source});}
   else runAssembly(job,source);
   return {acceptedId:job.progress.id,queued};
@@ -407,9 +414,16 @@ async function handle(message) {
       break;
     }
     case 'publicXSource': {
-      try{return {source:await waitForPublicPlayer(message.postId,
-        message.hasObservedFile===true ? AbortSignal.timeout(3000) : message.stalled===true ? AbortSignal.timeout(8000) : new AbortController().signal)};}
-      catch(e){if(message.recoverCover && e.code==='X_PUBLIC_TIMEOUT')return {temporary:true};throw e;}
+      try{
+        const checked=message.checkDeclaredFile===true;
+        const result=await waitForPublicPlayer(message.postId,
+          message.hasObservedFile===true ? AbortSignal.timeout(3000) : message.stalled===true ? AbortSignal.timeout(8000) : new AbortController().signal,checked);
+        return checked?result:{source:result};
+      }
+      catch(e){
+        if(message.recoverCover && e.code==='X_PUBLIC_TIMEOUT')return {temporary:true};
+        throw e;
+      }
     }
     case 'status': break;
     case 'record': await startRecording(message); break;

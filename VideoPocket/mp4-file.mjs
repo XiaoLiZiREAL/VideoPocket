@@ -2,8 +2,9 @@ import {verifyWebm} from './webm-file.mjs';
 import {verifyOriginalOgv} from './commons.mjs';
 import {mp4Tracks} from './hls.mjs';
 import {mp4SampleLayout} from './mp4-samples.mjs';
+import {checkXProtection} from './x-mp4-structure.mjs';
 
-async function verifyVideo(file,signal,kind,expectedAudio) {
+async function verifyVideo(file,signal,kind,expectedAudio,strictXFile=false) {
   let media=false, video=false, offset=0, boxes=0;
   const payloads=[],fragments=[];
   let movie;
@@ -17,7 +18,13 @@ async function verifyVideo(file,signal,kind,expectedAudio) {
     const header = short === 1 ? 16 : 8;
     if (head.length < header) break;
     const length = short === 1 ? Number(view.getBigUint64(8)) : short || file.size-offset;
-    if (!Number.isSafeInteger(length) || length < header || length > file.size-offset || name === 'pssh') break;
+    if (!Number.isSafeInteger(length) || length < header || length > file.size-offset) break;
+    if(strictXFile){
+      const payload=['uuid','sgpd','sbgp','saiz','saio','schm'].includes(name)?
+        new Uint8Array(await file.slice(offset+header,Math.min(offset+length,offset+header+16)).arrayBuffer()):head.subarray(0,0);
+      checkXProtection(name,payload);
+    }
+    if(name==='pssh')break;
     if (kind==='mov' && name==='ftyp') {
       const brand=await file.slice(offset+header,offset+header+4).text();
       if (length<header+8 || brand!=='qt  ') throw Error('这个文件没有 QuickTime MOV 格式标识。');
@@ -41,7 +48,7 @@ async function verifyVideo(file,signal,kind,expectedAudio) {
     offset += length;
   }
   if (offset !== file.size || !media || !video) throw Error('文件没有完整的 '+kind.toUpperCase()+' 视频轨道。');
-  const layout=mp4SampleLayout(movie,payloads);
+  const layout=mp4SampleLayout(movie,payloads,strictXFile);
   for(const fragment of fragments) {
     signal.throwIfAborted();
     layout.fragment(new Uint8Array(await file.slice(fragment.start,fragment.end).arrayBuffer()),fragment.offset);
@@ -54,7 +61,7 @@ export async function readCompleteMp4(url,makeSink,request,size,onProgress) {
   return readVideoFile(url,makeSink,request,size,onProgress,'mp4');
 }
 
-export async function readVideoFile(url,makeSink,request,size,onProgress,kind,pending,commonsInfo,expectedAudio) {
+export async function readVideoFile(url,makeSink,request,size,onProgress,kind,pending,commonsInfo,expectedAudio,strictXFile=false) {
   let sink;
   const controller = new AbortController();
   let timer;
@@ -104,7 +111,7 @@ export async function readVideoFile(url,makeSink,request,size,onProgress,kind,pe
     signal.throwIfAborted();
     const file = await sink.finish();
     try { if(kind==='ogv')await verifyOriginalOgv(file.blob,commonsInfo,signal);
-      else await (kind==='webm'?verifyWebm:verifyVideo)(file.blob,signal,kind,expectedAudio); }
+      else await (kind==='webm'?verifyWebm:verifyVideo)(file.blob,signal,kind,expectedAudio,strictXFile===true && kind==='mp4'); }
     catch (error) { await file.clean?.(); throw error; }
     return file;
   } catch (error) {

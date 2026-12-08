@@ -29,11 +29,13 @@
   if (window.parent !== window && location.ancestorOrigins[0] === extensionOrigin) {
     // Our link form embeds the ordinary public player. Only the extension
     // parent receives the metadata request that this player actually made.
+    const nav=performance.getEntriesByType('navigation')[0];
+    const widgetOK=nav?.responseStatus===200 && nav.name===location.href && nav.redirectCount===0 && document.contentType==='text/html';
     const linkResources = new PerformanceObserver(list => {
       const entry = list.getEntries().find(metadataResource);
       if (!entry) return;
       linkResources.disconnect();
-      window.parent.postMessage({type:'VP_PUBLIC_X_SOURCE', postId, source:entry.name}, extensionOrigin);
+      window.parent.postMessage({type:'VP_PUBLIC_X_SOURCE',postId,source:entry.name,status:entry.responseStatus,widgetOK},extensionOrigin);
     });
     linkResources.observe({type:'resource', buffered:true});
     return;
