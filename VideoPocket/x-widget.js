@@ -122,6 +122,30 @@
   // A widget may replace its cover with a decoded MediaSource. Retain the
   // exact clicked element and article while ordinary playback matching runs.
   const playerAttempts=new Map();
+  // A public embed may hydrate its cover into a player during metadata lookup.
+  // Retain the exact outer post and cover identity until that click returns.
+  const coverAttempts=new Map();
+  function coverHandoff(card){
+    const item=card.item,article=card.img.closest('article'),key=posterKey(item.poster),address=source;
+    if(!article || item.quoteId || item.promoRole || card.inlineText || card.watch || !key ||
+      article.parentElement.closest('article') || items.filter(i=>posterKey(i.poster)===key).length!==1)return;
+    const ownLinks=()=>[...article.querySelectorAll('a[href] time')].filter(t=>t.closest('article')===article);
+    const times=ownLinks(),link=times.length===1 && times[0].closest('a');
+    if(!officialPost(link,postId))return;
+    return message=>{
+      if(hidden || !samePost() || source!==address || !article.isConnected || article.parentElement.closest('article') ||
+        message.quoteId!==undefined || message.promoRole!==undefined || message.index!==item.index ||
+        message.mediaId!==item.mediaId || message.poster!==item.poster || !officialPost(link,postId))return false;
+      const now=ownLinks();if(now.length!==1 || now[0].closest('a')!==link)return false;
+      const match=[...article.querySelectorAll('video')].filter(v=>v.closest('article')===article && posterKey(v.poster)===key);
+      if(match.length!==1)return false;
+      const v=match[0],area=v.closest('[data-testid="videoComponent"]');
+      return !!area && area.closest('article')===article && area.querySelectorAll('video').length===1 &&
+        !area.querySelector('article') && !v.mediaKeys && !v.srcObject && !v.error &&
+        !v.closest('[hidden],[inert],[aria-hidden="true"]') && visible(v) && !!visibleBox(v) &&
+        (!v.currentSrc || v.currentSrc.startsWith('blob:'+location.origin+'/'));
+    };
+  }
   function playingAttachment(video,stillPlaying){
     if(hidden || !source || !samePost() || !stillPlaying() || !video.isConnected || video.srcObject || video.mediaKeys ||
        video.error || video.readyState<2 || !video.videoWidth || !video.currentSrc.startsWith('blob:'+location.origin+'/') ||
@@ -319,6 +343,8 @@
           if(running){if(!record.result){label(running.paused?'已暂停':running.queued?'已排队':'正在下载');button.title=running.message;}return running;}
         }
         record.latestId=attemptId;record.result=null;record.downloadId=null;
+        const handoff=coverHandoff(card);
+        if(handoff)coverAttempts.set(attemptId,handoff);
         label('正在获取');
         const result = await chrome.runtime.sendMessage({type:'PAGE_X_WIDGET_SAVE', source,...(soleVideo && {soleVideo:true}),
           index:item.index, mediaId:item.mediaId, poster:item.poster, attemptId,...(item.quoteId && {quoteId:item.quoteId}),...(card.watch && {soleAttachment:true}),
@@ -335,6 +361,7 @@
         if(!record.result){record.result=error.message;record.failed=true;state.paint();}
         return {ok:false, error:error.message};
       } finally {
+        coverAttempts.delete(attemptId);
         state.attemptId = null;record.pending=false;
         const mounted=controls.get(key);if(mounted && mounted!==state)mounted.paint();
         setTimeout(() => { if (button.isConnected && record.latestId===attemptId && !record.result && !record.job && action.textContent === '已开始下载') label('下载视频'); }, 2600);
@@ -454,7 +481,8 @@
       const card = currentCards().get(cardKey(message));
       const state = controls.get(cardKey(message));
       respond({ok:!!state?.attemptId && state.attemptId === message.attemptId && stillOnCard(state, card) &&
-        card.item.mediaId === message.mediaId && card.item.poster === message.poster && card.item.promoRole === message.promoRole});
+        card.item.mediaId === message.mediaId && card.item.poster === message.poster && card.item.promoRole === message.promoRole ||
+        coverAttempts.get(message.attemptId)?.(message)===true});
     }
   });
   chrome.runtime.sendMessage({type:'VP_QUERY_HUD'}).then(result => {
