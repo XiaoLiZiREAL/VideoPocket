@@ -1087,7 +1087,8 @@ async function savePublicXCard(msg,sender,hasObservedFile=false,playingFile,scro
   if(!poster && !sole && !(numbered && msg.poster===''))return;
   const tabId=sender.tab.id;
   const confirm=()=>chrome.tabs.sendMessage(tabId,{type:stalled?'VP_CONFIRM_X_STALLED':msg.type==='PAGE_X_FEED_COVER'?'VP_CONFIRM_X_COVER':'VP_CONFIRM_PLAYER',xPost:msg.xPost,
-    attemptId:msg.attemptId,playerSrc:msg.playerSrc,poster:msg.poster,ordinal:msg.ordinal,...(sole && {solePlayer:true})},{documentId:sender.documentId}).catch(()=>null);
+    attemptId:msg.attemptId,playerSrc:msg.playerSrc,poster:msg.poster,ordinal:msg.ordinal,...(sole && {solePlayer:true})},{documentId:sender.documentId})
+    .then(r=>stalled && r?.ok && r.played && !xPlayedCoverFile(r.played,msg.poster)?{ok:false}:r).catch(()=>null);
   const changed={ok:true,playerChanged:true,message:'帖子或视频已切换，请在想保存的画面上再点一次。'};
   // After scrolling, only the original public attachment or the exact
   // file or verified playlist bound to this player at click time may be saved.
@@ -1142,6 +1143,15 @@ async function savePublicXCard(msg,sender,hasObservedFile=false,playingFile,scro
   }
   if(!item){
     const last=await confirm();
+    if(stalled && temporary && last?.ok && last.played){
+      const file=xPlayedCoverFile(last.played,msg.poster);
+      const final=await confirm();
+      if(!file || !final?.ok || final.played!==file.url)return changed;
+      const title='X '+msg.xPost+(numbered?' 第 '+msg.ordinal+' 段':' · '+poster.asset.split('/')[1]);
+      const warning='原帖信息暂时不可用，已选用这段视频当前播放的 MP4。';
+      const id=await browserDownload(tabId,file.url,title,'mp4',false,undefined,warning,{documentId:sender.documentId,attemptId:msg.attemptId});
+      return {ok:true,id,stalledAsset:poster.asset,message:warning};
+    }
     const played=temporary && mse && removed(last) && xPlayedCoverHls(last.played,msg.poster);
     if(played){
       const match=await engine('matchManifest',{kind:'hls',...played,anonymous:true,xPlaybackStart:true});
@@ -1163,8 +1173,18 @@ async function savePublicXCard(msg,sender,hasObservedFile=false,playingFile,scro
     return;
   }
   const owner={documentId:sender.documentId,attemptId:msg.attemptId};
+  let higherPlaying;
+  if(stalled && item.kind!=='hls' && item.width>0 && item.height>0){
+    const current=await confirm();
+    if(!current?.ok)return changed;
+    const file=current.played && xPlaybackFile(current.played,msg.poster);
+    if(file && file.pixels>item.width*item.height && xPlaybackFile(item.url,msg.poster)){
+      item=withXPlaybackFile(item,file);higherPlaying=file.url;
+    }
+  }
   const confirmFile=async()=>{
     const current=await confirm();
+    if(higherPlaying)return {ok:!!current?.ok && current.played===higherPlaying};
     if(usePreview)return {ok:!!current?.ok && current.played===preview.url};
     const fromPost=official?.postId===msg.xPost || (!numbered && official?.parentPostId===msg.xPost);
     return {ok:!!current?.ok || (removed(current) && item.url===official?.url && fromPost &&
