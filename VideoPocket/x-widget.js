@@ -4,6 +4,7 @@
   if (location.pathname !== '/embed/Tweet.html' || !/^\d{1,22}$/.test(postId || '')) return;
 
   const controls = new Map();
+  const transfers = new Map();
   const ownButtons = new WeakSet();
   let items = [], source = '', scheduled = false, hidden = true, hudVersion = 0;
   let loading = false, failures = 0, pendingSource = '', retryTimer, nextGestureRetry = 0;
@@ -171,16 +172,15 @@
           Math.min(box.right, card.box.right) - Math.max(box.left, card.box.left) > 1 &&
           Math.min(box.bottom, card.box.bottom) - Math.max(box.top, card.box.top) > 1)) cards.delete(index);
     }
-    if(!cards.size && !videos.length && items.length===1 && items[0].pollVideo){
+    if(!cards.size && !videos.length && items.length===1 && (items[0].pollVideo || items[0].textVideoCard)){
       const articles=document.querySelectorAll('article');
       const article=articles.length===1 && articles[0];
       if(!article || article.closest('[hidden],[inert],[aria-hidden="true"]'))return cards;
       const texts=article.querySelectorAll('[data-testid="tweetText"]'),times=article.querySelectorAll('a[href] time');
       const surface=texts.length===1 && texts[0],link=times.length===1 && times[0].closest('a');
       if(surface && !surface.closest('a,button,[hidden],[inert],[aria-hidden="true"]') && visible(surface) &&
-         link && visible(link) && /^https:\/\/(?:x|twitter)\.com$/.test(link.origin) &&
-         new RegExp('^/(?:[a-zA-Z0-9_]{1,15}|i/web)/status/'+postId+'/?$').test(link.pathname))
-        cards.set(items[0].index,{item:items[0],surface,img:link,poll:true});
+         link && visible(link) && officialPost(link,postId))
+        cards.set(items[0].index,{item:items[0],surface,img:link,inlineText:true});
     }
     return cards;
   }
@@ -188,7 +188,7 @@
   function stillOnCard(state, card) {
     if (!card || card.img !== state.img || card.surface !== state.surface || !state.button.isConnected) return false;
     const rect = state.button.getBoundingClientRect();
-    if(card.poll)return state.button.previousElementSibling===card.surface && visible(state.button) && rect.width>0 && rect.height>0;
+    if(card.inlineText)return state.button.previousElementSibling===card.surface && visible(state.button) && rect.width>0 && rect.height>0;
     const box = card.box;
     return rect.width > 0 && rect.height > 0 && rect.left >= box.left && rect.right <= box.right &&
       rect.top >= box.top && rect.bottom <= box.bottom;
@@ -196,6 +196,8 @@
 
   function createControl(card) {
     const {item, img, surface} = card;
+    const key=cardKey(item),record=transfers.get(key) || {};
+    transfers.set(key,record);
     const button = document.createElement('button');
     const state = {button, img, surface, attemptId:null};
     ownButtons.add(button);
@@ -206,52 +208,65 @@
       button.setAttribute('aria-label', '第 ' + (item.index + 1) + ' 个视频，' + text);
     }
     button.setAttribute('aria-live', 'polite');
-    label('下载视频');
+    state.paint=()=>{
+      label(record.result?(record.failed?'重试下载':'已保存'):record.job?.queued?'已排队':record.job || Number.isInteger(record.downloadId)?'已开始下载':record.pending?'正在获取':'下载视频');
+      button.title=record.result || record.job?.message || (Number.isInteger(record.downloadId)?'按 Ctrl+J 查看下载进度':'');
+    };
+    state.paint();
     button.style.cssText = 'position:fixed;z-index:2147483647;box-sizing:border-box;padding:5px 10px;border:1px solid #ffffff75;border-radius:16px;background:#173f36;color:white;font:600 13px/18px system-ui,sans-serif;cursor:pointer;white-space:nowrap;';
     state.save = async () => {
-      if (state.attemptId) return {ok:false, error:'这段视频正在核对中，请稍后再试。'};
+      if (record.pending) return {ok:false, error:'这段视频正在核对中，请稍后再试。'};
       if (!stillOnCard(state, currentCards().get(cardKey(item)))) {
         schedule();
         return {ok:false, error:'视频封面已移动，请重新选择要下载的那一段。'};
       }
+      if(record.job){state.paint();return record.job;}
       const attemptId = crypto.randomUUID().replaceAll('-', '');
-      state.attemptId = attemptId;
+      state.attemptId = attemptId;record.pending=true;
       try {
-        if(Number.isInteger(state.downloadId)){
-          const running=await globalThis.videoPocketActiveXFile(state.downloadId,state.latestId);
+        if(Number.isInteger(record.downloadId)){
+          const running=await globalThis.videoPocketActiveXFile(record.downloadId,record.latestId);
           if(!stillOnCard(state,currentCards().get(cardKey(item))))return {ok:false,error:'视频已切换，请重新下载。'};
-          if(running){if(!state.result){label(running.paused?'已暂停':running.queued?'已排队':'正在下载');button.title=running.message;}return running;}
+          if(running){if(!record.result){label(running.paused?'已暂停':running.queued?'已排队':'正在下载');button.title=running.message;}return running;}
         }
-        state.latestId=attemptId;state.result=null;state.downloadId=null;
+        record.latestId=attemptId;record.result=null;record.downloadId=null;
         label('正在获取');
         const result = await chrome.runtime.sendMessage({type:'PAGE_X_WIDGET_SAVE', source,
-          index:item.index, mediaId:item.mediaId, poster:item.poster, attemptId,...(item.quoteId && {quoteId:item.quoteId}),...(card.watch && {soleAttachment:true}),...(card.poll && {pollVideo:true})});
+          index:item.index, mediaId:item.mediaId, poster:item.poster, attemptId,...(item.quoteId && {quoteId:item.quoteId}),...(card.watch && {soleAttachment:true}),
+          ...(card.inlineText && (item.pollVideo?{pollVideo:true}:{textVideoCard:true}))});
         if (!result?.ok || !(Number.isInteger(result.id) || result.jobId)) throw Error(result?.error || '下载未开始，请重试');
-        if(Number.isInteger(result.id))state.downloadId=result.id;
-        if(!state.result){
+        if(!record.result){
+          if(Number.isInteger(result.id))record.downloadId=result.id;
+          if(result.jobId)record.job=result;
           label(result.queued?'已排队':'已开始下载');
           button.title = result.jobId?'打开视频口袋查看分段下载进度':'按 Ctrl+J 查看下载进度';
         }
         return result;
       } catch (error) {
-        label('重试下载');
-        button.title = error.message;
+        if(!record.result){record.result=error.message;record.failed=true;state.paint();}
         return {ok:false, error:error.message};
       } finally {
-        state.attemptId = null;
-        setTimeout(() => { if (button.isConnected && state.latestId===attemptId && !state.result && button.textContent === '已开始下载') label('下载视频'); }, 2600);
+        state.attemptId = null;record.pending=false;
+        const mounted=controls.get(key);if(mounted && mounted!==state)mounted.paint();
+        setTimeout(() => { if (button.isConnected && record.latestId===attemptId && !record.result && !record.job && button.textContent === '已开始下载') label('下载视频'); }, 2600);
       }
     };
-    state.finished=m=>{state.result=m.message;label(m.failed?'重试下载':'已保存');button.title=m.message;};
     button.addEventListener('click', event => {
       event.stopPropagation();
       if (event.isTrusted) void state.save();
     });
     resize.observe(surface);
-    if(card.poll){
+    if(card.inlineText){
       button.style.position='relative';button.style.alignSelf='flex-start';button.style.margin='4px 0';surface.after(button);
     }else document.body.append(button);
     return state;
+  }
+
+  function finishTransfer(message){
+    for(const [key,r] of transfers)if(r.latestId && r.latestId===message.attemptId){
+      r.result=message.message || (message.failed?'下载失败':'已保存');r.failed=!!message.failed;
+      r.job=null;r.downloadId=null;controls.get(key)?.paint();return;
+    }
   }
 
   function render() {
@@ -260,7 +275,7 @@
     for (const [index, state] of controls) {
       const card = cards.get(index);
       if (card?.img === state.img && card.surface === state.surface && state.button.isConnected &&
-          (!card.poll || state.button.previousElementSibling===card.surface)) continue;
+          (!card.inlineText || state.button.previousElementSibling===card.surface)) continue;
       resize.unobserve(state.surface);
       state.button.remove();
       controls.delete(index);
@@ -268,7 +283,7 @@
     for (const [index, card] of cards) {
       if (!card) continue;
       if (!controls.has(index)) controls.set(index, createControl(card));
-      if(card.poll)continue;
+      if(card.inlineText)continue;
       const {button} = controls.get(index);
       button.style.right = Math.round(innerWidth - card.box.right + 5) + 'px';
       button.style.top = Math.round(card.box.top + 5) + 'px';
@@ -299,7 +314,7 @@
   chrome.runtime.onMessage.addListener((message, sender, respond) => {
     if (sender.id !== chrome.runtime.id) return;
     if(message?.type==='VP_X_FILE_RESULT'){
-      for(const [index,state] of controls)if(state.latestId && state.latestId===message.attemptId && stillOnCard(state,currentCards().get(index)))state.finished(message);
+      finishTransfer(message);
     }else if (message?.type === 'VP_CAPTURE_HUD') {
       ++hudVersion;
       hidden = !!message.hidden;

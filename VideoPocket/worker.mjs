@@ -1,5 +1,6 @@
 import {publicReplaySource,readReplayPage,sameReplayPoster} from './x-replay-page.mjs';
 import {xRecoveryAction,recoveryStarter} from './x-recovery.mjs';
+import {createXTextCardHandler} from './x-text-card-worker.mjs';
 import {attachOpenXTabs,watchXTabThaw,xPendingTabKey} from './x-open-tabs.mjs';
 import {giphyGif} from './giphy.mjs';
 import {hasTemporaryFiles} from './temporary-files.mjs';
@@ -38,6 +39,9 @@ const idle = {recording: null, assembly: null};
 const finishing = new Map();
 const starting = new Set();
 const badgeUpdates = new Map();
+const handleXTextCard=createXTextCardHandler({tabs:chrome.tabs,frames:chrome.webNavigation,
+  sourceFor:async postId=>{await ensureEngine();return (await engine('publicXSource',{postId})).source;},
+  download:async(tabId,item,owner,confirm)=>downloadXItem(tabId,item,owner,false,undefined,await inspectXQuality(item),confirm)});
 const captureStarts = new Set();
 const pairChecks = new Map();
 let creating;
@@ -1011,7 +1015,10 @@ async function handlePlayerRecording(msg, sender) {
 }
 
 function xAssemblyOwner(owner,queueAsset,linkScope){
-  return owner?{owner,documentId:owner.documentId,xReceipt:true,...(queueAsset && {xAsset:queueAsset,xScope:linkScope})}:{};
+  // A pasted post has no page receipt or queue slot, but its public video
+  // still has to be a finished attachment if the variant map is unavailable.
+  if(!owner)return queueAsset?{vodOnly:true}:{};
+  return {owner,documentId:owner.documentId,xReceipt:true,...(queueAsset && {xAsset:queueAsset,xScope:linkScope})};
 }
 async function beginXSegments({tabId,url,title,owner,linkScope,queueAsset,replayDuration}){
   await ensureEngine();
@@ -1027,7 +1034,7 @@ async function downloadXItem(tabId,item,owner,preferHls=false,retryOf,higher,con
       await ensureEngine();
       const {file}=await engine('pollFile',{map:item.pollMap,id:item.mediaId});
       if(file){item={...item,...file,kind:'mp4'};higher=await inspectXQuality(item);}
-    }catch{/* The poll also declares its own independent HLS source. */}
+    }catch{/* The same public card also declares its own HLS source. */}
   }
   const title='X '+item.postId+' 第 '+(item.index+1)+' 段';
   const xRecovery=item.hlsUrl?{tabId,url:item.hlsUrl,title,owner,queueAsset:item.queueAsset,linkScope:(await chrome.tabs.get(tabId)).incognito?'private':'normal'}:null;
@@ -1060,7 +1067,7 @@ async function handleXWidget(msg, sender) {
   if (!documentId || !Number.isInteger(frameId) || !Number.isInteger(tab?.id)) throw new Error('这张 X 视频卡片已关闭。');
   if (msg.type === 'PAGE_X_WIDGET_LIST') {
     const items = await readXWidgetItems(sender.url, msg.source, msg.retry === true);
-    return {ok:true, items:items.map(({index,mediaId,poster,label,detail,soleAttachment,linkedCover,pollVideo,quoteId}) => ({index,mediaId,poster,label,detail,...(quoteId && {quoteId}),...(soleAttachment && {soleAttachment:true}),...(linkedCover && {linkedCover:true}),...(pollVideo && {pollVideo:true})}))};
+    return {ok:true, items:items.map(({index,mediaId,poster,label,detail,soleAttachment,linkedCover,pollVideo,textVideoCard,quoteId}) => ({index,mediaId,poster,label,detail,...(quoteId && {quoteId}),...(soleAttachment && {soleAttachment:true}),...(linkedCover && {linkedCover:true}),...(pollVideo && {pollVideo:true}),...(textVideoCard && {textVideoCard:true})}))};
   }
   if (!Number.isSafeInteger(msg.index) || msg.index < 0 || (msg.quoteId!==undefined && (typeof msg.quoteId!=='string' || !/^\d{1,22}$/.test(msg.quoteId))) || !/^[0-9a-f]{32}$/.test(msg.attemptId || '') ||
       typeof msg.mediaId !== 'string' || typeof msg.poster !== 'string') throw new Error('请再点一次想下载的视频。');
@@ -1076,7 +1083,8 @@ async function handleXWidget(msg, sender) {
     };
     const items=await readOnXClick(()=>readXWidgetItems(sender.url,msg.source,true),confirm);
     const item=items.find(i=>i.quoteId===msg.quoteId && i.index===msg.index && i.mediaId===msg.mediaId && i.poster===msg.poster);
-    if(!item || (msg.soleAttachment && !item.soleAttachment) || (msg.pollVideo && !item.pollVideo))throw Error('这段视频已变化，请刷新页面后重试。');
+    if(!item || (msg.soleAttachment && !item.soleAttachment) || (msg.pollVideo && !item.pollVideo) ||
+       (msg.textVideoCard && !item.textVideoCard))throw Error('这段视频已变化，请刷新页面后重试。');
     const higher=await inspectXQuality(item);
     return await downloadXItem(tab.id,item,{documentId,attemptId:msg.attemptId},false,undefined,higher,confirm);
   } finally { starting.delete(lock); }
@@ -1383,6 +1391,7 @@ async function xNativeFileStatus(msg,sender,advance=true){
 }
 async function handlePage(msg, sender) {
   const tabId=sender.tab.id;
+  if(msg.type==='PAGE_X_TEXT_CARD_INFO' || msg.type==='PAGE_X_TEXT_CARD_SAVE')return handleXTextCard(msg,sender);
   if(msg.type==='PAGE_X_FILE_STATUS' || msg.type==='PAGE_X_FILE_PROGRESS'){
     const result=await xNativeFileStatus(msg,sender);
     // A recovered HLS transfer has no trustworthy native MP4 byte total.
@@ -1615,7 +1624,7 @@ chrome.runtime.onMessage.addListener((msg, sender, respond) => {
   if (sender.url === engineUrl && msg.to === "worker") pending = handleEngine(msg);
   else if (sender.url === popupUrl) pending = handlePopup(msg);
   else if (sender.tab && ["PAGE_SAVE","PAGE_SAVE_CURRENT","PAGE_OPTIONS","PAGE_PROTECTED","PAGE_RECORD_END","PAGE_JOB","PAGE_FINISH_LIVE",
-    "PAGE_PLAYER_BEGIN","PAGE_PLAYER_STARTED","PAGE_PLAYER_CHUNK","PAGE_PLAYER_END","PAGE_X_WIDGET_LIST","PAGE_X_WIDGET_SAVE","PAGE_X_FEED_COVER","PAGE_X_STALLED_POST","PAGE_X_FILE_STATUS","PAGE_X_FILE_PROGRESS"].includes(msg.type)) pending = handlePage(msg, sender);
+    "PAGE_PLAYER_BEGIN","PAGE_PLAYER_STARTED","PAGE_PLAYER_CHUNK","PAGE_PLAYER_END","PAGE_X_WIDGET_LIST","PAGE_X_WIDGET_SAVE","PAGE_X_TEXT_CARD_INFO","PAGE_X_TEXT_CARD_SAVE","PAGE_X_FEED_COVER","PAGE_X_STALLED_POST","PAGE_X_FILE_STATUS","PAGE_X_FILE_PROGRESS"].includes(msg.type)) pending = handlePage(msg, sender);
   else return false;
   pending.then(respond, error => respond(fail(error)));
   return true;

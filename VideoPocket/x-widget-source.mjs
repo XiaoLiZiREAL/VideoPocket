@@ -108,28 +108,43 @@ export async function readOnXClick(read,confirm){
 // Use the declared layout. Destination links and unreferenced media are
 // unrelated to the clicked cover and must never supply a download URL.
 const cardPost=Symbol('X card');
-function pollSource(post,item){
-  if(!item || post?.[cardPost]!=='poll')return item;
+function legacyVideoCard(name){
+  return name==='appplayer' || (typeof name==='string' && /^\d{1,22}:video_direct_message$/.test(name));
+}
+function withCardSources(post,item){
+  const type=post?.[cardPost];
+  if(!item || (type!=='poll' && type!=='legacy-video'))return item;
+  // Even when X omits duration, this public card can only save an ended
+  // playlist belonging to the media ID validated with its poster below.
+  if(type==='legacy-video')item={...item,queueAsset:widgetPoster(item.poster).asset};
   const field=post.card.binding_values.player_stream_url;
   const match=/^https:\/\/video\.twimg\.com\/(ext_tw_video|amplify_video)\/vmap\/(\d{1,22})\.vmap$/.exec(field?.type==='STRING' && field.string_value);
   return match && match[2]===item.mediaId && item.hlsUrl?.startsWith('https://video.twimg.com/'+match[1]+'/'+item.mediaId+'/')?
     {...item,pollMap:field.string_value}:item;
 }
-function withPollMedia(post){
+function withSinglePlayerMedia(post,type){
   const fields=post.card.binding_values;
   const val=k=>fields?.[k]?.type==='STRING' && fields[k].string_value;
-  const id=val('player_content_id'),url=val('player_hls_url');
+  const rawId=val('player_content_id'),url=val('player_hls_url');
+  const id=type==='legacy-video' && typeof rawId==='string'?rawId.replace(/^13_/,''):rawId;
   const m=typeof url==='string' && /^https:\/\/video\.twimg\.com\/(amplify_video|ext_tw_video)\/(\d{1,22})\/(?:pu\/)?pl\/[\w-]+\.m3u8(?:\?tag=\d{1,10})?$/.exec(url);
   const img=fields?.player_image,poster=img?.type==='IMAGE' && widgetPoster(img.image_value?.url);
-  if(!m || m[2]!==id || !poster || (poster.asset && poster.asset!==m[1]+'/'+id))return post;
+  if(!m || m[2]!==id || !poster || ((type==='legacy-video' || poster.asset) && poster.asset!==m[1]+'/'+id))return post;
   const seconds=val('content_duration_seconds');
   const info={variants:[{content_type:'application/x-mpegURL',url}]};
   if(typeof seconds==='string' && /^\d{1,6}$/.test(seconds))info.duration_millis=Number(seconds)*1000;
-  return {...post,[cardPost]:'poll',mediaDetails:[{type:'video',id_str:id,media_url_https:poster.url,video_info:info}]};
+  return {...post,[cardPost]:type,mediaDetails:[{type:'video',id_str:id,media_url_https:poster.url,video_info:info}]};
 }
 function withCardMedia(post){
+  if(legacyVideoCard(post.card?.name)){
+    if((post.__typename!=null && post.__typename!=='Tweet') || post.video ||
+        (post.mediaDetails!==undefined && !(Array.isArray(post.mediaDetails) && !post.mediaDetails.length)) ||
+        post.photos?.length || post.entities?.media?.length || post.extended_entities?.media?.length ||
+        Object.keys(post.card.binding_values || {}).some(key=>key.startsWith('cover_player_')))return post;
+    return withSinglePlayerMedia(post,'legacy-video');
+  }
   if(post.mediaDetails!==undefined || post.video)return post;
-  if(/^poll[234]choice_video$/.test(post.card?.name))return withPollMedia(post);
+  if(/^poll[234]choice_video$/.test(post.card?.name))return withSinglePlayerMedia(post,'poll');
   if(post.card?.name!=='unified_card')return post;
   const raw=post.card.binding_values?.unified_card?.string_value;
   if(typeof raw!=='string')return post;
@@ -216,7 +231,7 @@ function describeVideos(post, postId, onlyVideo, fromPost=false) {
     const durationLabel = seconds ? Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0') : '';
     const dimensions = item.width && item.height ? item.width + '×' + item.height : '';
     const detail = [durationLabel,dimensions,item.kind==='hls'?'分段视频':'MP4'].filter(Boolean).join(' · ');
-    return {...pollSource(post,item), label, detail, onlyVideo, videoOrder};
+    return {...withCardSources(post,item), label, detail, onlyVideo, videoOrder};
   });
 }
 
@@ -228,6 +243,7 @@ export async function readXWidgetItems(frameUrl, source, revalidate = false) {
   const items=describeVideos(post,postId,onlyVideo);
   if(post?.[cardPost]===true && post.mediaDetails.length===1 && items.length===1)items[0].linkedCover=true;
   if(post?.[cardPost]==='poll' && !post.quoted_tweet && items.length===1)items[0].pollVideo=true;
+  if(post?.[cardPost]==='legacy-video' && !post.quoted_tweet && items.length===1)items[0].textVideoCard=true;
   if(!post?.quoted_tweet && post?.mediaDetails?.length===1 && items.length===1)
     items[0].soleAttachment=true;
   if(includeQuote){
@@ -253,7 +269,7 @@ export async function readXShareResult(link,source,signal){
   if(!post)throw Error('X 没有返回能核对到这条帖子的公开信息。如果你能在原帖播放，可以点画面上的保存按钮。');
   const items=postLinkItems(post,postId,ordinal,photo?ordinal:undefined);
   const external=Array.isArray(post.entities?.urls)?post.entities.urls:[];
-  const pages=!items.length && ordinal==null && !post.quoted_tweet && !post.video && !post.mediaDetails?.length &&
+  const pages=!items.length && ordinal==null && !legacyVideoCard(post.card?.name) && !post.quoted_tweet && !post.video && !post.mediaDetails?.length &&
     !post.entities?.media?.length ? external.slice(0,32).map(e=>e?.expanded_url).filter(u=>typeof u==='string'):[];
   const photosOnly=Array.isArray(post.mediaDetails) && post.mediaDetails.length>0 &&
     post.mediaDetails.every(m=>m?.type==='photo') && !post.video && !post.quoted_tweet;
@@ -311,7 +327,7 @@ export async function readXCardVideo(postId,source,poster,signal) {
   const {entry,index}=candidates[0];
   const id=entry===post ? postId : entry.id_str ?? String(entry.id);
   if(entry!==post && id===postId)return null;
-  const item=pollSource(entry,xWidgetItems(entry,id).find(item=>item.index===index));
+  const item=withCardSources(entry,xWidgetItems(entry,id).find(item=>item.index===index));
   return item && entry!==post?{...item,parentPostId:postId}:item || null;
 }
 

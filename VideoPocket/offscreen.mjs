@@ -185,7 +185,7 @@ async function assemble(job, source) {
       signal,
       transmuxTs,
       anonymous:!!job.progress.linkScope,
-      vodOnly:!!job.xAsset,replayDuration:job.replayDuration,
+      vodOnly:!!job.xAsset || job.vodOnly===true,replayDuration:job.replayDuration,
       xBackup:job.xBackup,
       onXFile(active){Object.assign(job.progress,{xFile:active,done:0,total:0});},
       redditTrack:job.redditTrack,
@@ -335,7 +335,7 @@ function runAssembly(job,source) {
   void assemble(job,source);
 }
 
-function startAssembly({tabId, resultTabId, helperToken, title, url, kind, pair, original, exactFile, tikTokPage, douyinPage, commonsPage, peer, xQuality, redditTrack, responseToken, linkScope = false, pageToken, documentId, frameId, cctvPlayer, cctvPlaylist, liveEdges, owner, xAsset, xScope,xBackup,xReceipt,replayDuration,xDeclaredPoster}) {
+function startAssembly({tabId, resultTabId, helperToken, title, url, kind, pair, original, exactFile, tikTokPage, douyinPage, commonsPage, peer, xQuality, redditTrack, responseToken, linkScope = false, pageToken, documentId, frameId, cctvPlayer, cctvPlaylist, liveEdges, owner, xAsset, xScope,xBackup,xReceipt,replayDuration,xDeclaredPoster,vodOnly}) {
   const strictXFile=xDeclaredPoster!=null;
   if(strictXFile && !(kind==='mp4' && exactFile===true && xReceipt===true && owner?.documentId && owner.documentId===documentId &&
       /^[a-f0-9]{32}$/.test(owner.attemptId || '') && (linkScope==='normal' || linkScope==='private') && linkScope===xScope &&
@@ -356,7 +356,7 @@ function startAssembly({tabId, resultTabId, helperToken, title, url, kind, pair,
   if (!Number.isInteger(tabId) || (kind === 'bili' ? !pair : !/^https?:\/\//i.test(url))) {
     throw new Error('视频地址无效，请重新播放后重试。');
   }
-  const job = {control: new AbortController(), finish: new AbortController(), resultTabId, helperToken, pageToken, cctvPlayer, cctvPlaylist, liveEdges, owner, redditTrack, xAsset, progress: {
+  const job = {control: new AbortController(), finish: new AbortController(), resultTabId, helperToken, pageToken, cctvPlayer, cctvPlaylist, liveEdges, owner, redditTrack, xAsset, vodOnly, progress: {
     id: crypto.randomUUID(), tabId, title, kind, linkScope, ...(xAsset && {xScope}), startedAt:Date.now(), documentId, frameId, needsPage: !!pageToken && !helperToken, done: 0, total: 0, phase: 'fetching'
   }};
   if(kind==='hls' && /^broadcast\/[a-zA-Z0-9]{13}$/.test(xAsset) && Number.isFinite(replayDuration) && replayDuration>0)job.replayDuration=replayDuration;
