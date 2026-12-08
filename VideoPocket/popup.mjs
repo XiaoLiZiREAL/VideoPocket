@@ -223,6 +223,25 @@ function draw() {
     } else extra.unshift(['查找本页下载链接',lookup]);
   }
   const waiting=state.waiting || [];
+  if(pageOK && !loading && !assembly && !recording && !media.protected && !selectedUrl &&
+      /^https:\/\/platform\.(?:twitter|x)\.com\/embed\/Tweet\.html\?/.test(tab?.url) && parseXPostLink(tab.url)){
+    mode='x-embed';el('sources').open=false;
+    title='保存这条 X 帖子的视频';desc='只有一段时直接下载；有多段时，点想保存的封面。';
+    caption='下载视频';symbol='↓';
+    for(let i=extra.length-1;i>=0;i--)if(!/录制/.test(extra[i][0]))extra.splice(i,1);
+    action=async()=>{
+      if(busy)return;busy=true;draw();
+      try{
+        const msg={type:'VP_X_WIDGET_CURRENT',page:tab.url};
+        const result=await chrome.tabs.sendMessage(tab.id,msg,{frameId:0});
+        if(result?.lookup===true){await downloadCurrentPost(tab,result.visualOnly===true);return;}
+        feedback(result?.message || result?.error || '未能确认下载状态，请查看浏览器下载记录。',!result?.ok);
+      }catch(e){
+        if(/Receiving end does not exist/i.test(e.message))await downloadCurrentPost(tab);
+        else feedback('请重新打开视频口袋。',true);
+      }finally{busy=false;draw();}
+    };
+  }
   const xQueue=assembly ? !!assembly.xScope && assembly.tabId===tab?.id && !assembly.live : waiting.length>0;
   if(pageOK && !loading && (!assembly || xQueue) && !recording && /^https:\/\/(?:(?:www|mobile)\.)?(?:x|twitter)\.com(?:\/|$)/.test(tab?.url)){
     mode='x-direct';el("sources").open=false;
@@ -243,6 +262,7 @@ function draw() {
       if(busy)return;busy=true;draw();
       try{
         const result=chrome.tabs.sendMessage?await chrome.tabs.sendMessage(tab.id,{type:'VP_X_VISIBLE_SAVE',page:tab.url,...(named || {})},{frameId:0}):{missing:true};
+        if(result?.choosePost && named && named.ordinal===null && !named.photo && !media.protected){await downloadCurrentPost(tab,true);return;}
         if(result?.missing && named && !media.protected){await downloadCurrentPost(tab);return;}
         feedback(result?.message || result?.error || '请播放想保存的视频，再点画面上的下载按钮。',!result?.ok);
       }catch(e){if(named && !media.protected && /Receiving end does not exist/i.test(e.message))await downloadCurrentPost(tab);else feedback('请刷新 X 网页，再点视频画面上的下载按钮。',true);}

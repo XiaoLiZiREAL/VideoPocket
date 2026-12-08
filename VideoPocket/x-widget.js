@@ -303,7 +303,7 @@
       button.title=record.result || record.job?.message || (Number.isInteger(record.downloadId)?'按 Ctrl+J 查看下载进度':'');
     };
     button.style.cssText = 'position:fixed;z-index:2147483647;box-sizing:border-box;padding:5px 10px;border:1px solid #ffffff75;border-radius:16px;background:#173f36;color:white;font:600 13px/18px system-ui,sans-serif;cursor:pointer;white-space:nowrap;';
-    state.save = async () => {
+    state.save = async (soleVideo=false) => {
       if (record.pending) return {ok:false, error:'这段视频正在核对中，请稍后再试。'};
       if (!stillOnCard(state, currentCards().get(cardKey(item)))) {
         schedule();
@@ -320,7 +320,7 @@
         }
         record.latestId=attemptId;record.result=null;record.downloadId=null;
         label('正在获取');
-        const result = await chrome.runtime.sendMessage({type:'PAGE_X_WIDGET_SAVE', source,
+        const result = await chrome.runtime.sendMessage({type:'PAGE_X_WIDGET_SAVE', source,...(soleVideo && {soleVideo:true}),
           index:item.index, mediaId:item.mediaId, poster:item.poster, attemptId,...(item.quoteId && {quoteId:item.quoteId}),...(card.watch && {soleAttachment:true}),
           ...(item.promoRole && {promoRole:item.promoRole}),...(card.inlineText && (item.pollVideo?{pollVideo:true}:{textVideoCard:true}))});
         if (!result?.ok || !(Number.isInteger(result.id) || result.jobId)) throw Error(result?.error || '下载未开始，请重试');
@@ -413,6 +413,23 @@
       ++hudVersion;
       hidden = !!message.hidden;
       render();
+    } else if (message?.type === 'VP_X_WIDGET_CURRENT') {
+      if((sender.url?sender.url!==chrome.runtime.getURL('popup.html'):sender.origin!==extensionOrigin) ||
+          window!==window.top || message.page!==location.href || !samePost()){
+        respond({error:'网页已切换，请重新打开视频口袋。'});return;
+      }
+      const cards=currentCards();
+      const matches=[...cards].filter(([key,c])=>controls.has(key) && stillOnCard(controls.get(key),c));
+      // A focused download control identifies the intended clip, even on a
+      // four-video post. With no selection, only a known sole video qualifies.
+      const focused=matches.filter(([key])=>{
+        const b=controls.get(key).button;
+        return b.getRootNode().activeElement===b;
+      });
+      const sole=matches.length===1 && matches[0][1].item.onlyVideo && items.length===1;
+      const target=focused.length===1?focused[0]:sole?matches[0]:null;
+      if(!target){respond({lookup:true,...(items.length>1 && {visualOnly:true})});return;}
+      controls.get(target[0]).save(!focused.length).then(respond,()=>respond({error:'下载未开始，请重试。'}));return true;
     } else if (message?.type === 'VP_X_WIDGET_CHOICES') {
       const choices = [];
       for (const [index, card] of currentCards()) {

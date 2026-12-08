@@ -235,7 +235,7 @@
       if(found.size>1)break;
     }
     if(!found.size)return null;
-    if(found.size>1 || hasPausedPlayer)return {error:'这页有多个视频。请直接点想保存的画面上的「下载视频」。'};
+    if(found.size>1 || hasPausedPlayer)return {...(found.size>1 && !hasPausedPlayer && message.postId && !message.ordinal && {choosePost:true}),error:'这页有多个视频。请直接点想保存的画面上的「下载视频」。'};
     return saveTarget(found.values().next().value);
   };
   function display(target){

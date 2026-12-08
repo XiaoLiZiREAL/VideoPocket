@@ -298,6 +298,7 @@ async function findPost(page,pickedUrl,showArchiveFiles=false,menuTab,resultBox,
     const {items,pages,photosOnly}=await readXShareResult(post,source,signal);
     if (generation !== version) return;
     if(!items.length){
+      if(page?.visualOnly)throw Error('没有可确认的视频封面，请直接点想保存的画面上的「下载视频」。');
       const publishers=xPublisherPages(pages);
       if(!publishers.length)throw Error(photosOnly?'X 只列出了图片，没有视频附件。':post.photo?'这条图片帖没有可直接保存的视频。':'这条公开帖子没有可直接保存的视频。');
       for(const {page:target,label} of publishers){
@@ -310,8 +311,14 @@ async function findPost(page,pickedUrl,showArchiveFiles=false,menuTab,resultBox,
     }
     const selected = post.ordinal === null ? items.find(i => i.onlyVideo)
       : items.find(i => i.videoOrder && i.index + 1 === post.ordinal);
-    if (selected && !post.photo) { await download(selected, source, version, page, post.ordinal); return; }
-    if(page && !(post.ordinal===null && items.length===2 && items.some(i=>i.promoRole==='cover') && items.some(i=>i.promoRole==='main'))){
+    if (selected && !post.photo && !page?.visualOnly) { await download(selected, source, version, page, post.ordinal); return; }
+    // When a plain post contains several distinct videos, a thumbnail is a
+    // useful explicit choice. Never substitute one for a numbered or photo URL.
+    const covers=items.map(i=>xChoiceThumbnail(i.poster));
+    const visualPost=post.ordinal===null && !post.photo && items.length>=2 && items.length<=4 &&
+      items.every(i=>i.postId===post.postId && !i.parentPostId && !i.promoRole) &&
+      covers.every(Boolean) && new Set(covers.map(u=>new URL(u).pathname)).size===items.length;
+    if(page && !visualPost && !(post.ordinal===null && items.length===2 && items.some(i=>i.promoRole==='cover') && items.some(i=>i.promoRole==='main'))){
       status.textContent='没有确认到你要的那一段。请在想保存的视频画面上直接点「下载视频」。';
       return;
     }
@@ -333,7 +340,7 @@ async function findPost(page,pickedUrl,showArchiveFiles=false,menuTab,resultBox,
       button.addEventListener('click', () => { if (version === generation && !submit.disabled) void download(item,source,version,page,otherPosition?item.index+1:undefined); });
       choices.append(button);
     }
-    status.textContent = post.photo?'链接指向第 '+post.ordinal+' 项图片。下面是同帖其他视频，点选后才会下载。':otherPosition?'链接指向第 '+post.ordinal+' 项，这个位置没有可直接下载的视频。下面是同帖其他视频，点选后才会下载。':'点想保存的那一段即可下载。';
+    status.textContent = post.photo?'链接指向第 '+post.ordinal+' 项图片。下面是同帖其他视频，点选后才会下载。':otherPosition?'链接指向第 '+post.ordinal+' 项，这个位置没有可直接下载的视频。下面是同帖其他视频，点选后才会下载。':visualPost?'点想保存的视频封面，即可下载。':'点想保存的那一段即可下载。';
   } catch (error) {
     if (generation === version) status.textContent = error.message;
   } finally {
@@ -346,10 +353,10 @@ export function findPageFiles(address){
   input.value=address;
   return findPost(null,address);
 }
-export function downloadCurrentPost(tab) {
+export function downloadCurrentPost(tab,visualOnly=false) {
   const post = parseXPostLink(tab.url);
   if ((!post && !streamablePage(tab.url) && !archivePage(tab.url) && !commonsVideo(tab.url) && !douyinPost(tab.url) && !blueskyPostLink(tab.url) && !redditLink(tab.url)) || submit.disabled) return;
-  return findPost({id:tab.id,url:tab.url,ordinal:post?.ordinal});
+  return findPost({id:tab.id,url:tab.url,ordinal:post?.ordinal,visualOnly});
 }
 export async function startMenuLink(tab){
   const version=generation;

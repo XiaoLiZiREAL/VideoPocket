@@ -936,7 +936,8 @@
         if(cover){Promise.resolve(cover).then(respond,()=>respond({error:'封面已变化，请再点一次下载。'}));return true;}
       }
       const video=chosen?recent:playing.length===1?playing[0]:visible.length===1?visible[0]:null;
-      if(!video){respond({missing:!visible.length,error:visible.length?'这页有多个视频。直接点想保存的画面上的「下载视频」即可。':'当前没有可确认的视频。请让想保存的视频出现在画面上，再点下载。'});return;}
+      if(!video){respond({missing:!visible.length,...(visible.length>1 && message.postId && !message.ordinal && !message.photo &&
+        !visible.some(protectedVideo) && {choosePost:true}),error:visible.length?'这页有多个视频。直接点想保存的画面上的「下载视频」即可。':'当前没有可确认的视频。请让想保存的视频出现在画面上，再点下载。'});return;}
       if(protectedVideo(video) || pendingClicks.has(video) || jobLabel(video)){
         respond({error:protectedVideo(video)?'这个播放器已启用内容保护。':'这段视频正在处理，请稍候。'});return;
       }
