@@ -687,16 +687,16 @@
 
   // While a feed player is loading its source stamp is expected to change once.
   // Bind that transition to the original attachment, never to the other playing video.
-  function bareSearchPlayer(v,id,ordinal){
+  function bareSearchPlayer(v,id,ordinal,fileOwner){
     const article=v.closest('article'),shell=v.closest(xPlayerArea);
     if(location.pathname!=='/search' || !article || !shell || shell.closest('article')!==article ||
       !id || v.closest('[role="dialog"],[hidden],[inert],[aria-hidden="true"]') ||
       article.querySelector('article,[data-testid="quoteTweet"],[data-testid^="card."],iframe') ||
       shell.querySelector('img') ||
-      v.poster || v.querySelector('source') || v.srcObject || v.error || protectedVideo(v))return false;
+      v.poster || (!fileOwner && v.querySelector('source')) || v.srcObject || v.error || protectedVideo(v))return false;
     const link=v.closest('a[href]'),role=v.closest('[role="link"]');
     if(ordinal==null){
-      if(link || role || article.querySelectorAll('video').length!==1 || [...article.querySelectorAll(xPlayerArea)].some(area=>!area.contains(v)))return false;
+      if(link || role || (fileOwner?shell.querySelectorAll('video').length!==1:article.querySelectorAll('video').length!==1 || [...article.querySelectorAll(xPlayerArea)].some(area=>!area.contains(v))))return false;
     }else{
       const number=xNumberedLink(link);
       if(!number || number.id!==id || number.ordinal!==ordinal || link.origin!==location.origin || link.search || link.hash ||
@@ -708,7 +708,22 @@
     if(times.length!==1)return false;
     const a=times[0].closest('a');
     return a.origin===location.origin && !a.username && !a.password && new RegExp('^/(?:\\w{1,15}|i/web)/status/'+id+'/?$').test(a.pathname) &&
-      (hasNoXPlayerSource(v) || !!v.src && v.src.startsWith('blob:'+location.origin+'/') && (!v.currentSrc || v.currentSrc===v.src));
+      (fileOwner?!!currentXSource(v,fileOwner):hasNoXPlayerSource(v) || !!v.src && v.src.startsWith('blob:'+location.origin+'/') && (!v.currentSrc || v.currentSrc===v.src));
+  }
+  function searchFileReceipt(v,stamp){
+    if(location.pathname!=='/search' || !stamp.xPost || stamp.poster || !stamp.url?.startsWith('https://video.twimg.com/') || !/\.mp4(?:\?|$)/i.test(stamp.url))return;
+    const owner=singleXSource(v),article=v.closest('article'),area=v.closest(xPlayerArea),link=v.closest('a[href]'),href=link?.href;
+    if(!owner || currentXSource(v,owner)!==stamp.url || !bareSearchPlayer(v,stamp.xPost,stamp.ordinal,owner) || !xOnScreen(v,true))return;
+    const watch=watchXPostPlayback(v),page=location.href,scroll=xScroll,rect=v.getBoundingClientRect();
+    return {close:watch.close,valid(){
+      const src=watch.current(),now=v.getBoundingClientRect();
+      const away=scroll!==xScroll && now.width>0 && now.height>0 && (now.top!==rect.top || now.left!==rect.left) &&
+        (now.bottom<=0 || now.top>=innerHeight || now.right<=0 || now.left>=innerWidth) && v.checkVisibility({checkOpacity:true,checkVisibilityCSS:true});
+      return src?.owner===owner && src.url===stamp.url && page===location.href && !document.hidden &&
+        v.closest('article')===article && v.closest(xPlayerArea)===area && v.closest('a[href]')===link && link?.href===href &&
+        sameVideo(v,stamp) && bareSearchPlayer(v,stamp.xPost,stamp.ordinal,owner) && (away || xOnScreen(v,true)) &&
+        v.duration!==Infinity && (!v.seekable?.length || v.seekable.start(0)<=1) && (v.readyState<2 || !movingTimeline(v));
+    }};
   }
   function xLoadingTarget(v,stamp){
     if(!isXFullscreenPage || v.srcObject || protectedVideo(v) || !stamp.xPost)return null;
@@ -1080,6 +1095,11 @@
     }
     if (message?.type === 'VP_CONFIRM_PLAYER') {
       const bound=xResultPlayers.get(message.attemptId)?.deref(),waiting=bound && downloadAttempts.get(bound);
+      if(message.searchFile===true){
+        const s=waiting?.stamp;
+        respond({ok:!!waiting?.searchFile && waiting.id===message.attemptId && s.xPost===message.xPost && s.ordinal===message.ordinal &&
+          s.url===message.playerSrc && waiting.searchFile.valid()});return;
+      }
       if(message.quoteParent && (!bound || globalThis.videoPocketQuoteParent?.(bound.closest('article'),bound)!==message.quoteParent)){respond({ok:false});return;}
       if(waiting?.id===message.attemptId && waiting?.waitedGuard && !waiting.waitedGuard.sameTarget()){
         const stamp=waiting.stamp;
@@ -1573,11 +1593,12 @@
             }
           }
           if(!url && video===activeVideo)showMessage('正在查找这条视频…');
-          response=await chrome.runtime.sendMessage(url?{type:'PAGE_SAVE',url,attemptId:attempt.id,...binding}:
+          if(isXFilePage && url && url===stamp.url && binding.searchList && !binding.quoteParent)attempt.searchFile=searchFileReceipt(video,stamp);
+          response=await chrome.runtime.sendMessage(url?{type:'PAGE_SAVE',url,attemptId:attempt.id,...binding,...(attempt.searchFile && {searchFile:true})}:
             {type:'PAGE_SAVE_CURRENT',playerSrc:source,attemptId:attempt.id,...binding,...(widgetSave?.widgetSource && {widgetSource:widgetSave.widgetSource})});
           if(!url && response?.widgetLookup && widgetSave)response=await widgetSave() || response;
         }
-      }finally{delete attempt.confirmStalled;delete attempt.confirmScrolled;delete attempt.readPlayback;delete attempt.waitedGuard;if(clear)clear();}
+      }finally{attempt.searchFile?.close();delete attempt.searchFile;delete attempt.confirmStalled;delete attempt.confirmScrolled;delete attempt.readPlayback;delete attempt.waitedGuard;if(clear)clear();}
       if(attempt.stalled && response?.stalledAsset)attempt.stalled.asset=response.stalledAsset;
       if(isXFilePage && Number.isInteger(response?.id)){attempt.downloadId=response.id;syncFileProgress();}
       if (attempt.failed) return {error:'文件下载中断，请重试。'};

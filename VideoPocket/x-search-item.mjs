@@ -1,4 +1,4 @@
-import {widgetPoster,xWidgetItems,xPlaybackFile,xGifAsset,xDeclaredSource} from './x-player.mjs';
+import {widgetPoster,xWidgetItems,xPlaybackFile,xProgressiveFile,xGifAsset,xDeclaredSource} from './x-player.mjs';
 
 // Some public master playlists carry a CDN version as well as a tag. A
 // declaration with either value must still exactly match the post's variant.
@@ -34,26 +34,41 @@ export function selectSearchMedia(post,id,poster,ordinal,declared){
   return item;
 }
 export async function currentSearchItem(api,sender,msg){
-  const bare=msg.bareSearch===true;
+  const direct=msg.searchFile===true && msg.type==='PAGE_SAVE',bare=msg.bareSearch===true || direct;
   if(msg.searchList!==true || sender.frameId!==0 || !sender.documentId || !/^https:\/\/(?:(?:www|mobile)\.)?(?:x|twitter)\.com\//.test(sender.url||'') ||
     !/^\d{1,22}$/.test(msg.xPost||'') || !/^[a-f0-9]{32}$/.test(msg.attemptId||'') ||
-    (bare?(msg.type!=='PAGE_X_STALLED_POST' || msg.poster!=='' || (msg.ordinal!=null && (!Number.isInteger(msg.ordinal) || msg.ordinal<1 || msg.ordinal>4)) || msg.quoteParent!=null || msg.declaredSrc!=null):!widgetPoster(msg.poster)?.asset))return;
+    (bare?((direct?!xProgressiveFile(msg.url):msg.type!=='PAGE_X_STALLED_POST') || msg.poster!=='' || (msg.ordinal!=null && (!Number.isInteger(msg.ordinal) || msg.ordinal<1 || msg.ordinal>4)) || msg.quoteParent!=null || msg.declaredSrc!=null):!widgetPoster(msg.poster)?.asset))return;
   const target={tabId:sender.tab.id,documentIds:[sender.documentId]};
   const parent=msg.quoteParent??null;
   if(parent!==null && (typeof parent!=='string' || !/^\d{1,22}$/.test(parent) || parent===msg.xPost))return;
-  const read=async()=>{const [r]=await api.scripting.executeScript({target,world:'MAIN',func:(id,parent,bare,ordinal)=>{
+  const read=async()=>{const [r]=await api.scripting.executeScript({target,world:'MAIN',func:(id,parent,bare,ordinal,direct)=>{
     if(location.pathname!=='/search')return null;
     if(bare){
-      if(ordinal==null && typeof globalThis.__vpSearchBareMedia1==='function')return globalThis.__vpSearchBareMedia1(id);
+      if(ordinal==null && typeof globalThis.__vpSearchBareMedia1==='function'){
+        const single=globalThis.__vpSearchBareMedia1(id);if(single || !direct)return single;
+        // A validated numbered attachment exposes the ordinary post's media table.
+        // Selection below requires the actual player URL to occur in exactly one row.
+        if(typeof globalThis.__vpSearchBareMedia2==='function'){
+          for(let n=1;n<=4;n++){const record=globalThis.__vpSearchBareMedia2(id,n);if(record)return record;}
+          return null;
+        }
+      }
       return typeof globalThis.__vpSearchBareMedia2==='function'?globalThis.__vpSearchBareMedia2(id,ordinal):false;
     }
     return typeof globalThis.__vpSearchMedia2==='function'?globalThis.__vpSearchMedia2(id,parent):false;
-  },args:[msg.xPost,parent,bare,msg.ordinal??null]});return r?.documentId===sender.documentId && r.frameId===0?r.result:null;};
+  },args:[msg.xPost,parent,bare,msg.ordinal??null,direct]});return r?.documentId===sender.documentId && r.frameId===0?r.result:null;};
   try{
     let record=await read();
     if(record===false){await api.scripting.executeScript({target,world:'MAIN',files:['x-search-page.js']});record=await read();}
     if((record?.quoteParent??null)!==parent)return;
     if(bare){
+      if(direct){
+        const media=record?.mediaDetails;if(!Array.isArray(media) || media.length>4)return;
+        const matches=media.filter(m=>Array.isArray(m?.video_info?.variants) && m.video_info.variants.length<=32 &&
+          m.video_info.variants.some(v=>v?.url===msg.url));
+        if(matches.length!==1)return;
+        return selectSearchMedia(record,msg.xPost,matches[0].media_url_https,msg.ordinal,msg.url);
+      }
       if(msg.ordinal!=null){
         const attachment=record?.mediaDetails?.[msg.ordinal-1];
         return selectSearchMedia(record,msg.xPost,attachment?.media_url_https,msg.ordinal);
@@ -65,8 +80,32 @@ export async function currentSearchItem(api,sender,msg){
     return selectSearchMedia(record,msg.xPost,msg.poster,msg.ordinal,msg.declaredSrc);
   }catch{return;}
 }
+const sameRendition=(now,chosen)=>now && now.url===chosen.url && now.hlsUrl===chosen.hlsUrl && now.mediaId===chosen.mediaId && now.index===chosen.index;
 export async function confirmSearchQuote(api,sender,msg,chosen,check){
   const now=await currentSearchItem(api,sender,msg);
-  if(!now || now.url!==chosen.url || now.hlsUrl!==chosen.hlsUrl || now.mediaId!==chosen.mediaId || now.index!==chosen.index)return {ok:false};
+  if(!sameRendition(now,chosen))return {ok:false};
   return check();
+}
+export async function upgradeSearchFile(url,read,check,transfer){
+  const from=xProgressiveFile(url);if(!from)return;
+  let chosen=await read();
+  for(let n=0;n<2;n++){
+    if(!(xProgressiveFile(chosen?.url)?.pixels>from.pixels))return;
+    let replacement;
+    const result=await transfer(chosen,async()=>{
+      const now=await read();
+      if(!sameRendition(now,chosen)){
+        replacement=now?.mediaId===chosen.mediaId && now.index===chosen.index?now:null;
+        return {ok:false};
+      }
+      return check();
+    });
+    // Only a refused handoff may retry. Loss of permission, a new attachment,
+    // a changed player, or an uncertain transfer must never start another job.
+    if(!result?.playerChanged || !replacement)return result;
+    if(!(await check())?.ok)return result;
+    chosen=replacement;
+  }
+  // Both refreshes still listed the same original source, but their preferred
+  // rendition kept changing. The caller rechecks the click before saving it.
 }
