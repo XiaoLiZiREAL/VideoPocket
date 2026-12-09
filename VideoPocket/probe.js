@@ -57,6 +57,22 @@
   }
   const isXFullscreenPage = /^https:\/\/(?:(?:www|mobile)\.)?(?:x|twitter)\.com$/.test(location.origin) && window===window.top;
   const isXFilePage=/^https:\/\/(?:(?:www|mobile|platform)\.)?(?:x|twitter)\.com$/.test(location.origin);
+  // Resource Timing's default buffer can fill before a video enters view.
+  // Keep only a small in-document window of public X master and video fragment URLs.
+  const xMasters=new Map(),xFragments=new Map();
+  if(isXFullscreenPage && typeof PerformanceObserver==='function'){
+    const observer=new PerformanceObserver(list=>{
+      if(location.pathname!=='/search')return;
+      for(const {name,responseStatus,startTime} of list.getEntries()){
+        if(responseStatus && responseStatus!==200 && responseStatus!==206 || name.length>2048 ||
+           !/^https:\/\/video\.twimg\.com\/(?:amplify_video|ext_tw_video)\/\d{1,22}\//.test(name))continue;
+        const path=name.split('?',1)[0];
+        const set=/\/pl\/[\w-]+\.m3u8$/.test(path)?xMasters:/\/vid\/(?:[\w-]+\/)+[\w-]+\.m4s$/.test(path)?xFragments:null;
+        if(set){set.delete(name);set.set(name,startTime);if(set.size>128)set.delete(set.keys().next().value);}
+      }
+    });
+    observer.observe({type:'resource',buffered:true});
+  }
   if(isXFilePage)globalThis.videoPocketActiveXFile=async(downloadId,attemptId)=>{
     const result=await chrome.runtime.sendMessage({type:'PAGE_X_FILE_STATUS',downloadId,attemptId});
     return result?.active?result:null;
@@ -1154,6 +1170,22 @@
     }
     if (message?.type === 'VP_CONFIRM_PLAYER') {
       const bound=xResultPlayers.get(message.attemptId)?.deref(),waiting=bound && downloadAttempts.get(bound);
+      if(message.playbackEvidence){
+        const ok=isXFullscreenPage && location.pathname==='/search' && !document.hidden &&
+          waiting?.id===message.attemptId && waiting.page===location.href && bound?.isConnected &&
+          message.playerSrc===waiting.stamp.url && sameVideo(bound,waiting.stamp) && bound.readyState>=2 &&
+          !protectedVideo(bound) && !movingTimeline(bound) && xOnScreen(bound) && bound.videoWidth>0 &&
+          Number.isFinite(bound.duration) && bound.duration>0;
+        if(!ok){respond({ok:false});return;}
+        const since=Math.max(0,(waiting.stamp.since || performance.timeOrigin)-performance.timeOrigin-2500);
+        const asset=u=>u.split('/').slice(3,5).join('/');
+        const fragments=[...xFragments].filter(([,time])=>time>=since).map(([u])=>u);
+        const assets=new Set(fragments.map(asset));
+        const masters=[...xMasters.keys()].filter(u=>assets.has(asset(u)));
+        respond({ok:true,duration:bound.duration,masters:masters.length<=4?masters:[],
+          fragments:assets.size===1?fragments.slice(-12):fragments.length<=12?fragments:[]});
+        return;
+      }
       if(message.playingSolo){
         respond({ok:!!waiting?.playingSolo && waiting.id===message.attemptId && waiting.stamp.xPost===message.xPost &&
           waiting.stamp.url===message.playerSrc && waiting.playingSolo(message.playingSolo)});return;

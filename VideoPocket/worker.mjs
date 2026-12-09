@@ -1,5 +1,6 @@
 import {publicReplaySource,readReplayPage,sameReplayPoster} from './x-replay-page.mjs';
 import {rememberUnstarted} from './x-download-history.mjs';
+import {findPlayingHls} from './x-playback-hls.mjs';
 import {currentSearchItem,searchLookupEvidence,lookupReceipt,matchesLookupItem,searchDeclaration,confirmSearchQuote,upgradeSearchFile} from './x-search-item.mjs';
 import {xRecoveryAction,recoveryStarter,confirmedMissing,missingAsset} from './x-recovery.mjs';
 import {createXTextCardHandler} from './x-text-card-worker.mjs';
@@ -1732,7 +1733,17 @@ async function handlePage(msg, sender) {
       return {ok:true,id,message:'已开始下载这段视频的 MP4。'};
     }
   }
-  if(clicked && isXPlayerFrame(sender.url))return xMissingFileResponse(sender,msg,media.protected);
+  if(clicked && isXPlayerFrame(sender.url)){
+    if(!media.protected && !media.incompatibleSource && !msg.quoteParent){
+      const hit=await findPlayingHls(chrome,sender,msg,AbortSignal.timeout(16000)).catch(()=>null);
+      if(hit){
+        const job=await beginXSegments({tabId,url:hit.url,title:'X 视频 '+hit.asset.split('/')[1],
+          owner:{documentId:sender.documentId,attemptId:msg.attemptId},linkScope:sender.tab.incognito?'private':'normal',queueAsset:hit.asset});
+        return {ok:true,...job,message:job.queued?'已排队下载这段视频。':'正在下载并合并这段视频的画面和声音。'};
+      }
+    }
+    return xMissingFileResponse(sender,msg,media.protected);
+  }
   if (media.protected && !media.items.length) return {ok: true, message: "播放器已启用内容保护，请使用网站的离线入口。"};
   if (clicked && !media.protected && !media.items.length) {
     return {ok:true, offerPlayerRecording:true, message:"点工具栏里的「视频口袋」，可以录制当前标签页。"};

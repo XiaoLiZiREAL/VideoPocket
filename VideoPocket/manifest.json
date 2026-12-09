@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "视频口袋 · 一键保存",
-  "version": "1.173.2",
+  "version": "1.174.0",
   "minimum_chrome_version": "127",
   "description": "保存网页视频，自动合并支持的分段视频，也可手动录制当前标签页。",
   "icons": {
@@ -48,7 +48,7 @@
   "content_scripts": [
     {
       "matches": ["https://x.com/*","https://www.x.com/*","https://mobile.x.com/*","https://twitter.com/*","https://www.twitter.com/*","https://mobile.twitter.com/*"],
-      "js": ["x-search-page.js"],
+      "js": ["x-mse-proof.js","x-search-page.js"],
       "world": "MAIN",
       "run_at": "document_start"
     },
