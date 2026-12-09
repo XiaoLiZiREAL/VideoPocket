@@ -34,19 +34,27 @@ export function selectSearchMedia(post,id,poster,ordinal,declared){
   return item;
 }
 export async function currentSearchItem(api,sender,msg){
+  const bare=msg.bareSearch===true;
   if(msg.searchList!==true || sender.frameId!==0 || !sender.documentId || !/^https:\/\/(?:(?:www|mobile)\.)?(?:x|twitter)\.com\//.test(sender.url||'') ||
-    !/^\d{1,22}$/.test(msg.xPost||'') || !/^[a-f0-9]{32}$/.test(msg.attemptId||'') || !widgetPoster(msg.poster)?.asset)return;
+    !/^\d{1,22}$/.test(msg.xPost||'') || !/^[a-f0-9]{32}$/.test(msg.attemptId||'') ||
+    (bare?(msg.type!=='PAGE_X_STALLED_POST' || msg.poster!=='' || msg.ordinal!=null || msg.quoteParent!=null || msg.declaredSrc!=null):!widgetPoster(msg.poster)?.asset))return;
   const target={tabId:sender.tab.id,documentIds:[sender.documentId]};
   const parent=msg.quoteParent??null;
   if(parent!==null && (typeof parent!=='string' || !/^\d{1,22}$/.test(parent) || parent===msg.xPost))return;
-  const read=async()=>{const [r]=await api.scripting.executeScript({target,world:'MAIN',func:(id,parent)=>{
+  const read=async()=>{const [r]=await api.scripting.executeScript({target,world:'MAIN',func:(id,parent,bare)=>{
     if(location.pathname!=='/search')return null;
+    if(bare)return typeof globalThis.__vpSearchBareMedia1==='function'?globalThis.__vpSearchBareMedia1(id):false;
     return typeof globalThis.__vpSearchMedia2==='function'?globalThis.__vpSearchMedia2(id,parent):false;
-  },args:[msg.xPost,parent]});return r?.documentId===sender.documentId && r.frameId===0?r.result:null;};
+  },args:[msg.xPost,parent,bare]});return r?.documentId===sender.documentId && r.frameId===0?r.result:null;};
   try{
     let record=await read();
     if(record===false){await api.scripting.executeScript({target,world:'MAIN',files:['x-search-page.js']});record=await read();}
     if((record?.quoteParent??null)!==parent)return;
+    if(bare){
+      const slots=record?.mediaDetails?.filter(m=>m?.type==='video' || m?.type==='animated_gif');
+      if(slots?.length!==1)return;
+      return selectSearchMedia(record,msg.xPost,slots[0].media_url_https);
+    }
     return selectSearchMedia(record,msg.xPost,msg.poster,msg.ordinal,msg.declaredSrc);
   }catch{return;}
 }

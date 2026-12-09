@@ -1131,6 +1131,19 @@ async function savePublicXCard(msg,sender,hasObservedFile=false,playingFile,scro
     if(new URL(item.hlsUrl).pathname.startsWith('/'+asset+'/'))return {...item,queueAsset:asset};
     return item.kind==='hls'?null:{...item,hlsUrl:undefined,queueAsset:''};
   }
+  if(stalled && msg.bareSearch===true){
+    const miss={ok:false,noMatchingXFile:true,error:'搜索结果里没有能唯一对应这条帖子的视频文件，未开始下载。'};
+    if(msg.viewerPage!==undefined)return miss;
+    const local=await currentSearchItem(chrome,sender,msg);
+    if(!local)return miss;
+    const owner={documentId:sender.documentId,attemptId:msg.attemptId};
+    const check=()=>chrome.tabs.sendMessage(sender.tab.id,{type:'VP_CONFIRM_X_STALLED',bareSearch:true,
+      xPost:msg.xPost,attemptId:msg.attemptId,poster:''},{documentId:sender.documentId}).catch(()=>null);
+    const confirmed=()=>confirmSearchQuote(chrome,sender,msg,local,check);
+    if(!(await check())?.ok)return {ok:true,playerChanged:true,message:'帖子已切换，请在想保存的视频上再点一次。'};
+    const started=await downloadXItem(sender.tab.id,local,owner,false,undefined,await inspectXQuality(local),confirmed);
+    return Number.isInteger(started?.id) || started?.jobId?{...started,stalledAsset:widgetPoster(local.poster).asset}:started;
+  }
   if(stalled && msg.viewerPage!==undefined){
     const link=parseXPostLink(msg.viewerPage);
     if(!numbered || msg.poster!=='' || msg.declaredSrc!=null || link?.postId!==msg.xPost ||

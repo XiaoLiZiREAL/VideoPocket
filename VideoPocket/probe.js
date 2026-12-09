@@ -687,16 +687,31 @@
 
   // While a feed player is loading its source stamp is expected to change once.
   // Bind that transition to the original attachment, never to the other playing video.
+  function bareSearchPlayer(v,id){
+    const article=v.closest('article'),shell=v.closest(xPlayerArea);
+    if(location.pathname!=='/search' || !article || !shell || shell.closest('article')!==article ||
+      !id || article.querySelectorAll('video').length!==1 || v.closest('a[href],[role="link"],[role="dialog"],[hidden],[inert],[aria-hidden="true"]') ||
+      article.querySelector('article,[data-testid="quoteTweet"],[data-testid^="card."],iframe') ||
+      [...article.querySelectorAll(xPlayerArea)].some(area=>!area.contains(v)) || shell.querySelector('img') ||
+      v.poster || v.querySelector('source') || v.srcObject || v.error || protectedVideo(v))return false;
+    const times=[...article.querySelectorAll('a[href] time')];
+    if(times.length!==1)return false;
+    const a=times[0].closest('a');
+    return a.origin===location.origin && !a.username && !a.password && new RegExp('^/(?:\\w{1,15}|i/web)/status/'+id+'/?$').test(a.pathname) &&
+      (hasNoXPlayerSource(v) || !!v.src && v.src.startsWith('blob:'+location.origin+'/') && (!v.currentSrc || v.currentSrc===v.src));
+  }
   function xLoadingTarget(v,stamp){
-    if(!isXFullscreenPage || (v.currentSrc && v.readyState>=2 && v.videoWidth) || v.srcObject || protectedVideo(v) || !stamp.xPost)return null;
+    if(!isXFullscreenPage || v.srcObject || protectedVideo(v) || !stamp.xPost)return null;
     const article=v.closest('article'),selected=!article && xViewerSelection(v);
     const viewer=selected && selected.id===stamp.xPost && selected.ordinal===stamp.ordinal &&
       (v.closest('[role="dialog"]') || document.fullscreenElement);
     const shell=v.closest(xPlayerArea) || article || viewer;
     if(!shell || (!article && (!viewer || !viewer.contains(shell))))return null;
     const link=viewer && !stamp.poster && hasNoXPlayerSource(v) && v.closest('a[href]');
-    if(!link && !/^https:\/\/pbs\.twimg\.com\/(?:amplify_video_thumb|ext_tw_video_thumb|tweet_video_thumb)\//.test(stamp.poster))return null;
-    return {article,shell,viewer:viewer || null,link,stamp,page:location.href,scroll:xScroll,sourceWasPresent:!hasNoXPlayerSource(v)};
+    const bare=!stamp.poster && !stamp.ordinal && bareSearchPlayer(v,stamp.xPost);
+    if(v.currentSrc && v.readyState>=2 && v.videoWidth && !(bare && v.paused && !v.played.length && !movingTimeline(v)))return null;
+    if(!bare && !link && !/^https:\/\/pbs\.twimg\.com\/(?:amplify_video_thumb|ext_tw_video_thumb|tweet_video_thumb)\//.test(stamp.poster))return null;
+    return {article,shell,viewer:viewer || null,link,bare,stamp,page:location.href,scroll:xScroll,sourceWasPresent:!hasNoXPlayerSource(v)};
   }
   function xOnScreen(v,allowLoading=false){
     const r=v.getBoundingClientRect(),l=Math.max(0,r.left),t=Math.max(0,r.top),w=Math.min(innerWidth,r.right)-l,h=Math.min(innerHeight,r.bottom)-t;
@@ -850,6 +865,12 @@
         (!target.stamp.url || target.stamp.url===declaredAtTarget.url);
     };
     try{
+      if(target.bare){
+        const source=v.getAttribute('src');
+        const current=()=>sameTarget() && bareSearchPlayer(v,target.stamp.xPost) && v.getAttribute('src')===source &&
+          v.duration!==Infinity && (!v.seekable?.length || v.seekable.start(0)<=1) && (v.readyState<2 || !movingTimeline(v));
+        return await saveStalledXPost(v,target,current,sameTarget);
+      }
       for(;;){
         if(!sameTarget()){
           if(!confirmScrolled())return stale;
@@ -1024,6 +1045,9 @@
         stamp.xPost===message.xPost && stamp.ordinal===message.ordinal && stamp.poster.split(/[?#]/,1)[0]===message.poster && !!attempt.confirmStalled;
       if(!belongs() || (message.quoteParent && globalThis.videoPocketQuoteParent?.(video.closest('article'),video)!==message.quoteParent)){respond({ok:false});return;}
       if(!stamp.poster){
+        if(message.bareSearch===true){
+          respond({ok:!!attempt.stalled?.bare && attempt.confirmStalled()});return;
+        }
         respond({ok:!!attempt.stalled?.viewer && message.viewerPage===attempt.page &&
           message.declaredSrc==null && attempt.confirmStalled()});return;
       }
@@ -1204,7 +1228,7 @@
       const {owner,url}=stalled.declared;
       return currentXSource(v,owner)===url;
     }
-    if(sameVideo(v,stamp))return hasNoXPlayerSource(v);
+    if(sameVideo(v,stamp))return stalled.bare?bareSearchPlayer(v,stamp.xPost) && v.getAttribute('src')===stalled.bareSource:hasNoXPlayerSource(v);
     if(!stalled.asset || !v.currentSrc || v.error)return false;
     const src=v.currentSrc.split(/[?#]/,1)[0];
     if(stalled.asset.startsWith('tweet_video/'))return src==='https://video.twimg.com/'+stalled.asset+'.mp4';
@@ -1494,6 +1518,8 @@
       if(confirmStalled){
         const article=video.closest('article'),viewer=!article && (video.closest('[role="dialog"]') || document.fullscreenElement);
         attempt.stalled={article,viewer,shell:video.closest(xPlayerArea) || article || viewer,page:location.href,declared};
+        attempt.stalled.bare=!stamp.poster && !stamp.ordinal && bareSearchPlayer(video,stamp.xPost);
+        if(attempt.stalled.bare)attempt.stalled.bareSource=video.getAttribute('src');
       }
       if(isXFilePage)attempt.page=location.href;
       if(isXFilePage){
@@ -1520,6 +1546,7 @@
         if(confirmStalled){
           if(!confirmStalled() && !confirmScrolled?.())return {error:'视频已切换，请重新点选。'};
           response=await chrome.runtime.sendMessage({type:'PAGE_X_STALLED_POST',attemptId:attempt.id,...binding,
+            ...(attempt.stalled.bare && {bareSearch:true}),
             ...(!stamp.poster && attempt.stalled.viewer && {viewerPage:attempt.page}),...(declared && {declaredSrc:declared.url})});
         }else{
           let url=explicitUrl(video);

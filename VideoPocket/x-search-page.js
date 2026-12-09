@@ -1,9 +1,10 @@
 // Runs in X's page world. Observe completed SearchTimeline responses only.
 // Retain identifiers, posters and public CDN renditions, never request data.
 (()=>{
-  if(window!==window.top || globalThis.__vpSearchMedia2)return;
+  if(window!==window.top || globalThis.__vpSearchBareMedia1)return;
   const previous=globalThis.__vpSearchMedia1;
   const posts=new Map(),quotes=new Map(),num=s=>typeof s==='string' && /^\d{1,22}$/.test(s);
+  const nativePosts=new Map();
   function cdn(value,host){
     if(typeof value!=='string'||value.length>2048)return '';
     try{const u=new URL(value);return u.origin==='https://'+host && !u.username && !u.password && !u.hash?u.href:'';}catch{return '';}
@@ -47,6 +48,15 @@
     posts.delete(id);posts.set(id,p || null);
     if(posts.size>160)posts.delete(posts.keys().next().value);
   }
+  function ordinary(t,id,p){
+    const v=t?.legacy,user=t?.core?.user_results?.result,slots=v?.extended_entities?.media;
+    return p && t.__typename==='Tweet' && t.rest_id===id && v?.id_str===id &&
+      (!user?.__typename || user.__typename==='User') && !user?.unavailable_reason && !user?.reason &&
+      (user?.privacy?.protected===false || user?.legacy?.protected===false) && !limited(t) &&
+      !t.card && !v.card && !t.quoted_status_result && !v.is_quote_status && !v.quoted_status_id_str &&
+      !v.retweeted_status_result && !v.retweeted_status_id_str &&
+      Array.isArray(slots) && slots.filter(m=>m?.type==='video' || m?.type==='animated_gif').length===1?p:null;
+  }
   function remember(result,outer=true){
     const t=plain(result),id=t?.rest_id || t?.legacy?.id_str || result?.tweet?.rest_id;if(!num(id))return;
     const original=t.legacy?.retweeted_status_result?.result;
@@ -55,6 +65,10 @@
     quotes.delete(id);quotes.set(id,q && child?unpack(child,q) || null:null);
     if(quotes.size>160)quotes.delete(quotes.keys().next().value);
     const p=unpack(t,id);
+    // A native player without artwork needs stronger ownership evidence. Count
+    // all original video slots, even if the second one is currently unavailable.
+    nativePosts.delete(id);nativePosts.set(id,ordinary(t,id,p));
+    if(nativePosts.size>160)nativePosts.delete(nativePosts.keys().next().value);
     if(!p && !limited(t) && (!t.__typename || t.__typename==='Tweet'))return;
     store(id,p);
   }
@@ -77,7 +91,7 @@
   }
   // An already open result page may predate installation of this observer.
   // Inspect only React props of the exact article selected by its permalink.
-  function rendered(id,parentId){
+  function rendered(id,parentId,bare=false){
     const authorId=parentId || id;
     const found=[...document.querySelectorAll('article')].filter(a=>[...a.querySelectorAll('time')].some(t=>{
       if(t.closest('article')!==a)return false;
@@ -91,6 +105,10 @@
         const props=f.memoizedProps;
         for(const t of [props?.tweet,props?.result,props?.content?.itemContent?.tweet_results?.result]){
           const parent=plain(t);
+          if(bare){
+            if((parent?.rest_id || t?.tweet?.rest_id)===id)return ordinary(parent,id,unpack(t,id));
+            continue;
+          }
           if(parentId && (parent?.rest_id===parentId || t?.tweet?.rest_id===parentId)){
             if(quoteId(parent)!==id || !(parent.core?.user_results?.result || parent.user))return;
             return unpack(parent.quoted_status_result?.result,id);
@@ -112,7 +130,9 @@
     }
     return structuredClone((posts.has(id)?posts.get(id):previous?previous(id):rendered(id)) || null);
   };
-  Object.defineProperty(globalThis,'__vpSearchMedia2',{value:read});
+  Object.defineProperty(globalThis,'__vpSearchBareMedia1',{value:id=>location.pathname==='/search' && num(id)?
+    structuredClone((nativePosts.has(id)?nativePosts.get(id):(!previous || previous(id)) && rendered(id,null,true)) || null):null});
+  if(!globalThis.__vpSearchMedia2)Object.defineProperty(globalThis,'__vpSearchMedia2',{value:read});
   // v1 is immutable in an older live document. It cannot parse quotes.
   // New search batches are authoritative; v1 is only a legacy direct lookup.
   if(!previous)Object.defineProperty(globalThis,'__vpSearchMedia1',{value:read});
@@ -142,5 +162,5 @@
       }).catch(()=>{});
     return result;
   };
-  addEventListener('pagehide',()=>{posts.clear();quotes.clear();});
+  addEventListener('pagehide',()=>{posts.clear();quotes.clear();nativePosts.clear();});
 })();
