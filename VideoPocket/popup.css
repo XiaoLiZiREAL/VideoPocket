@@ -52,7 +52,7 @@ footer { display: flex; align-items: center; justify-content: center; gap: 7px; 
 #bili-parts select {min-width:0;flex:1;font:inherit;padding:5px}
 #bili-parts button {flex:none;cursor:pointer}
 #bili-parts output {display:block;font-size:12px}
-#x-history-result {display:block;font-size:12px;line-height:1.5;overflow-wrap:anywhere}
+#x-history-result {display:block;font-size:12px;line-height:1.5;overflow-wrap:anywhere;white-space:pre-line}
 #download-settings {padding:3px 5px;border:0;background:transparent;color:inherit;text-decoration:underline;text-underline-offset:2px}
 #download-settings-help {flex-basis:100%;text-align:center;overflow-wrap:anywhere}
 footer:has(#download-settings-help:not([hidden])) {flex-wrap:wrap}

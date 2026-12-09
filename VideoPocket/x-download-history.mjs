@@ -2,6 +2,24 @@ import {xProgressiveFile,xGifAsset} from './x-player.mjs';
 
 const week=7*86400000;
 const origin=/^https:\/\/(?:(?:www|mobile|platform)\.)?(?:twitter|x)\.com\//;
+const prestartKey='x-last-unstarted';
+const unstarted={
+  metadata:'X 暂时没有返回视频信息。稍后回到这段视频，再点一次下载。',
+  changed:'插件没能确认还是刚才点的画面。请在想保存的视频上重新点「下载视频」。',
+  missing:'没有找到能确认属于该画面的视频文件。可以先播放几秒，再点「下载视频」。'
+};
+// Trusted content scripts report only the result of the explicit save action.
+// Keep one time and one category in browser-session storage; no post identity.
+export async function rememberUnstarted(api,sender,msg,reply){
+  if(sender?.tab?.incognito!==false || sender.frameId!==0 || !sender.documentId ||
+    !/^https:\/\/(?:(?:www|mobile)\.)?(?:twitter|x)\.com\//.test(sender.url||'') ||
+    !['PAGE_X_FEED_COVER','PAGE_X_STALLED_POST'].includes(msg.type) ||
+    !/^\d{1,22}$/.test(msg.xPost||'') || !/^[0-9a-f]{32}$/.test(msg.attemptId||'') ||
+    !reply || Number.isInteger(reply.id) || reply.jobId || reply.queued)return;
+  const kind=reply.playerChanged===true?'changed':reply.ok===false && reply.temporary===true?'metadata':
+    reply.ok===false && reply.noMatchingXFile===true?'missing':null;
+  if(kind)await api.storage.session.set({[prestartKey]:{kind,time:Date.now()}});
+}
 const notes={
   USER_CANCELED:'下载已取消。',
   FILE_NO_SPACE:'下载文件夹所在的磁盘空间不足。请腾出空间或更换下载文件夹。',
@@ -46,13 +64,18 @@ export function setupXHistory(api,doc){
     try{
       if(!await current()){box.hidden=true;return;}
       out.textContent='正在查看本机下载记录…';
-      const now=Date.now(),rows=await api.downloads.search(historyQuery(now));
+      const now=Date.now(),[rows,entry]=await Promise.all([api.downloads.search(historyQuery(now)).catch(()=>null),
+        api.storage?.session?.get(prestartKey).then(data=>data[prestartKey]).catch(()=>null)]);
       if(!await current() || token!==generation || !box.open)return;
       const item=lastInterrupted(rows,api.runtime.id,now);
-      if(!item){out.textContent='最近没有查到本插件中断的 X 文件下载。如果当时没有开始下载，这里不会有记录。';return;}
-      const when=new Date(item.time).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});
-      out.textContent=when+' 开始下载。'+item.reason+(item.later==='complete'?' 同一视频后来已有文件下载完成。':
-        item.later==='in_progress'?' 同一视频还有下载任务。':' 可按 Ctrl+J 查看浏览器下载记录。');
+      const when=time=>new Date(time).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});
+      const lines=[];
+      if(entry && Object.hasOwn(unstarted,entry.kind) && Number.isSafeInteger(entry.time) && entry.time>=now-week && entry.time<=Date.now())
+        lines.push(when(entry.time)+' 有一次下载未启动。'+unstarted[entry.kind]);
+      if(item)lines.push(when(item.time)+' 开始下载。'+item.reason+(item.later==='complete'?' 同一视频后来已有文件下载完成。':
+        item.later==='in_progress'?' 同一视频还有下载任务。':' 可按 Ctrl+J 查看浏览器下载记录。'));
+      if(!Array.isArray(rows))lines.push('暂时无法查看已启动的浏览器下载记录。');
+      out.textContent=lines.join('\n') || '没有查到近期的 X 下载失败记录。';
     }catch{if(token===generation)out.textContent='暂时无法读取本机下载记录。可按 Ctrl+J 查看。';}
   });
 }

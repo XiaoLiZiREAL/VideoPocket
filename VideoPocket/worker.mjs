@@ -1,4 +1,5 @@
 import {publicReplaySource,readReplayPage,sameReplayPoster} from './x-replay-page.mjs';
+import {rememberUnstarted} from './x-download-history.mjs';
 import {xRecoveryAction,recoveryStarter,confirmedMissing,missingAsset} from './x-recovery.mjs';
 import {createXTextCardHandler} from './x-text-card-worker.mjs';
 import {attachOpenXTabs,watchXTabThaw,xPendingTabKey} from './x-open-tabs.mjs';
@@ -1139,11 +1140,21 @@ async function savePublicXCard(msg,sender,hasObservedFile=false,playingFile,scro
         attemptId:msg.attemptId,poster:'',viewerPage:msg.viewerPage},{documentId:sender.documentId}).catch(()=>null);
       return {ok:r?.ok===true && Object.keys(r).length===1};
     };
-    if(!(await confirm()).ok)return;
-    await ensureEngine();
-    const {source}=await engine('publicXSource',{postId:msg.xPost,stalled:true});
-    if(!source)return;
-    let item=await readOnXClick(()=>readXNumberedCard(msg.xPost,source,msg.ordinal,''),confirm);
+    const changed={ok:true,playerChanged:true,message:'不能确认还是刚点的画面，请在想保存的视频上重新点选。'};
+    if(!(await confirm()).ok)return changed;
+    let item;
+    try{
+      await ensureEngine();
+      const {source}=await engine('publicXSource',{postId:msg.xPost,stalled:true});
+      if(!source)return;
+      item=await readOnXClick(()=>readXNumberedCard(msg.xPost,source,msg.ordinal,''),confirm);
+    }catch(error){
+      if(!(await confirm()).ok)return changed;
+      if(error?.temporary===true || Number.isFinite(error?.retryMs))return {ok:false,temporary:true,error:'X 暂时没有返回视频信息，请稍后再点下载。'};
+      // This lookup has not submitted a transfer. Keep errors after the
+      // download call outside this catch, since their outcome may be unknown.
+      return {ok:false,noMatchingXFile:true,error:'无法从原帖确认这段视频的文件。请播放后再点下载。'};
+    }
     if(!item || item.postId!==msg.xPost || item.index!==msg.ordinal-1 || !item.videoOrder || item.parentPostId)return;
     const asset=widgetPoster(item.poster)?.asset;
     if(!asset)return;
@@ -1465,9 +1476,12 @@ async function handlePage(msg, sender) {
       }
     }
   }
-  if(msg.type==='PAGE_X_STALLED_POST')return (await savePublicXCard(msg,sender)) ||
-    {ok:false,error:'视频还没加载好，原帖也暂时没有可确认的文件。请播放后再点下载。'};
-  if (msg.type === 'PAGE_X_FEED_COVER')return (await savePublicXCard(msg,sender)) || {ok:false,error:'没有匹配到这张封面的视频。'};
+  if(msg.type==='PAGE_X_STALLED_POST' || msg.type==='PAGE_X_FEED_COVER'){
+    const reply=(await savePublicXCard(msg,sender)) || {ok:false,noMatchingXFile:true,error:msg.type==='PAGE_X_STALLED_POST'?
+      '视频还没加载好，原帖也暂时没有可确认的文件。请播放后再点下载。':'没有匹配到这张封面的视频。'};
+    await rememberUnstarted(chrome,sender,msg,reply).catch(()=>{});
+    return reply;
+  }
   if (msg.type === 'PAGE_X_WIDGET_LIST' || msg.type === 'PAGE_X_WIDGET_SAVE') return handleXWidget(msg, sender);
   if (msg.type.startsWith("PAGE_PLAYER_")) return handlePlayerRecording(msg,sender);
   if (msg.type === "PAGE_JOB" || msg.type === "PAGE_FINISH_LIVE") {
