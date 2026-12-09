@@ -5,7 +5,7 @@
   const requests=new Map();
   // Store only card identifiers and outcomes, never DOM nodes from a scrolled feed.
   const receipts=new Map();
-  let scrollCount=0;
+  let scrollCount=0,captureHidden=false,captureEpoch=0;
   const key=t=>JSON.stringify([t.xPost,t.poster,t.ordinal]);
   function paintResult(record){
     if(!record?.message || !button)return false;
@@ -277,6 +277,7 @@
     coverFrame=requestAnimationFrame(follow);
   }
   function hover(node){
+    if(captureHidden)return;
     if(node===host){clearTimeout(hideTimer);return;}
     const area=node?.closest?.(marker);
     let img=node?.closest?.('a[href]') || (node instanceof HTMLImageElement?node:null);
@@ -292,6 +293,14 @@
   document.addEventListener('pointerover',e=>{
     pointer=[e.clientX,e.clientY];hover(e.target);
   },{capture:true,passive:true});
+  globalThis.videoPocketResumeHoveredCover=async node=>{
+    const page=location.href,epoch=captureEpoch;
+    if(captureHidden || pointer || shown || location.pathname!=='/search' || !node?.matches('article :hover'))return;
+    const state=await chrome.runtime.sendMessage({type:'VP_QUERY_HUD'}).catch(()=>null);
+    if(epoch===captureEpoch && state?.hidden===true)captureHidden=true;
+    if(epoch===captureEpoch && state?.hidden===false && !captureHidden && !pointer && !shown && !document.hidden && document.hasFocus() && location.href===page &&
+      node.isConnected && node.matches('article :hover') && !node.querySelector(':hover'))hover(node);
+  };
   document.addEventListener('pointermove',e=>{
     const first=!pointer;pointer=[e.clientX,e.clientY];if(first)hover(e.target);
   },{capture:true,passive:true});
@@ -313,6 +322,9 @@
   },{capture:true,passive:true});
   addEventListener('resize',remove);addEventListener('pagehide',()=>{pointer=null;for(const t of requests.values())closeClick(t);requests.clear();receipts.clear();remove();});
   chrome.runtime.onMessage.addListener((m,_s,reply)=>{
+    if(m?.type==='VP_CAPTURE_HUD' && _s?.id===chrome.runtime.id){
+      captureEpoch++;captureHidden=!!m.hidden;if(captureHidden)remove();else refreshAtPointer();return;
+    }
     if(m?.type==='VP_X_FILE_RESULT' && _s?.id===chrome.runtime.id){
       for(const [k,r] of receipts)if(r.id===m.attemptId){
         r.message=m.message;r.failed=m.failed;

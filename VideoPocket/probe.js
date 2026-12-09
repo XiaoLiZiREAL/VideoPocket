@@ -1598,7 +1598,24 @@
     }
   }
 
-  function show(video) {
+  function restorableSearchPlayer(hit){
+    if(pointerX!=null || activeVideo || hudHidden || document.hidden || !document.hasFocus() || location.pathname!=='/search' ||
+      !hit?.isConnected || !hit.matches('article :hover') || hit.querySelector(':hover') || hit.closest('[inert],[hidden],[aria-hidden="true"]'))return;
+    if(hit instanceof HTMLVideoElement)return xOnScreen(hit,true)?hit:null;
+    const area=hit.closest(xPlayerArea),v=area?.querySelector('video');
+    if(!v)return;
+    // Without a pointer coordinate, accept a control only if its entire
+    // visible hit box lies on this player. Wider wrappers remain ambiguous.
+    const r=hit.getBoundingClientRect(),vr=v.getBoundingClientRect(),l=Math.max(0,r.left),t=Math.max(0,r.top),
+      b=Math.min(innerHeight,r.bottom),end=Math.min(innerWidth,r.right);
+    if(l>=end || t>=b || l<vr.left || end>vr.right || t<vr.top || b>vr.bottom)return;
+    const x=(l+end)/2,y=(t+b)/2,front=document.elementFromPoint(x,y);
+    return front && hit.contains(front) && xVideoUnderControl(hit,area,x,y,true);
+  }
+  if(isXFullscreenPage)globalThis.videoPocketResumeHoveredPlayer=hit=>{
+    const v=restorableSearchPlayer(hit);if(v)show(v,hit);
+  };
+  function show(video,restoredHit) {
     if (hudHidden || !video?.isConnected || douyinTestVideo(video) || protectedVideo(video)) { dismiss(); return; }
     if (!hudKnown) {
       if (!hudQuery) {
@@ -1608,7 +1625,7 @@
         }).catch(() => {}).finally(() => {
           hudKnown = true;
           if (hudHidden) return;
-          if (document.activeElement === video) show(video);
+          if (document.activeElement === video || (restoredHit && restorableSearchPlayer(restoredHit)===video)) show(video);
           else schedulePointer(true);
         });
       }

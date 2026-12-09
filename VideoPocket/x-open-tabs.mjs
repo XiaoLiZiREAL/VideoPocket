@@ -12,6 +12,7 @@ async function documentFor(api,id){
 async function inject(api,tabId,documentId,reason){
   const files=['player-recording.js','x-cover-css.js','probe.js','x-feed-cover.js','x-text-card.js'];
   if(reason==='update')files.push('x-retire-controls.js');
+  files.push('x-resume-hover.js');
   const target={tabId,documentIds:[documentId]};
   await api.scripting.executeScript({target,world:'MAIN',files:['x-search-page.js']}).catch(()=>{});
   return api.scripting.executeScript({target,files});
