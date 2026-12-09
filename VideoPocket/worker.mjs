@@ -1,6 +1,6 @@
 import {publicReplaySource,readReplayPage,sameReplayPoster} from './x-replay-page.mjs';
 import {rememberUnstarted} from './x-download-history.mjs';
-import {currentSearchItem} from './x-search-item.mjs';
+import {currentSearchItem,searchDeclaration} from './x-search-item.mjs';
 import {xRecoveryAction,recoveryStarter,confirmedMissing,missingAsset} from './x-recovery.mjs';
 import {createXTextCardHandler} from './x-text-card-worker.mjs';
 import {attachOpenXTabs,watchXTabThaw,xPendingTabKey} from './x-open-tabs.mjs';
@@ -1164,7 +1164,8 @@ async function savePublicXCard(msg,sender,hasObservedFile=false,playingFile,scro
     return Number.isInteger(result?.id) || result?.jobId?{...result,stalledAsset:asset}:result;
   }
   const declared=stalled && msg.declaredSrc!=null;
-  if(declared && !xDeclaredSource(msg.declaredSrc,msg.poster))return;
+  const searchOnly=declared && !xDeclaredSource(msg.declaredSrc,msg.poster);
+  if(searchOnly && !(msg.searchList===true && searchDeclaration(msg.declaredSrc,msg.poster)))return;
   const declaredFile=declared && xPlayedCoverFile(msg.declaredSrc,msg.poster);
   if(stalled && (!poster?.asset || (msg.ordinal!=null && !numbered)))return;
   const sole=!stalled && msg.type!=='PAGE_X_FEED_COVER' && msg.solePlayer===true && msg.poster==='';
@@ -1203,7 +1204,7 @@ async function savePublicXCard(msg,sender,hasObservedFile=false,playingFile,scro
     msg.type==='PAGE_X_FEED_COVER'?r?.scrolledAway===true || r?.mountedPlayer===true:r?.scrolledPlayer===true);
   const lookupConfirm=async()=>{const r=await confirm();return {ok:!!r?.ok || removed(r)};};
   const first=await confirm();if((scrolledOnly || !first?.ok) && !removed(first))return changed;
-  if(first?.ok && msg.searchList && !declared && !scrolledOnly){
+  if(msg.searchList===true && !scrolledOnly && (first?.ok || (declared && first?.scrolledStalled===true))){
     const local=await currentSearchItem(chrome,sender,msg);
     if(local){
       const started=await downloadXItem(tabId,local,{documentId:sender.documentId,attemptId:msg.attemptId},false,undefined,
@@ -1211,6 +1212,7 @@ async function savePublicXCard(msg,sender,hasObservedFile=false,playingFile,scro
       return stalled && (Number.isInteger(started?.id)||started?.jobId)?{...started,stalledAsset:poster.asset}:started;
     }
   }
+  if(searchOnly)return;
   const preview=msg.type==='PAGE_X_FEED_COVER' && xPlayedCoverFile(first.played,msg.poster);
   const stream=msg.type==='PAGE_X_FEED_COVER' && xPlayedCoverHls(first.played,msg.poster);
   const direct=playingFile && msg.type==='PAGE_SAVE' && msg.url===msg.playerSrc && msg.url===playingFile.url && xPlaybackFile(msg.url,msg.poster);

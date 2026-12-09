@@ -1,6 +1,19 @@
-import {widgetPoster,xWidgetItems,xPlaybackFile,xGifAsset} from './x-player.mjs';
+import {widgetPoster,xWidgetItems,xPlaybackFile,xGifAsset,xDeclaredSource} from './x-player.mjs';
 
-export function selectSearchMedia(post,id,poster,ordinal){
+// Some public master playlists carry a CDN version as well as a tag. A
+// declaration with either value must still exactly match the post's variant.
+export function searchDeclaration(url,poster){
+  if(xDeclaredSource(url,poster))return true;
+  if(typeof url!=='string' || url.length>2048)return false;
+  try{
+    const u=new URL(url),v=u.searchParams.getAll('v'),tag=u.searchParams.getAll('tag');
+    if(!u.pathname.endsWith('.m3u8') || v.length!==1 || !/^[a-f\d]{1,16}$/i.test(v[0]) ||
+      tag.length>1 || (tag.length && !/^\d{1,10}$/.test(tag[0])) || [...u.searchParams.keys()].some(k=>k!=='tag' && k!=='v'))return false;
+    u.search='';return xDeclaredSource(u.href,poster);
+  }catch{return false;}
+}
+
+export function selectSearchMedia(post,id,poster,ordinal,declared){
   const cover=widgetPoster(poster),media=post?.mediaDetails;
   if(!cover?.asset || post?.id_str!==id || !Array.isArray(media) || !media.length || media.length>4 ||
     media.some(m=>!m || !['photo','video','animated_gif'].includes(m.type) ||
@@ -11,6 +24,13 @@ export function selectSearchMedia(post,id,poster,ordinal){
   if(media.filter(m=>widgetPoster(m?.media_url_https)?.key===cover.key).length!==1)return;
   const item=xWidgetItems(post,id).find(i=>widgetPoster(i.poster)?.key===cover.key && (ordinal==null || i.index===ordinal-1));
   if(!item || !(xPlaybackFile(item.url,poster) || xGifAsset(item.url)===cover.asset || item.kind==='hls' && item.queueAsset===cover.asset))return;
+  if(declared!=null){
+    if(!searchDeclaration(declared,poster))return;
+    const match=media[item.index].video_info.variants.some(v=>v.url===declared &&
+      (v.content_type==='video/mp4'?(xPlaybackFile(v.url,poster) || xGifAsset(v.url)===cover.asset):
+        ['application/x-mpegurl','application/vnd.apple.mpegurl'].includes(v.content_type.toLowerCase()) && item.hlsUrl===v.url));
+    if(!match)return;
+  }
   return item;
 }
 export async function currentSearchItem(api,sender,msg){
@@ -24,6 +44,6 @@ export async function currentSearchItem(api,sender,msg){
   try{
     let record=await read();
     if(record===false){await api.scripting.executeScript({target,world:'MAIN',files:['x-search-page.js']});record=await read();}
-    return selectSearchMedia(record,msg.xPost,msg.poster,msg.ordinal);
+    return selectSearchMedia(record,msg.xPost,msg.poster,msg.ordinal,msg.declaredSrc);
   }catch{return;}
 }
