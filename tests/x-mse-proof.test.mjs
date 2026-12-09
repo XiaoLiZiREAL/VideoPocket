@@ -24,6 +24,11 @@ function part(payload,{id=1,extra=''}={}){
     box('trun',u32(0),u32(1)),...(extra?[box(extra,u32(0))]:[]))),box('mdat',payload)]);
 }
 const hex=s=>createHash('sha256').update(s).digest('hex');
+test('hashtag timeline retains proof for the selected video',async()=>{
+  const f=fixture('https://x.com/hashtag/example?src=hashtag_click');
+  await f.append(init()); await f.append(part('one')); await f.append(part('two'));
+  assert.deepEqual(f.read(),['one','two'].map(hex));
+});
 function fixture(url='https://x.com/search?q=example'){
   const videos=[];let time=0,serial=0,fail=false;const digests=[];
   class Events{

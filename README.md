@@ -2,7 +2,7 @@
 
 在 Chrome 或 Edge 里直接保存网页视频。
 
-**[下载本分支的 Windows 安装包 1.174.0](packages/VideoPocket-1.174.0.zip?raw=1)** · [GitHub 正式发布版](https://github.com/XiaoLiZiREAL/VideoPocket/releases/latest/download/VideoPocket.zip) · [全部发布记录](https://github.com/XiaoLiZiREAL/VideoPocket/releases)
+**[下载 Windows 安装包 1.174.1](packages/VideoPocket-1.174.1.zip?raw=1)** · [GitHub 正式发布版](https://github.com/XiaoLiZiREAL/VideoPocket/releases/latest/download/VideoPocket.zip) · [全部发布记录](https://github.com/XiaoLiZiREAL/VideoPocket/releases)
 
 1. 在 Chrome 或 Edge 中下载安装包，右键 ZIP，选择「全部解压」。
 2. 双击「安装助手.cmd」。按提示选择浏览器。
@@ -14,7 +14,7 @@
 
 ### 近期更新
 
-1.174.0 可在 X 搜索页核对播放器使用过的视频分段。遇到没有完整 MP4 地址的视频，匹配成功后会下载平台的分段，将画面和声音合并为文件。仍只需点一次「下载视频」。比对在本机完成，不保存播放记录。
+1.174.1 可在 X 搜索和话题页核对播放器使用过的视频分段。遇到没有完整 MP4 地址的视频，匹配成功后会下载平台的分段，将画面和声音合并为文件。仍只需点一次「下载视频」。比对在本机完成，不保存播放记录。
 
 1.173.2 补充了 X 搜索页单视频帖的识别。播放后封面消失时，若能核实当前画面和原片属于同一附件，仍可直接点「下载视频」保存。
 

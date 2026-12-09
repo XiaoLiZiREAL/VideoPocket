@@ -2,12 +2,13 @@
 // bytes. This is only a cross-check for an original download. No recording,
 // URL lookup, storage, network request or media-key access is performed here.
 (()=>{
-  if(window!==window.top || location.pathname!=='/search' ||
+  const timeline=()=>/^\/(?:search|hashtag\/[^/]+)\/?$/.test(location.pathname);
+  if(window!==window.top || !timeline() ||
     !/^https:\/\/(?:(?:www|mobile)\.)?(?:x|twitter)\.com$/.test(location.origin) ||
     globalThis.__videoPocketXPlaybackProof || !globalThis.MediaSource ||
     !globalThis.SourceBuffer || !globalThis.crypto?.subtle || typeof WeakRef!=='function')return;
   const urls=new Map(),sources=new WeakMap(),blockedVideos=new WeakSet();
-  const active=()=>location.pathname==='/search' && !document.hidden;
+  const active=()=>timeline() && !document.hidden;
   const maxPart=4*1024*1024,maxMeta=64*1024,ttl=30000;
   let inflight=0,allowance=8*1024*1024,last=performance.now();
   const four=(v,i)=>String.fromCharCode(v.getUint8(i),v.getUint8(i+1),v.getUint8(i+2),v.getUint8(i+3));

@@ -60,9 +60,10 @@
   // Resource Timing's default buffer can fill before a video enters view.
   // Keep only a small in-document window of public X master and video fragment URLs.
   const xMasters=new Map(),xFragments=new Map();
+  const xPlaybackTimeline=()=>/^\/(?:search|hashtag\/[^/]+)\/?$/.test(location.pathname);
   if(isXFullscreenPage && typeof PerformanceObserver==='function'){
     const observer=new PerformanceObserver(list=>{
-      if(location.pathname!=='/search')return;
+      if(!xPlaybackTimeline())return;
       for(const {name,responseStatus,startTime} of list.getEntries()){
         if(responseStatus && responseStatus!==200 && responseStatus!==206 || name.length>2048 ||
            !/^https:\/\/video\.twimg\.com\/(?:amplify_video|ext_tw_video)\/\d{1,22}\//.test(name))continue;
@@ -1171,7 +1172,7 @@
     if (message?.type === 'VP_CONFIRM_PLAYER') {
       const bound=xResultPlayers.get(message.attemptId)?.deref(),waiting=bound && downloadAttempts.get(bound);
       if(message.playbackEvidence){
-        const ok=isXFullscreenPage && location.pathname==='/search' && !document.hidden &&
+        const ok=isXFullscreenPage && xPlaybackTimeline() && !document.hidden &&
           waiting?.id===message.attemptId && waiting.page===location.href && bound?.isConnected &&
           message.playerSrc===waiting.stamp.url && sameVideo(bound,waiting.stamp) && bound.readyState>=2 &&
           !protectedVideo(bound) && !movingTimeline(bound) && xOnScreen(bound) && bound.videoWidth>0 &&
