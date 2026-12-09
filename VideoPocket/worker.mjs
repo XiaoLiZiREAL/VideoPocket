@@ -21,7 +21,7 @@ import {findMangoPlayback,getMedia, installDiscovery, savePageBlob, setCaptureHu
 import {matchMangoFragment} from "./hls.mjs";
 import {resolveBiliShare} from './bili-share.mjs';
 import {biliPage,biliTargetMatches,getBiliMedia,readBiliPageRange,releaseBiliRead} from "./bili.mjs";
-import {isXPlayerFrame,widgetPoster,xProgressiveFile,xGifAsset,xPlaybackFile,xPlayedCoverFile,xPlayedCoverHls,xDeclaredSource,withXPlaybackFile,xQueuedAsset,xPlayingWidgetFile,xPlayingFeedPost,xFeedLookupTimeouts,confirmPlayingXFile,confirmScrolledXStream} from "./x-player.mjs";
+import {isXPlayerFrame,xMissingFileResponse,widgetPoster,xProgressiveFile,xGifAsset,xPlaybackFile,xPlayedCoverFile,xPlayedCoverHls,xDeclaredSource,withXPlaybackFile,xQueuedAsset,xPlayingWidgetFile,xPlayingFeedPost,xFeedLookupTimeouts,confirmPlayingXFile,confirmScrolledXStream} from "./x-player.mjs";
 import {publicWidgetUrl,parseXPostLink, parseXUserLink, readXCardVideo, readXSolePlayerVideo, readMissingSearchVideo, readXNumberedCard, readXPostLinkItems, readXWidgetItems, readOnXClick, saveWidgetPopupChoice, widgetPopupChoices} from "./x-widget-source.mjs";
 import {resolveTikTokFile,tikTokPostLink} from "./tiktok.mjs";
 import {bindBlueskyVideo, resolveBlueskyFile, blueskyPostLink, resolveBlueskyPost} from "./bsky.mjs";
@@ -1723,9 +1723,7 @@ async function handlePage(msg, sender) {
       return {ok:true,id,message:'已开始下载这段视频的 MP4。'};
     }
   }
-  if(clicked && isXPlayerFrame(sender.url))return {ok:false,
-    ...(!media.protected && /^https:\/\/platform\.(?:x|twitter)\.com\/embed\/Tweet\.html\?/.test(sender.url) && {widgetLookup:true}),
-    error:media.protected?'这个播放器已启用内容保护。':'没能确认你点的这条视频。请让这段视频播放一下，再点下载。'};
+  if(clicked && isXPlayerFrame(sender.url))return xMissingFileResponse(sender,msg,media.protected);
   if (media.protected && !media.items.length) return {ok: true, message: "播放器已启用内容保护，请使用网站的离线入口。"};
   if (clicked && !media.protected && !media.items.length) {
     return {ok:true, offerPlayerRecording:true, message:"点工具栏里的「视频口袋」，可以录制当前标签页。"};

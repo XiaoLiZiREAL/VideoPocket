@@ -7,6 +7,19 @@ export function isXPlayerFrame(url) {
   try { return officialFrames.has(new URL(url).origin); } catch { return false; }
 }
 
+// Only the top-level X player that initiated this particular download
+// can be offered recording. Nothing in this response starts capture.
+export function xMissingFileResponse(sender,msg,protectedMedia){
+  const error=protectedMedia?'这个播放器已启用内容保护。':'没能确认你点的这条视频。请让这段视频播放一下，再点下载。';
+  const embedded=/^https:\/\/platform\.(?:x|twitter)\.com\/embed\/Tweet\.html\?/.test(sender.url);
+  const fallback={ok:false,error,...(!protectedMedia && embedded && {widgetLookup:true})};
+  if(protectedMedia || sender.frameId!==0 || !sender.documentId || msg.type!=='PAGE_SAVE_CURRENT' ||
+      !/^[0-9a-f]{32}$/.test(msg.attemptId || '') || !isXPlayerFrame(sender.url))return fallback;
+  const origin=new URL(sender.url).origin;
+  if(origin.startsWith('https://platform.') || !msg.playerSrc?.startsWith('blob:'+origin+'/'))return fallback;
+  return {...fallback,offerPlayerRecording:true};
+}
+
 function resourceAsset(address) {
   try {
     const url = new URL(address);

@@ -1262,6 +1262,7 @@
 
   function sameVideo(video, stamp) {
     return !!stamp && video.isConnected && mediaSource(video).url === stamp.url &&
+      (!stamp.xFileFallback || (location.href===stamp.page && video.closest('article')===stamp.article)) &&
       video.srcObject === stamp.stream && playerPoster(video) === stamp.poster && loadTimes.get(video) === stamp.since &&
       (stamp.xPost==null || (stamp.xPost===xPostForVideo(video) && xHint(video,stamp.xPost).ordinal===stamp.ordinal));
   }
@@ -1306,10 +1307,15 @@
     if (canRecord && !sameVideo(video,recordingOffers.get(video))) recordingOffers.set(video,stamp);
     if (activeVideo === video && (failed || canRecord)) {
       show(video);
-      const hint = canRecord ? '点画面上的录制按钮，从现在开始保存。' : '点工具栏里的「视频口袋」录制当前标签页。';
+      const hint = stamp.xFileFallback ? xRecordingHint(video) : canRecord ? '点画面上的录制按钮，从现在开始保存。' : '点工具栏里的「视频口袋」录制当前标签页。';
       showMessage((failed ? '下载失败。' : '') + hint);
     }
     return !!canRecord;
+  }
+
+  function xRecordingHint(video){
+    const action=canRecordFromStart(video)?'从头录制':'从当前进度录制';
+    return '未找到原视频文件。可在视频上重试下载，或点「'+action+'」。录制时请保持播放。';
   }
 
   async function recordingMessage(message) {
@@ -1469,8 +1475,10 @@
     const clickedPost=xPostForVideo(video);
     stamp.xPost=clickedPost;
     stamp.ordinal=xHint(video,clickedPost).ordinal;
-    const fromStart = event.currentTarget === rewindButton;
-    if (fromStart && (!sameVideo(video,recordingOffers.get(video)) || !canRecordFromStart(video) || playerCapture)) return;
+    const secondary = event.currentTarget === rewindButton;
+    const fromStart = secondary && rewindButton.dataset.mode==='start';
+    if (secondary && (rewindButton.hidden || !sameVideo(video,recordingOffers.get(video)) ||
+        (fromStart && !canRecordFromStart(video)) || playerCapture)) { show(video);return; }
     pendingClicks.add(video);
     button.setAttribute('aria-disabled','true');
     try {
@@ -1491,8 +1499,12 @@
       }
       if (sameVideo(video,recordingOffers.get(video))) {
         const offer = recordingOffers.get(video);
-        await startPlayerCapture(video,offer,offer.videoOnly === true,fromStart);
-        return;
+        if (!offer.xFileFallback || secondary) {
+          await startPlayerCapture(video,offer,offer.videoOnly === true,fromStart);
+          return;
+        }
+        recordingOffers.delete(video); // The primary action retries the original file.
+        show(video);
       }
       if (jobLabel(video)) {
         const pageJob=pageJobs.get(video);
@@ -1570,6 +1582,11 @@
         if(running){if(activeVideo===video && !hudHidden)showMessage(running.message);return running;}
       }
       const attempt = {id:localId(),stamp,confirmStalled,readPlayback,confirmScrolled,waitedGuard};
+      if(recordingOffers.get(video)?.xFileFallback) {
+        recordingOffers.delete(video);
+        if(video===activeVideo && !hudHidden)show(video);
+      }
+      const fallbackStamp=isXFullscreenPage?{...stamp,xFileFallback:true,page:location.href,article:video.closest('article')}:null;
       if(confirmStalled){
         const article=video.closest('article'),viewer=!article && (video.closest('[role="dialog"]') || document.fullscreenElement);
         attempt.stalled={article,viewer,shell:video.closest(xPlayerArea) || article || viewer,page:location.href,declared};
@@ -1633,7 +1650,13 @@
       }
       if (response?.jobId) trackJob(response.jobId, video, source, stream,
         /^https:\/\/(?:(?:www|mobile)\.)?(?:x|twitter)\.com$/.test(location.origin)?stamp:undefined,attempt.stalled);
-      if (response?.offerPlayerRecording && offerRecording(video,stamp)) return;
+      if (response?.offerPlayerRecording) {
+        if(fallbackStamp && protectedVideo(video))return {ok:false,error:'这个播放器已启用内容保护。'};
+        if(fallbackStamp && (downloadAttempts.get(video)!==attempt || !sameVideo(video,fallbackStamp)))
+          return {ok:false,playerChanged:true,error:'播放器已切换，请在想保存的视频上再点一次。'};
+        if(downloadAttempts.get(video)===attempt && offerRecording(video,fallbackStamp || stamp))
+          return {ok:false,message:fallbackStamp?xRecordingHint(video):'可以点画面上的录制按钮，从现在开始保存。'};
+      }
       if (video === activeVideo && matchesSave(video,stamp,attempt.stalled)) {
         showMessage(attempt.fileResult || response?.message || response?.error || (response?.ok ? '已提交' : '请打开工具栏中的扩展查看'));
       }
@@ -1742,9 +1765,13 @@
     else button.removeAttribute('aria-disabled');
     let label = jobLabel(video) || (explicitUrl(video) || isXFilePage ? '下载视频' : '保存视频');
     const offer = recordingOffers.get(video);
-    rewindButton.hidden = !!playerCapture || !sameVideo(video,offer) || offer.noRewind || !canRecordFromStart(video);
-    rewindButton.textContent = offer?.videoOnly ? '从头只录画面' : '从头录制';
-    if (sameVideo(video,offer)) label = offer.videoOnly ? '只录画面' : '录制这条视频';
+    const offered=sameVideo(video,offer);
+    const canRewind=offered && !offer.noRewind && canRecordFromStart(video);
+    rewindButton.hidden = !!playerCapture || !offered || (!canRewind && !offer.xFileFallback);
+    rewindButton.dataset.mode=canRewind?'start':'current';
+    rewindButton.textContent = canRewind ? (offer?.videoOnly?'从头只录画面':'从头录制') :
+      (offer?.videoOnly?'从当前进度只录画面':'从当前进度录制');
+    if (offered) label = offer.xFileFallback?'重试下载原片':offer.videoOnly?'只录画面':'录制这条视频';
     if (needsTabRecording(video)) label = '去工具栏录制';
     if (playerCapture?.video === video) label = playerCapture.stopRequested ? '正在保存…' : '停止并保存';
     if(retry && label==='下载视频'){
