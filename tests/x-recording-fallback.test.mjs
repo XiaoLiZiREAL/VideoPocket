@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import {readFileSync} from 'node:fs';
 import {xMissingFileResponse} from '../VideoPocket/x-player.mjs';
+import {currentSearchItem} from '../VideoPocket/x-search-item.mjs';
 
 const sender={url:'https://x.com/home',frameId:0,documentId:'page'};
 const request={type:'PAGE_SAVE_CURRENT',playerSrc:'blob:https://x.com/sample',attemptId:'a'.repeat(32)};
@@ -20,7 +21,7 @@ test('recording offers are limited to a top-level X request for its own playback
 // Run the shipped content script with one visible player and a worker that
 // found no file. Use its normal popup message, focus and button listeners.
 const source=readFileSync(new URL('../VideoPocket/probe.js',import.meta.url),'utf8');
-function fixture({canRewind=true}={}){
+function fixture({canRewind=true,solo=false,resources=[]}={}){
   let receiver,onLookup;
   const messages=[],captures=[],buttons=[];
   class Element{
@@ -29,23 +30,32 @@ function fixture({canRewind=true}={}){
     async fire(name,data){for(const fn of this.listeners[name]||[])await fn({target:this,currentTarget:this,...data});}
     append(...nodes){this.children.push(...nodes);this.lastElementChild=nodes.at(-1);for(const n of nodes)n.parentNode=this;}
     attachShadow(){return new Element();} setAttribute(){} removeAttribute(){} matches(){return false;}
-    closest(){return null;} getAttribute(){return null;} querySelectorAll(){return [];}
+    closest(){return null;} getAttribute(){return null;} querySelectorAll(){return [];} querySelector(){return null;}
   }
   class HTMLVideoElement extends Element{}
   const video=Object.assign(new HTMLVideoElement(),{isConnected:true,currentSrc:request.playerSrc,readyState:4,
-    videoWidth:640,duration:8,seekable:{length:1,start:()=>0},poster:'',paused:false,
+    videoWidth:640,videoHeight:360,duration:8,currentTime:2,seekable:{length:1,start:()=>0},poster:'',paused:false,
     checkVisibility:()=>true,getBoundingClientRect:()=>({left:0,top:0,right:640,bottom:360,width:640,height:360})});
   const document=Object.assign(new Element(),{title:'Fixture',baseURI:sender.url,documentElement:new Element(),
     createElement(name){const el=new Element();if(name==='button')buttons.push(el);return el;},
     createTreeWalker:()=>({nextNode:()=>false}),querySelectorAll:q=>q==='video'?[video]:[],
     elementFromPoint:()=>video,elementsFromPoint:()=>[video]});
-  const location=new URL(sender.url), win={};win.top=win;
+  const location=new URL(solo?'https://x.com/search?q=test':sender.url), win={};win.top=win;
+  if(solo){
+    const article=new Element(),area=new Element(),link=new URL('/test/status/123',location),time=new Element();
+    time.closest=s=>s==='a'?link:s==='article'?article:null;
+    area.closest=s=>s==='article'?article:null;area.contains=n=>n===video;
+    area.querySelectorAll=s=>s==='video'?[video]:[];
+    article.querySelectorAll=s=>s==='a[href] time'?[time]:s==='video'?[video]:s.includes('videoPlayer')?[area]:[];
+    video.src=video.currentSrc;video.hasAttribute=s=>s==='src';video.closest=s=>s==='article'?article:s.includes('videoPlayer')?area:null;
+  }
+  const send=m=>new Promise(resolve=>receiver(m,{id:'vp',url:'chrome-extension://vp/popup.html'},resolve));
   vm.runInNewContext(source,{document,location,window:win,HTMLVideoElement,crypto,URL,WeakRef,NodeFilter:{SHOW_ELEMENT:1},
-    AbortController,AbortSignal,performance,innerWidth:800,innerHeight:800,addEventListener(){},
+    AbortController,AbortSignal,performance:solo?{now:()=>100,timeOrigin:1000,getEntriesByType:()=>resources}:performance,innerWidth:800,innerHeight:800,addEventListener(){},
     setTimeout:()=>1,clearTimeout(){},clearInterval(){},fetch:async()=>{throw Error('MediaSource');},
     chrome:{runtime:{id:'vp',getURL:s=>'chrome-extension://vp/'+s,onMessage:{addListener:fn=>receiver=fn},
       sendMessage:async m=>{messages.push(m.type);if(m.type==='VP_QUERY_HUD')return {hidden:false};
-        if(m.type==='PAGE_SAVE_CURRENT'){onLookup?.();return xMissingFileResponse(sender,m,false);}
+        if(m.type==='PAGE_SAVE_CURRENT'){await onLookup?.(m,send);return xMissingFileResponse(sender,m,false);}
         return {ok:true};}}},
     videoPocketPlayerRecording:{canOffer:v=>!v.mediaKeys && v.isConnected,canRewind:()=>canRewind,
       async start(v,options){captures.push({video:v,fromStart:options.fromStart});return {};}}
@@ -56,7 +66,8 @@ function fixture({canRewind=true}={}){
     await new Promise(setImmediate);return result;
   };
   const focus=async()=>{document.activeElement=video;await document.fire('focusin',{target:video,composedPath:()=>[video]});await new Promise(setImmediate);};
-  return {video,open,focus,buttons,messages,captures,setLookup:fn=>onLookup=fn};
+  return {video,open,focus,buttons,messages,captures,setLookup:fn=>onLookup=fn,
+    load:()=>document.fire('loadstart',{target:video,isTrusted:true,timeStamp:1})};
 }
 
 test('popup returns an actionable message; retry does not capture; only an explicit recording click starts it',async()=>{
@@ -83,4 +94,40 @@ test('no recording choice if the video became protected during lookup',async()=>
   const f=fixture();await f.focus();f.setLookup(()=>{f.video.mediaKeys={};});
   const r=await f.open();assert.ok(!r.message?.includes('录制'));assert.equal(f.captures.length,0);
   assert.equal(f.buttons[1].hidden,true);
+});
+
+const cdn='https://video.twimg.com/amplify_video/200/',master=cdn+'pl/clip.m3u8',
+  poster='https://pbs.twimg.com/amplify_video_thumb/200/img/a.jpg',mp4=cdn+'vid/avc1/640x360/a.mp4';
+const candidate={duration:8,width:640,height:360,poster,master};
+test('posterless search playback confirms only this click, duration and observed single CDN asset',async()=>{
+  const resources=[master,cdn+'vid/avc1/640x360/one.m4s'].map(name=>({name,initiatorType:'fetch',startTime:5,responseEnd:10}));
+  const f=fixture({solo:true,resources});await f.load();
+  let checks=0;
+  f.setLookup(async(m,send)=>{
+    assert.equal(m.playingSolo,true);assert.equal(m.xPost,'123');assert.equal(m.solePlayer,true);
+    const ask=(changes={},proof=candidate)=>send({type:'VP_CONFIRM_PLAYER',playerSrc:m.playerSrc,xPost:m.xPost,
+      attemptId:m.attemptId,playingSolo:proof,...changes});
+    assert.equal((await ask()).ok,true);checks++;
+    assert.equal((await ask({attemptId:'not-this-click'})).ok,false);checks++;
+    assert.equal((await ask({},{...candidate,duration:9})).ok,false);checks++;
+    assert.equal((await ask({},{...candidate,master:cdn+'pl/other.m3u8'})).ok,false);checks++;
+    resources.push({...resources[0],name:master.replace('/200/','/201/')});
+    assert.equal((await ask()).ok,false);checks++;
+  });
+  const reply=await f.open();assert.equal(checks,5,reply.error);
+});
+
+test('posterless lookup needs a fresh ordinary, single, public video record and matching CDN identity',async()=>{
+  let row={type:'video',id_str:'200',media_url_https:poster,video_info:{duration_millis:8000,variants:[
+    {content_type:'application/x-mpegURL',url:master},{content_type:'video/mp4',url:mp4}]}};
+  let record={id_str:'123',playingSoloPublic:true,mediaDetails:[row]};
+  const api={scripting:{executeScript:async({func,args})=>[{documentId:'page',frameId:0,result:vm.runInNewContext(
+    '('+func.toString()+')(...args)',{args,location:{pathname:'/search'},__vpSearchBareMedia3:id=>id==='123'?record:null})}]}};
+  const m={...request,playingSolo:true,solePlayer:true,xPost:'123',poster:'',searchList:true};
+  const get=(extra={})=>currentSearchItem(api,{...sender,tab:{id:1},url:'https://x.com/search?q=example'},{...m,...extra});
+  assert.equal((await get()).url,mp4);
+  assert.equal(await get({quoteParent:'456'}),undefined);
+  record.playingSoloPublic=false;assert.equal(await get(),undefined);
+  record.playingSoloPublic=true;record.mediaDetails=[row,row];assert.equal(await get(),undefined);
+  record.mediaDetails=[{...row,id_str:'999'}];assert.equal(await get(),undefined);
 });

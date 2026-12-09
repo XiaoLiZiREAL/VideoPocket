@@ -1617,9 +1617,18 @@ async function handlePage(msg, sender) {
       const local=await currentSearchItem(chrome,sender,msg);
       if(local){
         const check=()=>chrome.tabs.sendMessage(tabId,{type:'VP_CONFIRM_PLAYER',attemptId:msg.attemptId,xPost:msg.xPost,ordinal:msg.ordinal,
+          ...(local.playingSoloMs && {playingSolo:{duration:local.playingSoloMs/1000,width:local.width,height:local.height,poster:local.poster,master:local.hlsUrl}}),
           poster:msg.poster,quoteParent:msg.quoteParent,playerSrc:msg.playerSrc || msg.url},{documentId:sender.documentId}).catch(()=>null);
+        const confirm=async()=>{
+          if(local.playingSoloMs){
+            const now=await currentSearchItem(chrome,sender,msg);
+            if(!now || now.mediaId!==local.mediaId || now.url!==local.url || now.hlsUrl!==local.hlsUrl ||
+                now.poster!==local.poster || now.playingSoloMs!==local.playingSoloMs)return {ok:false};
+          }
+          return msg.quoteParent?confirmSearchQuote(chrome,sender,msg,local,check):check();
+        };
         if((await check())?.ok)return downloadXItem(tabId,local,{documentId:sender.documentId,attemptId:msg.attemptId},false,undefined,
-          await inspectXQuality(local),msg.quoteParent?()=>confirmSearchQuote(chrome,sender,msg,local,check):check);
+          await inspectXQuality(local),confirm);
       }
     }
     if(msg.quoteParent)return {ok:false,noMatchingXFile:true,error:'无法确认这条引用帖子的视频来源，未开始下载。'};
