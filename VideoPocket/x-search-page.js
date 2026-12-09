@@ -1,7 +1,7 @@
 // Runs in X's page world. Observe completed SearchTimeline responses only.
 // Retain identifiers, posters and public CDN renditions, never request data.
 (()=>{
-  if(window!==window.top || globalThis.__vpSearchBareMedia3)return;
+  if(window!==window.top || globalThis.__vpSearchPartial1)return;
   const previous=globalThis.__vpSearchMedia1;
   const previousNative=globalThis.__vpSearchBareMedia2,previousMissing=globalThis.__vpSearchMissing1;
   const posts=new Map(),quotes=new Map(),num=s=>typeof s==='string' && /^\d{1,22}$/.test(s);
@@ -78,6 +78,37 @@
       }catch{return false;}
     });
   }
+  // A basic media list may show just one attachment from a carousel. Keep
+  // evidence for an independent official lookup; never infer a file from it.
+  const partialPosts=new Map();
+  function partialEntry(t,id){
+    const v=t?.legacy;
+    if(!v)return;
+    const slots=Object.hasOwn(v,'extended_entities')?v.extended_entities?.media:v.entities?.media;
+    if(!Array.isArray(slots) || !slots.length || slots.length>4 ||
+       slots.some(m=>!['photo','video','animated_gif'].includes(m?.type)))return;
+    const normalized={...t,legacy:{...v,extended_entities:{media:slots}}};
+    if(!ordinary(normalized,id,true) || t.core?.user_results?.result?.protected)return;
+    const list=slots.map((m,index)=>{
+      if(m.type==='photo' || (m.source_status_id_str!=null && m.source_status_id_str!==id) ||
+        m.ext_media_availability!=null && m.ext_media_availability.status?.toLowerCase?.()!=='available')return null;
+      if(m.expanded_url!==undefined){
+        try{const u=new URL(m.expanded_url);
+          if(!/^https:\/\/(?:(?:www|mobile)\.)?(?:x|twitter)\.com$/.test(u.origin) || u.username || u.password || u.search || u.hash ||
+            !new RegExp('^/(?:\\w{1,15}|i/web)/status/'+id+'/video/'+(index+1)+'/?$').test(u.pathname))return null;
+        }catch{return null;}
+      }
+      if(Object.hasOwn(m,'video_info') && (!m.video_info || typeof m.video_info!=='object' || Array.isArray(m.video_info) ||
+        Object.hasOwn(m.video_info,'variants') && (!Array.isArray(m.video_info.variants) || m.video_info.variants.length)))return null;
+      const poster=cdn(m.media_url_https,'pbs.twimg.com');
+      if(!poster || slots.filter(s=>cdn(s.media_url_https,'pbs.twimg.com').split('?')[0]===poster.split('?')[0]).length!==1)return null;
+      if(m.id_str!=null && !num(m.id_str) || m.media_key!=null && (typeof m.media_key!=='string' || !/^\d{1,3}_\d{1,22}$/.test(m.media_key)))return null;
+      const mediaId=m.id_str || m.media_key?.split('_')[1] || '';
+      if(m.media_key && m.media_key.split('_')[1]!==mediaId)return null;
+      return {index,poster,mediaId,type:m.type};
+    });
+    if(list.some(Boolean))return {list,count:slots.filter(m=>m.type!=='photo').length,ordered:orderedSlots(slots,id)};
+  }
   function remember(result,outer=true){
     const t=plain(result),id=t?.rest_id || t?.legacy?.id_str || t?.id_str || result?.tweet?.rest_id;if(!num(id))return;
     note(id);note(t.legacy?.quoted_status_id_str);
@@ -87,6 +118,9 @@
     quotes.delete(id);quotes.set(id,q && child?unpack(child,q) || null:null);
     if(quotes.size>160)quotes.delete(quotes.keys().next().value);
     const p=unpack(t,id);
+    partialPosts.delete(id);
+    const partial=partialEntry(t,id);
+    if(partial){partialPosts.set(id,partial);if(partialPosts.size>160)partialPosts.delete(partialPosts.keys().next().value);}
     // A native player without artwork needs stronger ownership evidence. Count
     // all original video slots, even if the second one is currently unavailable.
     nativePosts.delete(id);nativePosts.set(id,ordinary(t,id,p));
@@ -102,6 +136,7 @@
       // still identify the post whose content the page declined to show.
       const id=typeof entryId==='string' && /(?:^|-)tweet-(\d{1,22})$/.exec(entryId)?.[1],result=c?.tweet_results?.result;
       note(id);
+      if(id)partialPosts.delete(id);
       if(id && (limited(result) || /Unavailable|Tombstone/.test(result?.__typename || ''))){
         // Invalidate a formerly valid result even when the replacement has
         // no Snowflake of its own. Use the same bounded maps as a normal tweet.
@@ -174,7 +209,7 @@
   const missing=(id,attempt)=>!saturated && !observed.has(id) &&
     (attempt===undefined || /^[0-9a-f]{32}$/.test(attempt)) && location.pathname==='/search' && num(id) &&
     (!previous || previousMissing?.(id)===true) && rendered(id,null,true,true,attempt)===true;
-  Object.defineProperty(globalThis,'__vpSearchMissing2',{value:missing});
+  if(!globalThis.__vpSearchMissing2)Object.defineProperty(globalThis,'__vpSearchMissing2',{value:missing});
   if(!previousMissing)Object.defineProperty(globalThis,'__vpSearchMissing1',{value:missing});
   // Remember the connected article during the click, before the worker's
   // first asynchronous lookup. This event cannot start a download or fetch.
@@ -207,7 +242,14 @@
     if(!entry || (ordinal==null?entry.count!==1:!entry.ordered || !['video','animated_gif'].includes(entry.record.mediaDetails[ordinal-1]?.type)))return null;
     return structuredClone(entry.record);
   }
-  Object.defineProperty(globalThis,'__vpSearchBareMedia3',{value:nativeRecord});
+  Object.defineProperty(globalThis,'__vpSearchPartial1',{value:(id,ordinal)=>{
+    if(location.pathname!=='/search' || !num(id))return null;
+    const e=partialPosts.get(id);if(!e)return null;
+    const row=ordinal==null?(e.count===1 && e.list.find(Boolean)):
+      Number.isInteger(ordinal) && ordinal>=1 && ordinal<=4 && e.ordered && e.list[ordinal-1];
+    return row?{...row}:null;
+  }});
+  if(!globalThis.__vpSearchBareMedia3)Object.defineProperty(globalThis,'__vpSearchBareMedia3',{value:nativeRecord});
   if(!previousNative)Object.defineProperty(globalThis,'__vpSearchBareMedia2',{value:nativeRecord});
   if(!globalThis.__vpSearchBareMedia1)Object.defineProperty(globalThis,'__vpSearchBareMedia1',{value:id=>nativeRecord(id)});
   if(!globalThis.__vpSearchMedia2)Object.defineProperty(globalThis,'__vpSearchMedia2',{value:read});
@@ -240,5 +282,5 @@
       }).catch(()=>{});
     return result;
   };
-  addEventListener('pagehide',()=>{posts.clear();quotes.clear();nativePosts.clear();pendingMissing.clear();});
+  addEventListener('pagehide',()=>{posts.clear();quotes.clear();nativePosts.clear();partialPosts.clear();pendingMissing.clear();});
 })();

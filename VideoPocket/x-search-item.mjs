@@ -31,7 +31,7 @@ export function selectSearchMedia(post,id,poster,ordinal,declared){
         ['application/x-mpegurl','application/vnd.apple.mpegurl'].includes(v.content_type.toLowerCase()) && item.hlsUrl===v.url));
     if(!match)return;
   }
-  return item;
+  return {...item,searchMediaType:media[item.index].type};
 }
 export async function currentSearchItem(api,sender,msg){
   const direct=msg.searchFile===true && msg.type==='PAGE_SAVE',bare=msg.bareSearch===true || direct;
@@ -88,20 +88,41 @@ export async function currentSearchItem(api,sender,msg){
   }catch{return;}
 }
 const sameRendition=(now,chosen)=>now && now.url===chosen.url && now.hlsUrl===chosen.hlsUrl && now.mediaId===chosen.mediaId && now.index===chosen.index;
-export async function missingSearchRecord(api,sender,msg){
+export async function searchLookupEvidence(api,sender,msg){
   if(sender.frameId!==0 || !sender.documentId || !/^https:\/\/(?:(?:www|mobile)\.)?(?:x|twitter)\.com\//.test(sender.url||'') ||
     msg.type!=='PAGE_X_STALLED_POST' || msg.bareSearch!==true || msg.searchList!==true || msg.poster!=='' || msg.quoteParent!=null ||
     msg.declaredSrc!=null || msg.viewerPage!=null || !/^\d{1,22}$/.test(msg.xPost||'') || !/^[0-9a-f]{32}$/.test(msg.attemptId||'') ||
     (msg.ordinal!=null && (!Number.isInteger(msg.ordinal) || msg.ordinal<1 || msg.ordinal>4)))return false;
   try{
     const [r]=await api.scripting.executeScript({target:{tabId:sender.tab.id,documentIds:[sender.documentId]},world:'MAIN',
-      func:(id,attempt)=>location.pathname==='/search' && (globalThis.__vpSearchMissing2 || globalThis.__vpSearchMissing1)?.(id,attempt)===true,args:[msg.xPost,msg.attemptId]});
-    return r?.documentId===sender.documentId && r.frameId===0 && r.result===true;
+      func:(id,attempt,ordinal)=>location.pathname==='/search' && (globalThis.__vpSearchPartial1?.(id,ordinal) ||
+        (globalThis.__vpSearchMissing2 || globalThis.__vpSearchMissing1)?.(id,attempt)===true),args:[msg.xPost,msg.attemptId,msg.ordinal??null]});
+    if(r?.documentId!==sender.documentId || r.frameId!==0)return false;
+    if(r.result===true)return true;
+    const h=r.result,cover=typeof h?.poster==='string' && h.poster.length<=2048 && widgetPoster(h.poster);
+    if(!cover?.asset || !Number.isInteger(h.index) || h.index<0 || h.index>3 || (msg.ordinal!=null && msg.ordinal!==h.index+1) ||
+      !['video','animated_gif'].includes(h.type) || typeof h.mediaId!=='string' || !/^(?:\d{1,22})?$/.test(h.mediaId) ||
+      (h.mediaId && !cover.asset.startsWith('tweet_video/') && cover.asset.split('/')[1]!==h.mediaId))return false;
+    return {key:cover.key,index:h.index,mediaId:h.mediaId,type:h.type};
   }catch{return false;}
 }
-export async function confirmSearchQuote(api,sender,msg,chosen,check){
+export const sameLookupEvidence=(a,b)=>!!a && !!b && (a===true || b===true?a===b:
+  a.key===b.key && a.index===b.index && a.mediaId===b.mediaId && a.type===b.type);
+export function lookupReceipt(initial){
+  let hint=initial;
+  return {get hint(){return hint;},accept(next){
+    if(hint===true && next && next!==true)hint=next;
+    return sameLookupEvidence(hint,next);
+  },async confirm(fromPublic,read,item,check,confirmLocal){
+    if(fromPublic && this.accept(await read()) && matchesLookupItem(hint,item))return check();
+    return confirmLocal(hint);
+  }};
+}
+export const matchesLookupItem=(hint,item)=>!!item && (hint===true || !!hint && hint.index===item.index &&
+  hint.type===item.searchMediaType && hint.key===widgetPoster(item.poster)?.key && (!hint.mediaId || hint.mediaId===item.mediaId));
+export async function confirmSearchQuote(api,sender,msg,chosen,check,hint=true){
   const now=await currentSearchItem(api,sender,msg);
-  if(!sameRendition(now,chosen))return {ok:false};
+  if(!sameRendition(now,chosen) || !matchesLookupItem(hint,now))return {ok:false};
   return check();
 }
 export async function upgradeSearchFile(url,read,check,transfer){

@@ -1,6 +1,6 @@
 import {publicReplaySource,readReplayPage,sameReplayPoster} from './x-replay-page.mjs';
 import {rememberUnstarted} from './x-download-history.mjs';
-import {currentSearchItem,missingSearchRecord,searchDeclaration,confirmSearchQuote,upgradeSearchFile} from './x-search-item.mjs';
+import {currentSearchItem,searchLookupEvidence,lookupReceipt,matchesLookupItem,searchDeclaration,confirmSearchQuote,upgradeSearchFile} from './x-search-item.mjs';
 import {xRecoveryAction,recoveryStarter,confirmedMissing,missingAsset} from './x-recovery.mjs';
 import {createXTextCardHandler} from './x-text-card-worker.mjs';
 import {attachOpenXTabs,watchXTabThaw,xPendingTabKey} from './x-open-tabs.mjs';
@@ -1141,16 +1141,20 @@ async function savePublicXCard(msg,sender,hasObservedFile=false,playingFile,scro
     const changed={ok:true,playerChanged:true,message:'帖子已切换，请在想保存的视频上再点一次。'};
     let confirmed=()=>confirmSearchQuote(chrome,sender,msg,local,check);
     if(!local){
-      const absent=()=>missingSearchRecord(chrome,sender,msg);
-      if(!await absent())return miss;
+      const evidence=()=>searchLookupEvidence(chrome,sender,msg),initial=await evidence();
+      if(!initial)return miss;
+      const receipt=lookupReceipt(initial),unchanged=async()=>receipt.accept(await evidence());let fromPublic=false;
       if(!(await check())?.ok)return changed;
       try{
         await ensureEngine();
         const result=await engine('publicXSource',{postId:msg.xPost,recoverCover:true});
         if(!(await check())?.ok)return changed;
-        if(!await absent())local=await currentSearchItem(chrome,sender,msg);
-        else if(result.source)local=await readOnXClick(()=>readMissingSearchVideo(msg.xPost,result.source,msg.ordinal),
-          async()=>({ok:await absent() && !!(await check())?.ok}));
+        if(!await unchanged())local=await currentSearchItem(chrome,sender,msg);
+        else if(result.source){
+          local=await readOnXClick(()=>readMissingSearchVideo(msg.xPost,result.source,msg.ordinal,receipt.hint.type),
+            async()=>({ok:await unchanged() && !!(await check())?.ok}));
+          fromPublic=!!local;
+        }
         else if(result.temporary)return {ok:false,temporary:true,error:'X 暂时未返回这条帖子的视频，请稍后重试。'};
       }catch(error){
         if(!(await check())?.ok)return changed;
@@ -1160,8 +1164,8 @@ async function savePublicXCard(msg,sender,hasObservedFile=false,playingFile,scro
       }
       local??=await currentSearchItem(chrome,sender,msg);
       const asset=widgetPoster(local?.poster)?.asset;
-      if(!asset || !(local=bindPostHls(local,asset)))return miss;
-      confirmed=async()=>await absent()?check():confirmSearchQuote(chrome,sender,msg,local,check);
+      if(!asset || !matchesLookupItem(receipt.hint,local) || !(local=bindPostHls(local,asset)))return miss;
+      confirmed=()=>receipt.confirm(fromPublic,evidence,local,check,hint=>confirmSearchQuote(chrome,sender,msg,local,check,hint));
     }
     if(!(await check())?.ok)return changed;
     const started=await downloadXItem(sender.tab.id,local,owner,false,undefined,await inspectXQuality(local),confirmed);
