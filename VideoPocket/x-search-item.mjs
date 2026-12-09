@@ -37,20 +37,27 @@ export async function currentSearchItem(api,sender,msg){
   const bare=msg.bareSearch===true;
   if(msg.searchList!==true || sender.frameId!==0 || !sender.documentId || !/^https:\/\/(?:(?:www|mobile)\.)?(?:x|twitter)\.com\//.test(sender.url||'') ||
     !/^\d{1,22}$/.test(msg.xPost||'') || !/^[a-f0-9]{32}$/.test(msg.attemptId||'') ||
-    (bare?(msg.type!=='PAGE_X_STALLED_POST' || msg.poster!=='' || msg.ordinal!=null || msg.quoteParent!=null || msg.declaredSrc!=null):!widgetPoster(msg.poster)?.asset))return;
+    (bare?(msg.type!=='PAGE_X_STALLED_POST' || msg.poster!=='' || (msg.ordinal!=null && (!Number.isInteger(msg.ordinal) || msg.ordinal<1 || msg.ordinal>4)) || msg.quoteParent!=null || msg.declaredSrc!=null):!widgetPoster(msg.poster)?.asset))return;
   const target={tabId:sender.tab.id,documentIds:[sender.documentId]};
   const parent=msg.quoteParent??null;
   if(parent!==null && (typeof parent!=='string' || !/^\d{1,22}$/.test(parent) || parent===msg.xPost))return;
-  const read=async()=>{const [r]=await api.scripting.executeScript({target,world:'MAIN',func:(id,parent,bare)=>{
+  const read=async()=>{const [r]=await api.scripting.executeScript({target,world:'MAIN',func:(id,parent,bare,ordinal)=>{
     if(location.pathname!=='/search')return null;
-    if(bare)return typeof globalThis.__vpSearchBareMedia1==='function'?globalThis.__vpSearchBareMedia1(id):false;
+    if(bare){
+      if(ordinal==null && typeof globalThis.__vpSearchBareMedia1==='function')return globalThis.__vpSearchBareMedia1(id);
+      return typeof globalThis.__vpSearchBareMedia2==='function'?globalThis.__vpSearchBareMedia2(id,ordinal):false;
+    }
     return typeof globalThis.__vpSearchMedia2==='function'?globalThis.__vpSearchMedia2(id,parent):false;
-  },args:[msg.xPost,parent,bare]});return r?.documentId===sender.documentId && r.frameId===0?r.result:null;};
+  },args:[msg.xPost,parent,bare,msg.ordinal??null]});return r?.documentId===sender.documentId && r.frameId===0?r.result:null;};
   try{
     let record=await read();
     if(record===false){await api.scripting.executeScript({target,world:'MAIN',files:['x-search-page.js']});record=await read();}
     if((record?.quoteParent??null)!==parent)return;
     if(bare){
+      if(msg.ordinal!=null){
+        const attachment=record?.mediaDetails?.[msg.ordinal-1];
+        return selectSearchMedia(record,msg.xPost,attachment?.media_url_https,msg.ordinal);
+      }
       const slots=record?.mediaDetails?.filter(m=>m?.type==='video' || m?.type==='animated_gif');
       if(slots?.length!==1)return;
       return selectSearchMedia(record,msg.xPost,slots[0].media_url_https);

@@ -1,7 +1,7 @@
 // Runs in X's page world. Observe completed SearchTimeline responses only.
 // Retain identifiers, posters and public CDN renditions, never request data.
 (()=>{
-  if(window!==window.top || globalThis.__vpSearchBareMedia1)return;
+  if(window!==window.top || globalThis.__vpSearchBareMedia2)return;
   const previous=globalThis.__vpSearchMedia1;
   const posts=new Map(),quotes=new Map(),num=s=>typeof s==='string' && /^\d{1,22}$/.test(s);
   const nativePosts=new Map();
@@ -55,7 +55,19 @@
       (user?.privacy?.protected===false || user?.legacy?.protected===false) && !limited(t) &&
       !t.card && !v.card && !t.quoted_status_result && !v.is_quote_status && !v.quoted_status_id_str &&
       !v.retweeted_status_result && !v.retweeted_status_id_str &&
-      Array.isArray(slots) && slots.filter(m=>m?.type==='video' || m?.type==='animated_gif').length===1?p:null;
+      Array.isArray(slots)?{record:p,count:slots.filter(m=>m?.type==='video' || m?.type==='animated_gif').length,ordered:orderedSlots(slots,id)}:null;
+  }
+  function orderedSlots(slots,id){
+    const allVideo=slots.every(m=>m.type!=='photo');
+    return slots.every((m,i)=>{
+      if(m.expanded_url===undefined)return allVideo;
+      if(typeof m.expanded_url!=='string' || m.expanded_url.length>2048)return false;
+      try{
+        const u=new URL(m.expanded_url),link=/^\/(?:\w{1,15}|i\/web)\/status\/(\d{1,22})\/(photo|video)\/([1-4])\/?$/.exec(u.pathname);
+        return /^https:\/\/(?:(?:www|mobile)\.)?(?:x|twitter)\.com$/.test(u.origin) && !u.username && !u.password &&
+          !u.hash && !u.search && link?.[1]===id && (link[2]==='video' || m.type==='photo') && Number(link[3])===i+1;
+      }catch{return false;}
+    });
   }
   function remember(result,outer=true){
     const t=plain(result),id=t?.rest_id || t?.legacy?.id_str || result?.tweet?.rest_id;if(!num(id))return;
@@ -130,8 +142,14 @@
     }
     return structuredClone((posts.has(id)?posts.get(id):previous?previous(id):rendered(id)) || null);
   };
-  Object.defineProperty(globalThis,'__vpSearchBareMedia1',{value:id=>location.pathname==='/search' && num(id)?
-    structuredClone((nativePosts.has(id)?nativePosts.get(id):(!previous || previous(id)) && rendered(id,null,true)) || null):null});
+  function nativeRecord(id,ordinal){
+    if(location.pathname!=='/search' || !num(id) || ordinal!=null && (!Number.isInteger(ordinal) || ordinal<1 || ordinal>4))return null;
+    const entry=nativePosts.has(id)?nativePosts.get(id):(!previous || previous(id)) && rendered(id,null,true);
+    if(!entry || (ordinal==null?entry.count!==1:!entry.ordered || !['video','animated_gif'].includes(entry.record.mediaDetails[ordinal-1]?.type)))return null;
+    return structuredClone(entry.record);
+  }
+  Object.defineProperty(globalThis,'__vpSearchBareMedia2',{value:nativeRecord});
+  if(!globalThis.__vpSearchBareMedia1)Object.defineProperty(globalThis,'__vpSearchBareMedia1',{value:id=>nativeRecord(id)});
   if(!globalThis.__vpSearchMedia2)Object.defineProperty(globalThis,'__vpSearchMedia2',{value:read});
   // v1 is immutable in an older live document. It cannot parse quotes.
   // New search batches are authoritative; v1 is only a legacy direct lookup.

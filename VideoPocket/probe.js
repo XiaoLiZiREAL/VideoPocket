@@ -687,13 +687,23 @@
 
   // While a feed player is loading its source stamp is expected to change once.
   // Bind that transition to the original attachment, never to the other playing video.
-  function bareSearchPlayer(v,id){
+  function bareSearchPlayer(v,id,ordinal){
     const article=v.closest('article'),shell=v.closest(xPlayerArea);
     if(location.pathname!=='/search' || !article || !shell || shell.closest('article')!==article ||
-      !id || article.querySelectorAll('video').length!==1 || v.closest('a[href],[role="link"],[role="dialog"],[hidden],[inert],[aria-hidden="true"]') ||
+      !id || v.closest('[role="dialog"],[hidden],[inert],[aria-hidden="true"]') ||
       article.querySelector('article,[data-testid="quoteTweet"],[data-testid^="card."],iframe') ||
-      [...article.querySelectorAll(xPlayerArea)].some(area=>!area.contains(v)) || shell.querySelector('img') ||
+      shell.querySelector('img') ||
       v.poster || v.querySelector('source') || v.srcObject || v.error || protectedVideo(v))return false;
+    const link=v.closest('a[href]'),role=v.closest('[role="link"]');
+    if(ordinal==null){
+      if(link || role || article.querySelectorAll('video').length!==1 || [...article.querySelectorAll(xPlayerArea)].some(area=>!area.contains(v)))return false;
+    }else{
+      const number=xNumberedLink(link);
+      if(!number || number.id!==id || number.ordinal!==ordinal || link.origin!==location.origin || link.search || link.hash ||
+        (role && role!==link) || link.parentElement.closest('[role="link"],a[href]') || link.querySelector('a[href],article') ||
+        link.querySelectorAll('video').length!==1 || shell.querySelectorAll('video').length!==1 ||
+        [...article.querySelectorAll('video')].some(other=>{if(other===v)return false;const n=xNumberedLink(other.closest('a[href]'));return n?.id===id && n.ordinal===ordinal;}))return false;
+    }
     const times=[...article.querySelectorAll('a[href] time')];
     if(times.length!==1)return false;
     const a=times[0].closest('a');
@@ -708,10 +718,10 @@
     const shell=v.closest(xPlayerArea) || article || viewer;
     if(!shell || (!article && (!viewer || !viewer.contains(shell))))return null;
     const link=viewer && !stamp.poster && hasNoXPlayerSource(v) && v.closest('a[href]');
-    const bare=!stamp.poster && !stamp.ordinal && bareSearchPlayer(v,stamp.xPost);
+    const bare=!stamp.poster && bareSearchPlayer(v,stamp.xPost,stamp.ordinal);
     if(v.currentSrc && v.readyState>=2 && v.videoWidth && !(bare && v.paused && !v.played.length && !movingTimeline(v)))return null;
     if(!bare && !link && !/^https:\/\/pbs\.twimg\.com\/(?:amplify_video_thumb|ext_tw_video_thumb|tweet_video_thumb)\//.test(stamp.poster))return null;
-    return {article,shell,viewer:viewer || null,link,bare,stamp,page:location.href,scroll:xScroll,sourceWasPresent:!hasNoXPlayerSource(v)};
+    return {article,shell,viewer:viewer || null,link,bare,bareLink:bare && stamp.ordinal?v.closest('a[href]'):null,stamp,page:location.href,scroll:xScroll,sourceWasPresent:!hasNoXPlayerSource(v)};
   }
   function xOnScreen(v,allowLoading=false){
     const r=v.getBoundingClientRect(),l=Math.max(0,r.left),t=Math.max(0,r.top),w=Math.min(innerWidth,r.right)-l,h=Math.min(innerHeight,r.bottom)-t;
@@ -866,8 +876,9 @@
     };
     try{
       if(target.bare){
-        const source=v.getAttribute('src');
-        const current=()=>sameTarget() && bareSearchPlayer(v,target.stamp.xPost) && v.getAttribute('src')===source &&
+        const source=v.getAttribute('src'),href=target.bareLink?.href;
+        const current=()=>sameTarget() && bareSearchPlayer(v,target.stamp.xPost,target.stamp.ordinal) &&
+          (!target.bareLink || v.closest('a[href]')===target.bareLink && target.bareLink.href===href) && v.getAttribute('src')===source &&
           v.duration!==Infinity && (!v.seekable?.length || v.seekable.start(0)<=1) && (v.readyState<2 || !movingTimeline(v));
         return await saveStalledXPost(v,target,current,sameTarget);
       }
@@ -1228,7 +1239,8 @@
       const {owner,url}=stalled.declared;
       return currentXSource(v,owner)===url;
     }
-    if(sameVideo(v,stamp))return stalled.bare?bareSearchPlayer(v,stamp.xPost) && v.getAttribute('src')===stalled.bareSource:hasNoXPlayerSource(v);
+    if(stalled.bareLink && (v.closest('a[href]')!==stalled.bareLink || stalled.bareLink.href!==stalled.bareHref))return false;
+    if(sameVideo(v,stamp))return stalled.bare?bareSearchPlayer(v,stamp.xPost,stamp.ordinal) && v.getAttribute('src')===stalled.bareSource:hasNoXPlayerSource(v);
     if(!stalled.asset || !v.currentSrc || v.error)return false;
     const src=v.currentSrc.split(/[?#]/,1)[0];
     if(stalled.asset.startsWith('tweet_video/'))return src==='https://video.twimg.com/'+stalled.asset+'.mp4';
@@ -1518,7 +1530,10 @@
       if(confirmStalled){
         const article=video.closest('article'),viewer=!article && (video.closest('[role="dialog"]') || document.fullscreenElement);
         attempt.stalled={article,viewer,shell:video.closest(xPlayerArea) || article || viewer,page:location.href,declared};
-        attempt.stalled.bare=!stamp.poster && !stamp.ordinal && bareSearchPlayer(video,stamp.xPost);
+        attempt.stalled.bare=!stamp.poster && bareSearchPlayer(video,stamp.xPost,stamp.ordinal);
+        if(attempt.stalled.bare && stamp.ordinal){
+          attempt.stalled.bareLink=video.closest('a[href]');attempt.stalled.bareHref=attempt.stalled.bareLink.href;
+        }
         if(attempt.stalled.bare)attempt.stalled.bareSource=video.getAttribute('src');
       }
       if(isXFilePage)attempt.page=location.href;

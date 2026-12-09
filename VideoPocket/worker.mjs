@@ -1138,7 +1138,7 @@ async function savePublicXCard(msg,sender,hasObservedFile=false,playingFile,scro
     if(!local)return miss;
     const owner={documentId:sender.documentId,attemptId:msg.attemptId};
     const check=()=>chrome.tabs.sendMessage(sender.tab.id,{type:'VP_CONFIRM_X_STALLED',bareSearch:true,
-      xPost:msg.xPost,attemptId:msg.attemptId,poster:''},{documentId:sender.documentId}).catch(()=>null);
+      xPost:msg.xPost,attemptId:msg.attemptId,ordinal:msg.ordinal,poster:''},{documentId:sender.documentId}).catch(()=>null);
     const confirmed=()=>confirmSearchQuote(chrome,sender,msg,local,check);
     if(!(await check())?.ok)return {ok:true,playerChanged:true,message:'帖子已切换，请在想保存的视频上再点一次。'};
     const started=await downloadXItem(sender.tab.id,local,owner,false,undefined,await inspectXQuality(local),confirmed);
