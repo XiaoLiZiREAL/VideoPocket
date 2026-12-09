@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "视频口袋 · 一键保存",
-  "version": "1.159.0",
+  "version": "1.160.0",
   "minimum_chrome_version": "127",
   "description": "保存网页视频，自动合并支持的分段视频，也可手动录制当前标签页。",
   "icons": {

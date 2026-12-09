@@ -272,7 +272,7 @@ export async function readXWidgetItems(frameUrl, source, revalidate = false, sig
   const post = await readWidgetPost(frameUrl,source,revalidate,signal,renderedCover);
   const postId=widgetPost(frameUrl),quote=post?.quoted_tweet,quoteId=quote?.id_str;
   if(post && !matchesPost(post,postId)){
-    return describeVideos(post,post.id_str,false).filter(i=>widgetPoster(i.poster)?.asset).map(i=>({...i,renderedPost:post.id_str,renderedAuthor:post.user.screen_name}));
+    return describeVideos(post,post.id_str,false).filter(i=>widgetPoster(i.poster)?.asset).map(i=>({...i,onlyVideo:soleRenderedVideo(post,i),renderedPost:post.id_str,renderedAuthor:post.user.screen_name}));
   }
   const includeQuote=quoteId!==postId && matchesPost(quote,quoteId);
   const onlyVideo=countVideos(post)+(includeQuote?countVideos(quote):0)===1;
@@ -292,6 +292,40 @@ export async function readXWidgetItems(frameUrl, source, revalidate = false, sig
     }
   }
   return items;
+}
+
+// The primary toolbar action has no selected attachment. Count declarations,
+// including clips for which X did not provide a downloadable file.
+function soleRenderedVideo(post,item){
+  const media=post.mediaDetails,quote=post.quoted_tweet;
+  const selected=media[item.index];
+  const photos=list=>list==null || Array.isArray(list) && list.every(m=>m?.type==='photo');
+  if(post.card || !media.every((m,index)=>index===item.index || m?.type==='photo'))return false;
+  if(post.video!=null){
+    const v=post.video,variants=selected.video_info?.variants;
+    if(widgetPoster(v.poster)?.key!==widgetPoster(item.poster)?.key ||
+      (v.videoId && (v.videoId.type!=='tweet' || v.videoId.id!==post.id_str)) ||
+      (v.mediaAvailability && v.mediaAvailability.status!=='available') ||
+      !Array.isArray(v.variants) || !v.variants.length || !v.variants.every(entry=>
+        endpoint(entry?.src)?.origin==='https://video.twimg.com' && typeof entry.type==='string' &&
+        variants?.some(m=>m?.url===entry.src && typeof m.content_type==='string' && m.content_type.toLowerCase()===entry.type.toLowerCase())))return false;
+  }
+  for(const list of [post.entities?.media,post.extended_entities?.media]){
+    if(list!=null && (!Array.isArray(list) || !list.every(m=>{
+      if(!m)return false;
+      if(m.expanded_url!=null){
+        const link=parseXShareLink(m.expanded_url),index=(link?.ordinal || 0)-1,target=media[index];
+        return link?.postId===post.id_str && !!target && target.expanded_url===m.expanded_url &&
+          (!link.photo || target.type==='photo') && (m.type==null || m.type===target.type) &&
+          (m.id_str==null || m.id_str===(index===item.index?item.mediaId:target.id_str));
+      }
+      return m.type==='photo' || m.type===selected.type && m.id_str===item.mediaId;
+    })))return false;
+  }
+  return quote==null || (matchesPost(quote,quote.id_str) && quote.id_str!==post.id_str &&
+    (quote.__typename==null || quote.__typename==='Tweet') && typeof quote.text==='string' &&
+    !quote.quoted_tweet && !quote.card && !quote.video && photos(quote.mediaDetails) &&
+    photos(quote.entities?.media) && photos(quote.extended_entities?.media));
 }
 
 // Numbered links address the outer post. A plain post link can also show
