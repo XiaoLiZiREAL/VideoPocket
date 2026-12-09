@@ -1,5 +1,6 @@
 import {matchesPost,xWidgetItems,xPostItems,widgetPoster,xChoiceThumbnail,xDeclaredSource} from './x-player.mjs';
 import {xChatPostUrl,officialTextPost} from './x-chat-link.mjs';
+import {selectSearchMedia} from './x-search-item.mjs';
 
 const embedOrigins = new Set(['https://platform.twitter.com', 'https://platform.x.com']);
 const maxMetadataBytes = 512 * 1024;
@@ -426,6 +427,24 @@ export async function readXSolePlayerVideo(postId,source){
   if(!post || post.quoted_tweet || post.card || countVideos(post)!==1)return null;
   const items=postLinkItems(post,postId,null);
   return items.length===1 && items[0].postId===postId?items[0]:null;
+}
+// A posterless search click has no independent artwork. Accept only a public
+// original's own native media, with either one video or an explicit ordered slot.
+export async function readMissingSearchVideo(postId,source,ordinal){
+  const post=await readWidgetPost(publicWidgetUrl(postId),source,true);
+  if(!post || post.__typename!=='Tweet' || post.id_str!==postId || !/^[\w]{1,15}$/.test(post.user?.screen_name || '') ||
+    post.user.__typename && post.user.__typename!=='User' || post.user.protected || post.user.privacy?.protected || post.user.legacy?.protected || post.user.reason || post.user.unavailable_reason ||
+    post.withheld_copyright || post.withheld_in_countries?.length || post.legacy?.withheld_in_countries?.length || post.legacy?.withheld_copyright || post.tombstone || post.tweetInterstitial || post.interstitial ||
+    post.limitedActionResults || post.quoted_tweet || post.quoted_status_result || post.quoted_status_id_str || post.is_quote_status || post.retweeted_status || post.retweeted_status_result ||
+    post.retweeted_status_id_str || post.card || !Array.isArray(post.mediaDetails) || post.mediaDetails.length>4 ||
+    post.mediaDetails.some(m=>!['video','animated_gif','photo'].includes(m?.type)))return null;
+  const slots=post.mediaDetails;
+  const index=ordinal==null?(countVideos(post)===1?slots.findIndex(m=>m.type!=='photo'):-1):
+    Number.isInteger(ordinal) && ordinal>=1 && ordinal<=4 && orderedAttachments(slots,postId)?ordinal-1:-1;
+  const m=slots[index];
+  if(!m || m.type==='photo' || (m.source_status_id_str!=null && m.source_status_id_str!==postId) ||
+    (m.ext_media_availability!=null && m.ext_media_availability.status?.toLowerCase?.()!=='available'))return null;
+  return selectSearchMedia(post,postId,m.media_url_https,index+1) || null;
 }
 
 // Popup selections name a particular embedded document and post, even if another

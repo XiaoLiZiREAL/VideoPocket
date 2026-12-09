@@ -1,6 +1,6 @@
 import {publicReplaySource,readReplayPage,sameReplayPoster} from './x-replay-page.mjs';
 import {rememberUnstarted} from './x-download-history.mjs';
-import {currentSearchItem,searchDeclaration,confirmSearchQuote,upgradeSearchFile} from './x-search-item.mjs';
+import {currentSearchItem,missingSearchRecord,searchDeclaration,confirmSearchQuote,upgradeSearchFile} from './x-search-item.mjs';
 import {xRecoveryAction,recoveryStarter,confirmedMissing,missingAsset} from './x-recovery.mjs';
 import {createXTextCardHandler} from './x-text-card-worker.mjs';
 import {attachOpenXTabs,watchXTabThaw,xPendingTabKey} from './x-open-tabs.mjs';
@@ -22,7 +22,7 @@ import {matchMangoFragment} from "./hls.mjs";
 import {resolveBiliShare} from './bili-share.mjs';
 import {biliPage,biliTargetMatches,getBiliMedia,readBiliPageRange,releaseBiliRead} from "./bili.mjs";
 import {isXPlayerFrame,widgetPoster,xProgressiveFile,xGifAsset,xPlaybackFile,xPlayedCoverFile,xPlayedCoverHls,xDeclaredSource,withXPlaybackFile,xQueuedAsset,xPlayingWidgetFile,xPlayingFeedPost,xFeedLookupTimeouts,confirmPlayingXFile,confirmScrolledXStream} from "./x-player.mjs";
-import {publicWidgetUrl,parseXPostLink, parseXUserLink, readXCardVideo, readXSolePlayerVideo, readXNumberedCard, readXPostLinkItems, readXWidgetItems, readOnXClick, saveWidgetPopupChoice, widgetPopupChoices} from "./x-widget-source.mjs";
+import {publicWidgetUrl,parseXPostLink, parseXUserLink, readXCardVideo, readXSolePlayerVideo, readMissingSearchVideo, readXNumberedCard, readXPostLinkItems, readXWidgetItems, readOnXClick, saveWidgetPopupChoice, widgetPopupChoices} from "./x-widget-source.mjs";
 import {resolveTikTokFile,tikTokPostLink} from "./tiktok.mjs";
 import {bindBlueskyVideo, resolveBlueskyFile, blueskyPostLink, resolveBlueskyPost} from "./bsky.mjs";
 import {bindWeiboPost,saveWeiboFile} from "./weibo.mjs";
@@ -1134,13 +1134,36 @@ async function savePublicXCard(msg,sender,hasObservedFile=false,playingFile,scro
   if(stalled && msg.bareSearch===true){
     const miss={ok:false,noMatchingXFile:true,error:'搜索结果里没有能唯一对应这条帖子的视频文件，未开始下载。'};
     if(msg.viewerPage!==undefined)return miss;
-    const local=await currentSearchItem(chrome,sender,msg);
-    if(!local)return miss;
+    let local=await currentSearchItem(chrome,sender,msg);
     const owner={documentId:sender.documentId,attemptId:msg.attemptId};
     const check=()=>chrome.tabs.sendMessage(sender.tab.id,{type:'VP_CONFIRM_X_STALLED',bareSearch:true,
       xPost:msg.xPost,attemptId:msg.attemptId,ordinal:msg.ordinal,poster:''},{documentId:sender.documentId}).catch(()=>null);
-    const confirmed=()=>confirmSearchQuote(chrome,sender,msg,local,check);
-    if(!(await check())?.ok)return {ok:true,playerChanged:true,message:'帖子已切换，请在想保存的视频上再点一次。'};
+    const changed={ok:true,playerChanged:true,message:'帖子已切换，请在想保存的视频上再点一次。'};
+    let confirmed=()=>confirmSearchQuote(chrome,sender,msg,local,check);
+    if(!local){
+      const absent=()=>missingSearchRecord(chrome,sender,msg);
+      if(!await absent())return miss;
+      if(!(await check())?.ok)return changed;
+      try{
+        await ensureEngine();
+        const result=await engine('publicXSource',{postId:msg.xPost,recoverCover:true});
+        if(!(await check())?.ok)return changed;
+        if(!await absent())local=await currentSearchItem(chrome,sender,msg);
+        else if(result.source)local=await readOnXClick(()=>readMissingSearchVideo(msg.xPost,result.source,msg.ordinal),
+          async()=>({ok:await absent() && !!(await check())?.ok}));
+        else if(result.temporary)return {ok:false,temporary:true,error:'X 暂时未返回这条帖子的视频，请稍后重试。'};
+      }catch(error){
+        if(!(await check())?.ok)return changed;
+        local=await currentSearchItem(chrome,sender,msg);
+        if(!local)return error?.temporary || Number.isFinite(error?.retryMs)?
+          {ok:false,temporary:true,error:'X 暂时未返回这条帖子的视频，请稍后重试。'}:miss;
+      }
+      local??=await currentSearchItem(chrome,sender,msg);
+      const asset=widgetPoster(local?.poster)?.asset;
+      if(!asset || !(local=bindPostHls(local,asset)))return miss;
+      confirmed=async()=>await absent()?check():confirmSearchQuote(chrome,sender,msg,local,check);
+    }
+    if(!(await check())?.ok)return changed;
     const started=await downloadXItem(sender.tab.id,local,owner,false,undefined,await inspectXQuality(local),confirmed);
     return Number.isInteger(started?.id) || started?.jobId?{...started,stalledAsset:widgetPoster(local.poster).asset}:started;
   }

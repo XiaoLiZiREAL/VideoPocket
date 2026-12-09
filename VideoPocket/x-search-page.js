@@ -5,6 +5,14 @@
   const previous=globalThis.__vpSearchMedia1;
   const posts=new Map(),quotes=new Map(),num=s=>typeof s==='string' && /^\d{1,22}$/.test(s);
   const nativePosts=new Map();
+  // Never turn a cached rejection or an evicted record into a public lookup.
+  // Retain only a bounded set of IDs for this document, including bfcache restores.
+  const observed=new Set();let saturated=false;
+  function note(id){
+    if(!num(id) || observed.has(id) || saturated)return;
+    if(observed.size>=4096){saturated=true;observed.clear();return;}
+    observed.add(id);
+  }
   function cdn(value,host){
     if(typeof value!=='string'||value.length>2048)return '';
     try{const u=new URL(value);return u.origin==='https://'+host && !u.username && !u.password && !u.hash?u.href:'';}catch{return '';}
@@ -70,7 +78,8 @@
     });
   }
   function remember(result,outer=true){
-    const t=plain(result),id=t?.rest_id || t?.legacy?.id_str || result?.tweet?.rest_id;if(!num(id))return;
+    const t=plain(result),id=t?.rest_id || t?.legacy?.id_str || t?.id_str || result?.tweet?.rest_id;if(!num(id))return;
+    note(id);note(t.legacy?.quoted_status_id_str);
     const original=t.legacy?.retweeted_status_result?.result;
     if(outer && t.__typename==='Tweet' && !limited(t) && original)remember(original,false);
     const q=quoteId(t),child=t.quoted_status_result?.result;
@@ -87,13 +96,23 @@
   function consume(response){
     const timeline=response?.data?.search_by_raw_query?.search_timeline?.timeline;
     if(!Array.isArray(timeline?.instructions))return;
-    function content(c){remember(c?.tweet_results?.result);}
+    function content(c,entryId){
+      // Tombstones can omit their own ID. Timeline entries and module items
+      // still identify the post whose content the page declined to show.
+      const id=typeof entryId==='string' && /(?:^|-)tweet-(\d{1,22})$/.exec(entryId)?.[1],result=c?.tweet_results?.result;
+      note(id);
+      if(id && (limited(result) || /Unavailable|Tombstone/.test(result?.__typename || ''))){
+        // Invalidate a formerly valid result even when the replacement has
+        // no Snowflake of its own. Use the same bounded maps as a normal tweet.
+        remember({__typename:'TweetUnavailable',rest_id:id});
+      }else remember(result);
+    }
     for(const step of timeline.instructions.slice(0,64)){
       for(const entry of (step.entries || (step.entry?[step.entry]:[])).slice(0,160)){
-        content(entry.content?.itemContent);
-        for(const i of (entry.content?.items||[]).slice(0,32))content(i.item?.itemContent);
+        content(entry.content?.itemContent,entry.entryId);
+        for(const i of (entry.content?.items||[]).slice(0,32))content(i.item?.itemContent,i.entryId);
       }
-      for(const i of (step.moduleItems||[]).slice(0,32))content(i.item?.itemContent);
+      for(const i of (step.moduleItems||[]).slice(0,32))content(i.item?.itemContent,i.entryId);
     }
   }
   function endpoint(url){
@@ -103,7 +122,7 @@
   }
   // An already open result page may predate installation of this observer.
   // Inspect only React props of the exact article selected by its permalink.
-  function rendered(id,parentId,bare=false){
+  function rendered(id,parentId,bare=false,missing=false){
     const authorId=parentId || id;
     const found=[...document.querySelectorAll('article')].filter(a=>[...a.querySelectorAll('time')].some(t=>{
       if(t.closest('article')!==a)return false;
@@ -118,7 +137,10 @@
         for(const t of [props?.tweet,props?.result,props?.content?.itemContent?.tweet_results?.result]){
           const parent=plain(t);
           if(bare){
-            if((parent?.rest_id || t?.tweet?.rest_id)===id)return ordinary(parent,id,unpack(t,id));
+            const rid=parent?.rest_id || parent?.legacy?.id_str || parent?.id_str || t?.tweet?.rest_id;
+            if(missing && t && (!rid && (limited(t) || /Unavailable|Tombstone|Visibility/.test(t.__typename || '')) ||
+              [parent?.id,parent?.id_str,parent?.rest_id,parent?.legacy?.id_str,t?.tweet?.rest_id].includes(id)))return false;
+            if(rid===id)return missing?false:ordinary(parent,id,unpack(t,id));
             continue;
           }
           if(parentId && (parent?.rest_id===parentId || t?.tweet?.rest_id===parentId)){
@@ -131,7 +153,10 @@
         }
       }
     }
+    if(missing)return true;
   }
+  Object.defineProperty(globalThis,'__vpSearchMissing1',{value:id=>!previous && !saturated && !observed.has(id) &&
+    location.pathname==='/search' && num(id) && rendered(id,null,true,true)===true});
   const read=(id,parentId)=>{
     if(location.pathname!=='/search' || !num(id))return null;
     if(parentId!=null){

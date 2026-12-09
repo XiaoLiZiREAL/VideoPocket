@@ -81,6 +81,17 @@ export async function currentSearchItem(api,sender,msg){
   }catch{return;}
 }
 const sameRendition=(now,chosen)=>now && now.url===chosen.url && now.hlsUrl===chosen.hlsUrl && now.mediaId===chosen.mediaId && now.index===chosen.index;
+export async function missingSearchRecord(api,sender,msg){
+  if(sender.frameId!==0 || !sender.documentId || !/^https:\/\/(?:(?:www|mobile)\.)?(?:x|twitter)\.com\//.test(sender.url||'') ||
+    msg.type!=='PAGE_X_STALLED_POST' || msg.bareSearch!==true || msg.searchList!==true || msg.poster!=='' || msg.quoteParent!=null ||
+    msg.declaredSrc!=null || msg.viewerPage!=null || !/^\d{1,22}$/.test(msg.xPost||'') || !/^[0-9a-f]{32}$/.test(msg.attemptId||'') ||
+    (msg.ordinal!=null && (!Number.isInteger(msg.ordinal) || msg.ordinal<1 || msg.ordinal>4)))return false;
+  try{
+    const [r]=await api.scripting.executeScript({target:{tabId:sender.tab.id,documentIds:[sender.documentId]},world:'MAIN',
+      func:id=>location.pathname==='/search' && globalThis.__vpSearchMissing1?.(id)===true,args:[msg.xPost]});
+    return r?.documentId===sender.documentId && r.frameId===0 && r.result===true;
+  }catch{return false;}
+}
 export async function confirmSearchQuote(api,sender,msg,chosen,check){
   const now=await currentSearchItem(api,sender,msg);
   if(!sameRendition(now,chosen))return {ok:false};
