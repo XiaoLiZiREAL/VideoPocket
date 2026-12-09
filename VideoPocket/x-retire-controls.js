@@ -17,7 +17,7 @@
     const cover=root.childElementCount===1 && b?.tagName==='BUTTON' && b.type==='button' &&
       b.style.backgroundColor==='rgb(24, 35, 44)' && b.style.borderRadius==='16px' &&
       b.style.fontFamily==='system-ui' && b.style.fontSize==='13px' && b.style.lineHeight==='18px' &&
-      b.style.cursor==='pointer' && /^(下载视频|下载第 [1-4] 段|正在查找…|已开始下载|已保存|重试下载|请播放后重试|视频已切换，请重新点选)$/.test(b.textContent);
+      b.style.cursor==='pointer' && /^(下载视频|下载第 [1-4] 段|正在查找…|已开始下载|已保存|重试下载|请播放后重试|未能确认引用视频|视频已切换，请重新点选)$/.test(b.textContent);
     if(!player && !cover)return;
     retired.add(el);el.inert=true;el.style.setProperty('visibility','hidden','important');el.remove();
   }

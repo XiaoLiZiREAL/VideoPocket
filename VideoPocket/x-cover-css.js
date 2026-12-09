@@ -1,6 +1,33 @@
 (() => {
   if (!/^https:\/\/(?:(?:www|mobile)\.)?(?:x|twitter)\.com$/.test(location.origin)) return;
   const marker='[data-testid="videoPlayer"],[data-testid="videoComponent"]';
+  // A search result can have two author timestamps in a single article.
+  // Partition them only when one quote card and its outer post are identifiable.
+  function searchContext(article,node){
+    if(location.pathname!=='/search' || !article || node?.closest('article')!==article)return;
+    const times=[...article.querySelectorAll('a[href] time')].filter(t=>t.closest('article')===article);
+    if(!times.length || times.length>12)return;
+    const explicit=[...article.querySelectorAll('[data-testid="quoteTweet"]')].filter(q=>q.closest('article')===article);
+    const candidates=explicit.length?explicit:[...new Set(times.map(t=>t.closest('div[role="link"]')).filter(q=>q?.closest('article')===article))];
+    if(candidates.length!==1)return;
+    const quote=candidates[0],outer=new Set(),inner=new Set();
+    for(const t of times){
+      const a=t.closest('a'),id=/^\/(?:\w{1,15}|i\/web)\/status\/(\d{1,22})\/?$/.exec(a?.pathname)?.[1];
+      if(a?.origin!==location.origin || a.username || a.password || !id)return;
+      (quote.contains(t)?inner:outer).add(id);
+    }
+    if(!inner.size && explicit.length===1){
+      for(const a of quote.querySelectorAll('a[href]')){
+        if(a.closest('article')!==article || a.origin!==location.origin || a.username || a.password)continue;
+        const id=/^\/(?:\w{1,15}|i\/web)\/status\/(\d{1,22})(?:\/video\/[1-4])?\/?$/.exec(a.pathname)?.[1];
+        if(id)inner.add(id);
+      }
+    }
+    if(outer.size!==1 || inner.size!==1 || outer.has([...inner][0]))return explicit.length && quote.contains(node)?{blocked:true}:undefined;
+    const parent=[...outer][0];return quote.contains(node)?{id:[...inner][0],parent}:{id:parent};
+  }
+  globalThis.videoPocketSearchPostForNode=(article,node)=>{const c=searchContext(article,node);return c?.blocked?null:c?.id;};
+  globalThis.videoPocketQuoteParent=(article,node)=>searchContext(article,node)?.parent;
   const official=/^https:\/\/pbs\.twimg\.com\/(?:(?:amplify_video|ext_tw_video)_thumb\/\d{1,22}\/(?:pu\/)?img\/|tweet_video_thumb\/)[\w-]+(?:\.(?:jpe?g|png|webp)(?::(?:thumb|small|medium|large|orig))?)?$/;
   // Called only on a player without an image element. Use its own bounds and
   // decorative siblings, never a background found elsewhere in the post.

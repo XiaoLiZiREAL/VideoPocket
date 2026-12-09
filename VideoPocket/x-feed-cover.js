@@ -49,7 +49,10 @@
        !owns(...pointer)))return;
     return {img,thumb,anchor,image};
   }
-  function articlePosts(article){
+  function articlePosts(article,node){
+    const scoped=globalThis.videoPocketSearchPostForNode?.(article,node);
+    if(scoped===null)return null;
+    if(scoped)return new Set([scoped]);
     const ids=new Set();
     for(const time of article.querySelectorAll('a[href] time')){
       const a=time.closest('a');
@@ -68,8 +71,8 @@
     if(t.thumb && (t.img.parentElement!==t.thumb.parentElement || t.img.closest('a[href]')!==t.anchor ||
        t.img.style.backgroundImage!==t.paint))return false;
     if(t.ordinal && (t.img.href!==t.href || t.img.querySelectorAll('img').length!==1 || t.img.querySelector('img')!==t.clickThumb))return false;
-    const posts=articlePosts(t.article);
-    return posts.size===1 && posts.has(t.xPost);
+    const posts=articlePosts(t.article,t.img);
+    return posts?.size===1 && posts.has(t.xPost);
   }
   function identify(node,visible=true){
     const article=node?.closest?.('article'),anchor=node?.closest?.('a[href]');
@@ -91,7 +94,8 @@
     const r=img.getBoundingClientRect();
     if(visible && (r.width<100 || r.height<65 || r.bottom<1 || r.right<1 || r.top>=innerHeight || r.left>=innerWidth ||
        !img.checkVisibility({checkOpacity:true,checkVisibilityCSS:true})))return null;
-    const ids=articlePosts(article);
+    const ids=articlePosts(article,img);
+    if(!ids)return null;
     if(numbered){
       // When no timestamp is rendered, the numbered link must belong directly
       // to this article's player, without enclosing another player or article.
@@ -165,10 +169,10 @@
               (t.img!==area || area.querySelector('img')))return false;
           if(poster({src:globalThis.videoPocketCoverVideoPoster?.(v)})!==t.poster)return false;
         }
-        const posts=articlePosts(t.article),anchor=v.closest('a[href]'),number=anchor && /^\/(?:\w{1,15}|i\/web)\/status\/(\d{1,22})\/video\/([1-4])\/?$/.exec(anchor.pathname);
+        const posts=articlePosts(t.article,v),anchor=v.closest('a[href]'),number=anchor && /^\/(?:\w{1,15}|i\/web)\/status\/(\d{1,22})\/video\/([1-4])\/?$/.exec(anchor.pathname);
         if(t.ordinal && (!t.img.isConnected || t.img.href!==t.href || !officialLink(t.img) || !t.img.contains(v) ||
             anchor!==t.img || number?.[1]!==t.xPost || Number(number[2])!==t.ordinal))return false;
-        if((!t.ordinal && number) || (posts.size?posts.size!==1 || !posts.has(t.xPost):!t.ordinal))return false;
+        if(!posts || (!t.ordinal && number) || (posts.size?posts.size!==1 || !posts.has(t.xPost):!t.ordinal))return false;
         const sources=v.querySelectorAll('source[src]');
         return sources.length<=1 && !(sources.length && v.hasAttribute('src')) && sourceMatches(v.currentSrc) &&
           sourceMatches(v.src) && (!sources.length || sourceMatches(sources[0].src));
@@ -184,7 +188,7 @@
     if([...requests.values()].some(p=>key(p)===key(target)))return {error:'这段视频正在处理，请稍候。'};
     const id=crypto.randomUUID().replaceAll('-',''),v=same(shown,target)?epoch:-1;
     const clickThumb=target.thumb || (target.img instanceof HTMLImageElement?target.img:target.ordinal && target.img.querySelector('img'));
-    const pending={...target,clickThumb,src:clickThumb?.src,srcset:clickThumb?.srcset,href:target.img.href,
+    const pending={...target,quoteParent:globalThis.videoPocketQuoteParent?.(target.article,target.img),clickThumb,src:clickThumb?.src,srcset:clickThumb?.srcset,href:target.img.href,
       paint:target.img.style?.backgroundImage,clickScroll:scrollCount,page:location.href,at:Date.now()};
     if(!clickThumb && target.img===target.area && !target.ordinal)
       pending.css=globalThis.videoPocketCssReceipt?.(target.area,null,target.poster);
@@ -201,11 +205,15 @@
       receipts.delete(k);receipts.set(k,record);
       if(receipts.size>64)receipts.delete(receipts.keys().next().value);
       const reply=await chrome.runtime.sendMessage({type:'PAGE_X_FEED_COVER',xPost:target.xPost,poster:target.poster,ordinal:target.ordinal,attemptId:id,
-        ...(location.pathname==='/search' && {searchList:true})});
+        ...(location.pathname==='/search' && {searchList:true,quoteParent:pending.quoteParent})});
       if(Number.isInteger(reply?.id)){record.downloadId=reply.id;record.page=requests.get(id)?.page;}
       record.accepted=Number.isInteger(reply?.id) || !!reply?.jobId;
       if(!record.accepted && reply?.temporary && reply.error){record.message=reply.error;record.failed=true;}
-      if(epoch===v && !paintResult(record))button.textContent=reply?.queued?'已排队':record.accepted?'已开始下载':reply?.playerChanged?'视频已切换，请重新点选':'请播放后重试';
+      if(epoch===v && !paintResult(record)){
+        button.textContent=reply?.queued?'已排队':record.accepted?'已开始下载':reply?.playerChanged?'视频已切换，请重新点选':
+          pending.quoteParent?'未能确认引用视频':'请播放后重试';
+        if(reply?.error)button.title=reply.error;
+      }
       return reply || {error:'下载没有开始，请稍后再试。'};
     }catch{if(epoch===v)button.textContent='请播放后重试';return {error:'下载没有开始，请稍后再试。'};}
     finally{closeClick(pending);requests.delete(id);if(epoch===v){button.disabled=!!record.accepted && !record.failed;clearTimeout(hideTimer);hideTimer=setTimeout(remove,1800);}}
@@ -335,7 +343,9 @@
     }
     if(m?.type!=='VP_CONFIRM_X_COVER')return;
     const target=requests.get(m.attemptId);
-    const matches=!!target && target.xPost===m.xPost && target.poster===m.poster && target.ordinal===m.ordinal && target.page===location.href;
+    const matches=!!target && target.xPost===m.xPost && target.poster===m.poster && target.ordinal===m.ordinal && target.page===location.href &&
+      (!m.quoteParent || target.quoteParent===m.quoteParent &&
+        globalThis.videoPocketQuoteParent?.(target.article,target.area || target.img)===m.quoteParent);
     if(m.waitingCover==='begin' || m.waitingCover==='end'){
       let current=matches && !document.hidden && !target.mount?.player() && same(target,identify(target.img)) &&
         !globalThis.videoPocketPlayedCover?.(target);

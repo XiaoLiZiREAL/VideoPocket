@@ -1,6 +1,6 @@
 import {publicReplaySource,readReplayPage,sameReplayPoster} from './x-replay-page.mjs';
 import {rememberUnstarted} from './x-download-history.mjs';
-import {currentSearchItem,searchDeclaration} from './x-search-item.mjs';
+import {currentSearchItem,searchDeclaration,confirmSearchQuote} from './x-search-item.mjs';
 import {xRecoveryAction,recoveryStarter,confirmedMissing,missingAsset} from './x-recovery.mjs';
 import {createXTextCardHandler} from './x-text-card-worker.mjs';
 import {attachOpenXTabs,watchXTabThaw,xPendingTabKey} from './x-open-tabs.mjs';
@@ -1175,7 +1175,7 @@ async function savePublicXCard(msg,sender,hasObservedFile=false,playingFile,scro
     (msg.type==='PAGE_SAVE' || msg.type==='PAGE_SAVE_CURRENT');
   let stalledOffscreen=false,coverMounted=false;
   const confirm=()=>chrome.tabs.sendMessage(tabId,{type:stalled?'VP_CONFIRM_X_STALLED':msg.type==='PAGE_X_FEED_COVER'?'VP_CONFIRM_X_COVER':'VP_CONFIRM_PLAYER',xPost:msg.xPost,
-    attemptId:msg.attemptId,playerSrc:msg.playerSrc,poster:msg.poster,ordinal:msg.ordinal,...(declared && {declaredSrc:msg.declaredSrc}),...(sole && {solePlayer:true})},{documentId:sender.documentId})
+    attemptId:msg.attemptId,playerSrc:msg.playerSrc,poster:msg.poster,ordinal:msg.ordinal,...(msg.quoteParent && {quoteParent:msg.quoteParent}),...(declared && {declaredSrc:msg.declaredSrc}),...(sole && {solePlayer:true})},{documentId:sender.documentId})
     .then(r=>{
       if(msg.type==='PAGE_X_FEED_COVER'){
         if(r?.mountedPlayer===true){
@@ -1204,14 +1204,15 @@ async function savePublicXCard(msg,sender,hasObservedFile=false,playingFile,scro
     msg.type==='PAGE_X_FEED_COVER'?r?.scrolledAway===true || r?.mountedPlayer===true:r?.scrolledPlayer===true);
   const lookupConfirm=async()=>{const r=await confirm();return {ok:!!r?.ok || removed(r)};};
   const first=await confirm();if((scrolledOnly || !first?.ok) && !removed(first))return changed;
-  if(msg.searchList===true && !scrolledOnly && (first?.ok || (declared && first?.scrolledStalled===true))){
+  if(msg.searchList===true && (!scrolledOnly || msg.quoteParent) && (first?.ok || (declared && first?.scrolledStalled===true) || (msg.quoteParent && removed(first)))){
     const local=await currentSearchItem(chrome,sender,msg);
     if(local){
       const started=await downloadXItem(tabId,local,{documentId:sender.documentId,attemptId:msg.attemptId},false,undefined,
-        await inspectXQuality(local),lookupConfirm);
+        await inspectXQuality(local),msg.quoteParent?()=>confirmSearchQuote(chrome,sender,msg,local,lookupConfirm):lookupConfirm);
       return stalled && (Number.isInteger(started?.id)||started?.jobId)?{...started,stalledAsset:poster.asset}:started;
     }
   }
+  if(msg.quoteParent)return {ok:false,noMatchingXFile:true,error:'无法确认这条引用帖子的视频来源，未开始下载。'};
   if(searchOnly)return;
   const preview=msg.type==='PAGE_X_FEED_COVER' && xPlayedCoverFile(first.played,msg.poster);
   const stream=msg.type==='PAGE_X_FEED_COVER' && xPlayedCoverHls(first.played,msg.poster);
@@ -1535,6 +1536,7 @@ async function handlePage(msg, sender) {
       const result=await savePublicXCard({...msg,playerSrc:msg.url},sender,msg.waitedX===true,playingFile);
       if(result)return result;
     }
+    if(msg.quoteParent)return {ok:false,noMatchingXFile:true,error:'无法确认这条引用帖子的视频来源，未开始下载。'};
     const current = await chrome.tabs.sendMessage(tabId, {type:'VP_CONFIRM_PLAYER',playerSrc:msg.url,
       attemptId:msg.attemptId,explicit:true,...(playingFile && {xPost:msg.xPost,poster:msg.poster,ordinal:msg.ordinal,solePlayer:msg.solePlayer})}, {documentId}).catch(() => null);
     if (!current?.ok) return {ok:true, playerChanged:true, message:"播放器已切换，请在想保存的视频上再点一次。"};
@@ -1568,10 +1570,12 @@ async function handlePage(msg, sender) {
       const local=await currentSearchItem(chrome,sender,msg);
       if(local){
         const check=()=>chrome.tabs.sendMessage(tabId,{type:'VP_CONFIRM_PLAYER',attemptId:msg.attemptId,xPost:msg.xPost,ordinal:msg.ordinal,
-          poster:msg.poster,playerSrc:msg.playerSrc || msg.url},{documentId:sender.documentId}).catch(()=>null);
-        if((await check())?.ok)return downloadXItem(tabId,local,{documentId:sender.documentId,attemptId:msg.attemptId},false,undefined,await inspectXQuality(local),check);
+          poster:msg.poster,quoteParent:msg.quoteParent,playerSrc:msg.playerSrc || msg.url},{documentId:sender.documentId}).catch(()=>null);
+        if((await check())?.ok)return downloadXItem(tabId,local,{documentId:sender.documentId,attemptId:msg.attemptId},false,undefined,
+          await inspectXQuality(local),msg.quoteParent?()=>confirmSearchQuote(chrome,sender,msg,local,check):check);
       }
     }
+    if(msg.quoteParent)return {ok:false,noMatchingXFile:true,error:'无法确认这条引用帖子的视频来源，未开始下载。'};
     const mangoVideoId = /^https:\/\/(?:w|www)\.mgtv\.com\/b\/\d+\/(\d+)\.html(?:[?#]|$)/.exec(sender.url || "")?.[1];
     const pick = () => media.items.find(item => (item.soleFrameManifest
       || (["bili","tiktok","bsky"].includes(item.kind) && item.playerSrc && item.playerSrc === msg.playerSrc)) && !item.ambiguous

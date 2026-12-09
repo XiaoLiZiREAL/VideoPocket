@@ -440,6 +440,9 @@
     const anchor=video.closest('a[href]'),linked=xNumberedLink(anchor);
     const inViewer=video.closest('[role="dialog"]') || document.fullscreenElement?.contains(video);
     if(inViewer && /\/status\/\d+\/video\/[1-4]\/?$/.test(location.pathname) && anchor && !viewer)return null;
+    const scoped=globalThis.videoPocketSearchPostForNode?.(article,video);
+    if(scoped===null)return null;
+    if(scoped)return (linked && linked.id!==scoped || viewer && viewer.id!==scoped)?null:scoped;
     const ids=new Set();
     for(const time of article.querySelectorAll('a[href] time')){
       if(time.closest('article')!==article)continue;
@@ -1019,7 +1022,7 @@
       const stamp=attempt?.stamp;
       const belongs=()=>attempt && attempt===downloadAttempts.get(video) && attempt.id===message.attemptId && attempt.page===location.href &&
         stamp.xPost===message.xPost && stamp.ordinal===message.ordinal && stamp.poster.split(/[?#]/,1)[0]===message.poster && !!attempt.confirmStalled;
-      if(!belongs()){respond({ok:false});return;}
+      if(!belongs() || (message.quoteParent && globalThis.videoPocketQuoteParent?.(video.closest('article'),video)!==message.quoteParent)){respond({ok:false});return;}
       if(!stamp.poster){
         respond({ok:!!attempt.stalled?.viewer && message.viewerPage===attempt.page &&
           message.declaredSrc==null && attempt.confirmStalled()});return;
@@ -1042,6 +1045,7 @@
     }
     if (message?.type === 'VP_CONFIRM_PLAYER') {
       const bound=xResultPlayers.get(message.attemptId)?.deref(),waiting=bound && downloadAttempts.get(bound);
+      if(message.quoteParent && (!bound || globalThis.videoPocketQuoteParent?.(bound.closest('article'),bound)!==message.quoteParent)){respond({ok:false});return;}
       if(waiting?.id===message.attemptId && waiting?.waitedGuard && !waiting.waitedGuard.sameTarget()){
         const stamp=waiting.stamp;
         const match=message.playerSrc===stamp.url && message.xPost===stamp.xPost && message.ordinal===stamp.ordinal &&
@@ -1505,7 +1509,7 @@
         return;
       }
       const xPost = clickedPost;
-      const binding=xPost?{xPost,...(location.pathname==='/search' && {searchList:true}),...(waitedX && {waitedX:true}),...(waitedGuard?.paused && {waitedPaused:true}),...(confirmStalled ?
+      const binding=xPost?{xPost,...(location.pathname==='/search' && {searchList:true,quoteParent:globalThis.videoPocketQuoteParent?.(video.closest('article'),video)}),...(waitedX && {waitedX:true}),...(waitedGuard?.paused && {waitedPaused:true}),...(confirmStalled ?
         {poster:stamp.poster.split(/[?#]/,1)[0],ordinal:stamp.ordinal} : {poster:playerPoster(video).split(/[?#]/,1)[0],...xHint(video,xPost)})}:{};
       const clear=!waitedGuard && xPost && rememberXPlayer(video,attempt,binding);
       const widgetSave=!confirmStalled && source?.startsWith('blob:'+location.origin+'/') &&

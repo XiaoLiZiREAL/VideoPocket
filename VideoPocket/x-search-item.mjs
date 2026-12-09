@@ -37,13 +37,21 @@ export async function currentSearchItem(api,sender,msg){
   if(msg.searchList!==true || sender.frameId!==0 || !sender.documentId || !/^https:\/\/(?:(?:www|mobile)\.)?(?:x|twitter)\.com\//.test(sender.url||'') ||
     !/^\d{1,22}$/.test(msg.xPost||'') || !/^[a-f0-9]{32}$/.test(msg.attemptId||'') || !widgetPoster(msg.poster)?.asset)return;
   const target={tabId:sender.tab.id,documentIds:[sender.documentId]};
-  const read=async()=>{const [r]=await api.scripting.executeScript({target,world:'MAIN',func:id=>{
+  const parent=msg.quoteParent??null;
+  if(parent!==null && (typeof parent!=='string' || !/^\d{1,22}$/.test(parent) || parent===msg.xPost))return;
+  const read=async()=>{const [r]=await api.scripting.executeScript({target,world:'MAIN',func:(id,parent)=>{
     if(location.pathname!=='/search')return null;
-    return typeof globalThis.__vpSearchMedia1==='function'?globalThis.__vpSearchMedia1(id):false;
-  },args:[msg.xPost]});return r?.documentId===sender.documentId && r.frameId===0?r.result:null;};
+    return typeof globalThis.__vpSearchMedia2==='function'?globalThis.__vpSearchMedia2(id,parent):false;
+  },args:[msg.xPost,parent]});return r?.documentId===sender.documentId && r.frameId===0?r.result:null;};
   try{
     let record=await read();
     if(record===false){await api.scripting.executeScript({target,world:'MAIN',files:['x-search-page.js']});record=await read();}
+    if((record?.quoteParent??null)!==parent)return;
     return selectSearchMedia(record,msg.xPost,msg.poster,msg.ordinal,msg.declaredSrc);
   }catch{return;}
+}
+export async function confirmSearchQuote(api,sender,msg,chosen,check){
+  const now=await currentSearchItem(api,sender,msg);
+  if(!now || now.url!==chosen.url || now.hlsUrl!==chosen.hlsUrl || now.mediaId!==chosen.mediaId || now.index!==chosen.index)return {ok:false};
+  return check();
 }

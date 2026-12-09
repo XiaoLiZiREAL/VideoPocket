@@ -1,8 +1,9 @@
 // Runs in X's page world. Observe completed SearchTimeline responses only.
 // Retain identifiers, posters and public CDN renditions, never request data.
 (()=>{
-  if(window!==window.top || globalThis.__vpSearchMedia1)return;
-  const posts=new Map(),num=s=>typeof s==='string' && /^\d{1,22}$/.test(s);
+  if(window!==window.top || globalThis.__vpSearchMedia2)return;
+  const previous=globalThis.__vpSearchMedia1;
+  const posts=new Map(),quotes=new Map(),num=s=>typeof s==='string' && /^\d{1,22}$/.test(s);
   function cdn(value,host){
     if(typeof value!=='string'||value.length>2048)return '';
     try{const u=new URL(value);return u.origin==='https://'+host && !u.username && !u.password && !u.hash?u.href:'';}catch{return '';}
@@ -37,14 +38,25 @@
     }
     return {id_str:id,mediaDetails:rows};
   }
+  function quoteId(t){
+    const id=t?.legacy?.quoted_status_id_str;
+    return t?.__typename==='Tweet' && !limited(t) && num(t.rest_id) && (!t.legacy?.id_str || t.legacy.id_str===t.rest_id) &&
+      t.legacy?.is_quote_status===true && num(id) && id!==t.rest_id?id:null;
+  }
+  function store(id,p){
+    posts.delete(id);posts.set(id,p || null);
+    if(posts.size>160)posts.delete(posts.keys().next().value);
+  }
   function remember(result,outer=true){
     const t=plain(result),id=t?.rest_id || t?.legacy?.id_str || result?.tweet?.rest_id;if(!num(id))return;
     const original=t.legacy?.retweeted_status_result?.result;
     if(outer && t.__typename==='Tweet' && !limited(t) && original)remember(original,false);
+    const q=quoteId(t),child=t.quoted_status_result?.result;
+    quotes.delete(id);quotes.set(id,q && child?unpack(child,q) || null:null);
+    if(quotes.size>160)quotes.delete(quotes.keys().next().value);
     const p=unpack(t,id);
     if(!p && !limited(t) && (!t.__typename || t.__typename==='Tweet'))return;
-    posts.delete(id);posts.set(id,p || null);
-    if(posts.size>160)posts.delete(posts.keys().next().value);
+    store(id,p);
   }
   function consume(response){
     const timeline=response?.data?.search_by_raw_query?.search_timeline?.timeline;
@@ -65,10 +77,11 @@
   }
   // An already open result page may predate installation of this observer.
   // Inspect only React props of the exact article selected by its permalink.
-  function rendered(id){
+  function rendered(id,parentId){
+    const authorId=parentId || id;
     const found=[...document.querySelectorAll('article')].filter(a=>[...a.querySelectorAll('time')].some(t=>{
       if(t.closest('article')!==a)return false;
-      const link=t.closest('a');return link?.origin===location.origin && new RegExp('^/(?:\\w{1,15}|i/web)/status/'+id+'/?$').test(link.pathname);
+      const link=t.closest('a');return link?.origin===location.origin && new RegExp('^/(?:\\w{1,15}|i/web)/status/'+authorId+'/?$').test(link.pathname);
     }));
     if(found.length!==1)return;
     for(const el of [found[0],...Array.from(found[0].querySelectorAll('video,[data-testid="videoComponent"],[data-testid="tweetText"]')).slice(0,12)]){
@@ -77,14 +90,32 @@
       for(let n=0;f && n<32;n++,f=f.return){
         const props=f.memoizedProps;
         for(const t of [props?.tweet,props?.result,props?.content?.itemContent?.tweet_results?.result]){
-          if(!t?.__typename || !(t.core?.user_results?.result || t.user))continue;
-          const p=unpack(t,id);if(p)return p;
+          const parent=plain(t);
+          if(parentId && (parent?.rest_id===parentId || t?.tweet?.rest_id===parentId)){
+            if(quoteId(parent)!==id || !(parent.core?.user_results?.result || parent.user))return;
+            return unpack(parent.quoted_status_result?.result,id);
+          }
+          if(!parentId && parent?.__typename && (parent.core?.user_results?.result || parent.user)){
+            const p=unpack(parent,id);if(p)return p;
+          }
         }
       }
     }
   }
-  Object.defineProperty(globalThis,'__vpSearchMedia1',{value:id=>location.pathname==='/search' && num(id)?
-    structuredClone((posts.has(id)?posts.get(id):rendered(id)) || null):null});
+  const read=(id,parentId)=>{
+    if(location.pathname!=='/search' || !num(id))return null;
+    if(parentId!=null){
+      if(!num(parentId) || id===parentId || posts.has(id) && !posts.get(id))return null;
+      const q=quotes.has(parentId)?quotes.get(parentId):
+        (!previous || previous(id))?rendered(id,parentId):null;
+      return q?.id_str===id?structuredClone({...q,quoteParent:parentId}):null;
+    }
+    return structuredClone((posts.has(id)?posts.get(id):previous?previous(id):rendered(id)) || null);
+  };
+  Object.defineProperty(globalThis,'__vpSearchMedia2',{value:read});
+  // v1 is immutable in an older live document. It cannot parse quotes.
+  // New search batches are authoritative; v1 is only a legacy direct lookup.
+  if(!previous)Object.defineProperty(globalThis,'__vpSearchMedia1',{value:read});
   const limit=3*1024*1024;
   const open=XMLHttpRequest.prototype.open;
   XMLHttpRequest.prototype.open=function(method,url,...rest){
@@ -111,5 +142,5 @@
       }).catch(()=>{});
     return result;
   };
-  addEventListener('pagehide',()=>posts.clear());
+  addEventListener('pagehide',()=>{posts.clear();quotes.clear();});
 })();
