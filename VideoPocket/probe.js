@@ -891,11 +891,34 @@
     };
     try{
       if(target.bare){
-        const source=v.getAttribute('src'),href=target.bareLink?.href;
-        const current=()=>sameTarget() && bareSearchPlayer(v,target.stamp.xPost,target.stamp.ordinal) &&
-          (!target.bareLink || v.closest('a[href]')===target.bareLink && target.bareLink.href===href) && v.getAttribute('src')===source &&
-          v.duration!==Infinity && (!v.seekable?.length || v.seekable.start(0)<=1) && (v.readyState<2 || !movingTimeline(v));
-        return await saveStalledXPost(v,target,current,sameTarget);
+        const article=target.article,time=article.querySelector('a[href] time'),perma=time?.closest('a'),href=perma?.href;
+        const number=target.bareLink,numberHref=number?.href,source=v.getAttribute('src');
+        const pinned=[v,target.shell,time,perma,number].filter(Boolean);
+        const inspect=records=>{
+          for(const m of records){
+            if(m.type==='attributes' && pinned.includes(m.target) ||
+              m.type==='childList' && [...m.removedNodes].some(n=>pinned.some(el=>n===el || n.contains(el))) ||
+              m.type==='childList' && m.target===v && [...m.addedNodes,...m.removedNodes].some(n=>n.nodeName==='SOURCE'))replaced=true;
+          }
+        };
+        const observer=new MutationObserver(inspect);
+        observer.observe(article,{subtree:true,childList:true,attributes:true,attributeFilter:['src','poster','href','data-testid']});
+        const current=()=>{
+          inspect(observer.takeRecords());
+          if(!time || !perma || time.closest('a')!==perma || perma.href!==href || article.querySelector('a[href] time')!==time ||
+            number?.href!==numberHref || (number && v.closest('a[href]')!==number) || v.getAttribute('src')!==source ||
+            !sameIdentity() || !bareSearchPlayer(v,target.stamp.xPost,target.stamp.ordinal) ||
+            v.duration===Infinity || (v.seekable?.length && v.seekable.start(0)>1) || (v.readyState>=2 && movingTimeline(v)))return false;
+          if(sameTarget())return true;
+          if(!target.scrolled || document.hidden || performance.now()-choice.at>90000 || v.isConnected!==article.isConnected ||
+            v.isConnected!==target.shell.isConnected || v.closest('[hidden],[inert],[aria-hidden="true"]'))return false;
+          if(!v.isConnected)return true;
+          const r=v.getBoundingClientRect();
+          return r.width>0 && r.height>0 && (r.top!==originRect.top || r.left!==originRect.left) &&
+            v.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}) && playerPoster(v)===target.stamp.poster;
+        };
+        try{return await saveStalledXPost(v,target,current,sameTarget);}
+        finally{observer.disconnect();}
       }
       for(;;){
         if(!sameTarget()){
@@ -1580,6 +1603,7 @@
       try{
         if(confirmStalled){
           if(!confirmStalled() && !confirmScrolled?.())return {error:'视频已切换，请重新点选。'};
+          if(attempt.stalled.bare)video.dispatchEvent(new CustomEvent('vp-search-prepare',{bubbles:true,detail:xPost+'.'+attempt.id}));
           response=await chrome.runtime.sendMessage({type:'PAGE_X_STALLED_POST',attemptId:attempt.id,...binding,
             ...(attempt.stalled.bare && {bareSearch:true}),
             ...(!stamp.poster && attempt.stalled.viewer && {viewerPage:attempt.page}),...(declared && {declaredSrc:declared.url})});

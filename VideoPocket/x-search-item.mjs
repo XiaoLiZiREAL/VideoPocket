@@ -44,6 +44,13 @@ export async function currentSearchItem(api,sender,msg){
   const read=async()=>{const [r]=await api.scripting.executeScript({target,world:'MAIN',func:(id,parent,bare,ordinal,direct)=>{
     if(location.pathname!=='/search')return null;
     if(bare){
+      const native=globalThis.__vpSearchBareMedia3;
+      if(typeof native==='function'){
+        const item=native(id,ordinal);
+        if(item || !direct || ordinal!=null)return item;
+        for(let n=1;n<=4;n++){const record=native(id,n);if(record)return record;}
+        return null;
+      }
       if(ordinal==null && typeof globalThis.__vpSearchBareMedia1==='function'){
         const single=globalThis.__vpSearchBareMedia1(id);if(single || !direct)return single;
         // A validated numbered attachment exposes the ordinary post's media table.
@@ -88,7 +95,7 @@ export async function missingSearchRecord(api,sender,msg){
     (msg.ordinal!=null && (!Number.isInteger(msg.ordinal) || msg.ordinal<1 || msg.ordinal>4)))return false;
   try{
     const [r]=await api.scripting.executeScript({target:{tabId:sender.tab.id,documentIds:[sender.documentId]},world:'MAIN',
-      func:id=>location.pathname==='/search' && globalThis.__vpSearchMissing1?.(id)===true,args:[msg.xPost]});
+      func:(id,attempt)=>location.pathname==='/search' && (globalThis.__vpSearchMissing2 || globalThis.__vpSearchMissing1)?.(id,attempt)===true,args:[msg.xPost,msg.attemptId]});
     return r?.documentId===sender.documentId && r.frameId===0 && r.result===true;
   }catch{return false;}
 }

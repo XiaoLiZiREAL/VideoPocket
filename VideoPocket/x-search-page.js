@@ -1,8 +1,9 @@
 // Runs in X's page world. Observe completed SearchTimeline responses only.
 // Retain identifiers, posters and public CDN renditions, never request data.
 (()=>{
-  if(window!==window.top || globalThis.__vpSearchBareMedia2)return;
+  if(window!==window.top || globalThis.__vpSearchBareMedia3)return;
   const previous=globalThis.__vpSearchMedia1;
+  const previousNative=globalThis.__vpSearchBareMedia2,previousMissing=globalThis.__vpSearchMissing1;
   const posts=new Map(),quotes=new Map(),num=s=>typeof s==='string' && /^\d{1,22}$/.test(s);
   const nativePosts=new Map();
   // Never turn a cached rejection or an evicted record into a public lookup.
@@ -58,7 +59,7 @@
   }
   function ordinary(t,id,p){
     const v=t?.legacy,user=t?.core?.user_results?.result,slots=v?.extended_entities?.media;
-    return p && t.__typename==='Tweet' && t.rest_id===id && v?.id_str===id &&
+    return p && t.__typename==='Tweet' && t.rest_id===id && v && (!Object.hasOwn(v,'id_str') || v.id_str===id) &&
       (!user?.__typename || user.__typename==='User') && !user?.unavailable_reason && !user?.reason &&
       (user?.privacy?.protected===false || user?.legacy?.protected===false) && !limited(t) &&
       !t.card && !v.card && !t.quoted_status_result && !v.is_quote_status && !v.quoted_status_id_str &&
@@ -122,12 +123,21 @@
   }
   // An already open result page may predate installation of this observer.
   // Inspect only React props of the exact article selected by its permalink.
-  function rendered(id,parentId,bare=false,missing=false){
+  const pendingMissing=new Map();
+  function rendered(id,parentId,bare=false,missing=false,attempt){
     const authorId=parentId || id;
-    const found=[...document.querySelectorAll('article')].filter(a=>[...a.querySelectorAll('time')].some(t=>{
+    const matches=a=>[...a.querySelectorAll('time')].some(t=>{
       if(t.closest('article')!==a)return false;
       const link=t.closest('a');return link?.origin===location.origin && new RegExp('^/(?:\\w{1,15}|i/web)/status/'+authorId+'/?$').test(link.pathname);
-    }));
+    });
+    const found=[...document.querySelectorAll('article')].filter(matches);
+    const pin=attempt && pendingMissing.get(attempt);
+    if(pin){
+      const article=pin.ref.deref();
+      if(pin.id!==id || pin.page!==location.href || performance.now()-pin.at>90000 || !article)return;
+      if(!found.length && !article.isConnected && matches(article))found.push(article);
+      if(found[0]!==article)return;
+    }
     if(found.length!==1)return;
     for(const el of [found[0],...Array.from(found[0].querySelectorAll('video,[data-testid="videoComponent"],[data-testid="tweetText"]')).slice(0,12)]){
       if(el.closest('article')!==found[0])continue;
@@ -153,10 +163,28 @@
         }
       }
     }
-    if(missing)return true;
+    if(missing){
+      if(attempt && !pin){
+        pendingMissing.set(attempt,{id,page:location.href,ref:new WeakRef(found[0]),at:performance.now()});
+        if(pendingMissing.size>64)pendingMissing.delete(pendingMissing.keys().next().value);
+      }
+      return true;
+    }
   }
-  Object.defineProperty(globalThis,'__vpSearchMissing1',{value:id=>!previous && !saturated && !observed.has(id) &&
-    location.pathname==='/search' && num(id) && rendered(id,null,true,true)===true});
+  const missing=(id,attempt)=>!saturated && !observed.has(id) &&
+    (attempt===undefined || /^[0-9a-f]{32}$/.test(attempt)) && location.pathname==='/search' && num(id) &&
+    (!previous || previousMissing?.(id)===true) && rendered(id,null,true,true,attempt)===true;
+  Object.defineProperty(globalThis,'__vpSearchMissing2',{value:missing});
+  if(!previousMissing)Object.defineProperty(globalThis,'__vpSearchMissing1',{value:missing});
+  // Remember the connected article during the click, before the worker's
+  // first asynchronous lookup. This event cannot start a download or fetch.
+  addEventListener('vp-search-prepare',e=>{
+    const parts=typeof e.detail==='string' && /^(\d{1,22})\.([0-9a-f]{32})$/.exec(e.detail);
+    const article=e.target?.closest?.('article');
+    if(!parts || e.target?.tagName!=='VIDEO' || !article?.isConnected || pendingMissing.has(parts[2]) ||
+      !missing(parts[1],parts[2]))return;
+    if(pendingMissing.get(parts[2])?.ref.deref()!==article)pendingMissing.delete(parts[2]);
+  },true);
   const read=(id,parentId)=>{
     if(location.pathname!=='/search' || !num(id))return null;
     if(parentId!=null){
@@ -169,11 +197,18 @@
   };
   function nativeRecord(id,ordinal){
     if(location.pathname!=='/search' || !num(id) || ordinal!=null && (!Number.isInteger(ordinal) || ordinal<1 || ordinal>4))return null;
+    if(!nativePosts.has(id) && previousNative){
+      const saved=previousNative(id,ordinal);if(saved)return saved;
+      // A null legacy result may mark an unavailable post. Only new search
+      // batches can reinterpret compact tweets in an upgraded document.
+      return null;
+    }
     const entry=nativePosts.has(id)?nativePosts.get(id):(!previous || previous(id)) && rendered(id,null,true);
     if(!entry || (ordinal==null?entry.count!==1:!entry.ordered || !['video','animated_gif'].includes(entry.record.mediaDetails[ordinal-1]?.type)))return null;
     return structuredClone(entry.record);
   }
-  Object.defineProperty(globalThis,'__vpSearchBareMedia2',{value:nativeRecord});
+  Object.defineProperty(globalThis,'__vpSearchBareMedia3',{value:nativeRecord});
+  if(!previousNative)Object.defineProperty(globalThis,'__vpSearchBareMedia2',{value:nativeRecord});
   if(!globalThis.__vpSearchBareMedia1)Object.defineProperty(globalThis,'__vpSearchBareMedia1',{value:id=>nativeRecord(id)});
   if(!globalThis.__vpSearchMedia2)Object.defineProperty(globalThis,'__vpSearchMedia2',{value:read});
   // v1 is immutable in an older live document. It cannot parse quotes.
@@ -205,5 +240,5 @@
       }).catch(()=>{});
     return result;
   };
-  addEventListener('pagehide',()=>{posts.clear();quotes.clear();nativePosts.clear();});
+  addEventListener('pagehide',()=>{posts.clear();quotes.clear();nativePosts.clear();pendingMissing.clear();});
 })();
