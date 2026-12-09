@@ -1216,7 +1216,12 @@ async function savePublicXCard(msg,sender,hasObservedFile=false,playingFile,scro
     widgetReadable=readable===true;
     if(unavailable===true)temporary=!declared;
     else item=await readOnXClick(()=>sole && !numbered?readXSolePlayerVideo(msg.xPost,source):
-      numbered?readXNumberedCard(msg.xPost,source,msg.ordinal,msg.poster):readXCardVideo(msg.xPost,source,msg.poster),lookupConfirm);
+      numbered?readXNumberedCard(msg.xPost,source,msg.ordinal,msg.poster):readXCardVideo(msg.xPost,source,msg.poster),lookupConfirm,
+      msg.type==='PAGE_X_FEED_COVER' && first.ok && !preview && !stream && (async show=>{
+        const r=await chrome.tabs.sendMessage(tabId,{type:'VP_CONFIRM_X_COVER',waitingCover:show?'begin':'end',xPost:msg.xPost,
+          poster:msg.poster,ordinal:msg.ordinal,attemptId:msg.attemptId},{documentId:sender.documentId}).catch(()=>null);
+        return r?.waitingCover===true && Object.keys(r).length===1;
+      }));
     if(stalled && item){
       if(widgetPoster(item.poster)?.key!==poster.key)item=null;
       else if(declared && new URL(msg.declaredSrc).pathname.endsWith('.m3u8') &&

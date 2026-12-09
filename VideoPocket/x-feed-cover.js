@@ -323,6 +323,20 @@
     if(m?.type!=='VP_CONFIRM_X_COVER')return;
     const target=requests.get(m.attemptId);
     const matches=!!target && target.xPost===m.xPost && target.poster===m.poster && target.ordinal===m.ordinal && target.page===location.href;
+    if(m.waitingCover==='begin' || m.waitingCover==='end'){
+      let current=matches && !document.hidden && !target.mount?.player() && same(target,identify(target.img)) &&
+        !globalThis.videoPocketPlayedCover?.(target);
+      if(current){
+        const r=target.img.getBoundingClientRect(),left=Math.max(0,r.left),top=Math.max(0,r.top);
+        const right=Math.min(innerWidth,r.right),bottom=Math.min(innerHeight,r.bottom);
+        const hit=document.elementsFromPoint((left+right)/2,(top+bottom)/2).find(el=>el!==host);
+        current=right-left>=84 && bottom-top>=42 && hit?.closest('article')===target.article &&
+          (target.img.contains(hit) || (target.area || target.anchor)?.contains?.(hit));
+      }
+      if(current && same(shown,target) && button?.disabled)
+        button.textContent=m.waitingCover==='begin'?'稍后自动重试…':'正在查找…';
+      reply({waitingCover:!!current});return;
+    }
     if(m.mountedFile===true){
       const v=matches && target.mount?.player();
       const file=v && target.mount.valid() && !v.paused && v.readyState>=2 && v.videoWidth>0 &&
