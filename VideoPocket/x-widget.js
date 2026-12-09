@@ -119,6 +119,17 @@
     return !!anchor && !anchor.username && !anchor.password && ['https://x.com','https://twitter.com'].includes(anchor.origin) &&
       new RegExp('^/(?:[a-zA-Z0-9_]{1,15}|i/web)/status/'+id+'/?$').test(anchor.pathname);
   }
+  function renderedOriginal(article,item){
+    if(!article || article.parentElement?.closest('article'))return false;
+    const roots=[...document.querySelectorAll('article')].filter(a=>!a.parentElement?.closest('article'));
+    if(roots.length!==1 || roots[0]!==article)return false;
+    const times=[...article.querySelectorAll('a[href] time')].filter(t=>t.closest('article')===article);
+    const time=times.length===1 && times[0],a=time && time.closest('a');
+    if(!officialPost(a,item.renderedPost) || !visible(time) || time.closest('[hidden],[inert],[aria-hidden="true"]') ||
+      a.pathname.split('/')[1].toLowerCase()!==item.renderedAuthor.toLowerCase())return false;
+    const refs=new URL(a.href).searchParams.getAll('ref_src');
+    return refs.length===1 && refs[0].split('|').filter(s=>s.startsWith('twterm^')).join('|')==='twterm^'+postId;
+  }
   // A widget may replace its cover with a decoded MediaSource. Retain the
   // exact clicked element and article while ordinary playback matching runs.
   const playerAttempts=new Map();
@@ -127,7 +138,7 @@
   const coverAttempts=new Map();
   function coverHandoff(card){
     const item=card.item,article=card.img.closest('article'),key=posterKey(item.poster),address=source;
-    if(!article || item.quoteId || item.promoRole || card.inlineText || card.watch || !key ||
+    if(!article || item.quoteId || item.renderedPost || item.promoRole || card.inlineText || card.watch || !key ||
       article.parentElement.closest('article') || items.filter(i=>posterKey(i.poster)===key).length!==1)return;
     const ownLinks=()=>[...article.querySelectorAll('a[href] time')].filter(t=>t.closest('article')===article);
     const times=ownLinks(),link=times.length===1 && times[0].closest('a');
@@ -163,7 +174,7 @@
       article.querySelectorAll('[data-testid="videoComponent"]').length===1 && items[0].soleDuration>0 &&
       Math.abs(video.duration-items[0].soleDuration)<=Math.min(2,Math.max(.25,items[0].soleDuration*.01));
     const item=sole?items[0]:matches.length===1?matches[0]:null;
-    if(!item || item.quoteId)return;
+    if(!item || item.quoteId || item.renderedPost)return;
     return {area,article,link,item,sole};
   }
   globalThis.videoPocketWidgetPlayer=(video,attemptId,stillPlaying)=>{
@@ -244,7 +255,7 @@
         outer && !outer.parentElement.closest('article') && officialPost(anchor,i.quoteId) && anchor.closest('article')===article &&
         anchor.querySelectorAll('img').length===1 && !anchor.querySelector('article') &&
         [...outer.querySelectorAll('a[href] time')].some(t=>t.closest('article')===outer && officialPost(t.closest('a'),postId)) : !outer));
-      if (!item) continue;
+      if (!item || item.renderedPost && !renderedOriginal(article,item)) continue;
       const slide=img.closest('[data-testid="LayoutCardCarousel-slide"]');
       const link=(item.linkedCover || item.quoteId) && anchor;
       const surface = posterSurface(img, key, slide, link);
@@ -253,6 +264,16 @@
       covers.push(box);
       // The ordinary player HUD takes over when X replaces a cover with a player.
       const x = (box.left + box.right) / 2, y = (box.top + box.bottom) / 2;
+      if(item.renderedPost){
+        const hit=document.elementFromPoint(x,y);
+        if(!hit || hit.closest('article')!==article || !(slide || anchor || img.parentElement).contains(hit))continue;
+        // The widget puts its play triangle over the artwork. A different
+        // image or an opaque overlay inside the same slide must not qualify.
+        const glyph=hit.closest('svg');
+        const play=glyph && glyph.querySelectorAll('path').length===1 &&
+          glyph.querySelector('path').getAttribute('d')==='M21 12L4 2v20l17-10z';
+        if(hit!==img && hit!==surface && !play)continue;
+      }
       if((slide || link) && !(slide || link).contains(document.elementFromPoint(x,y)))continue;
       if (videos.some(v => x >= v.left && x < v.right && y >= v.top && y < v.bottom)) continue;
       cards.set(cardKey(item), cards.has(cardKey(item)) ? null : {item, img, surface, box});
@@ -349,6 +370,7 @@
         if(handoff)coverAttempts.set(attemptId,handoff);
         label('正在获取');
         const result = await chrome.runtime.sendMessage({type:'PAGE_X_WIDGET_SAVE', source,...(soleVideo && {soleVideo:true}),
+          ...(item.renderedPost && {renderedPost:item.renderedPost,renderedAuthor:item.renderedAuthor}),
           index:item.index, mediaId:item.mediaId, poster:item.poster, attemptId,...(item.quoteId && {quoteId:item.quoteId}),...(card.watch && {soleAttachment:true}),
           ...(item.promoRole && {promoRole:item.promoRole}),...(card.inlineText && (item.pollVideo?{pollVideo:true}:{textVideoCard:true}))});
         if (!result?.ok || !(Number.isInteger(result.id) || result.jobId)) throw Error(result?.error || '下载未开始，请重试');

@@ -198,7 +198,7 @@ function withCardMedia(post){
   return {...post,mediaDetails,[cardPost]:true};
 }
 
-async function readWidgetPost(frameUrl, source, revalidate, cancel) {
+async function readWidgetPost(frameUrl, source, revalidate, cancel, renderedCover=false) {
   const {postId, url} = widgetRequest(frameUrl, source);
   const controller = new AbortController();
   cancel?.throwIfAborted();
@@ -226,7 +226,12 @@ async function readWidgetPost(frameUrl, source, revalidate, cancel) {
       text += decoder.decode(value, {stream: true});
     }
     const post = JSON.parse(text + decoder.decode());
-    return matchesPost(post,postId) ? withCardMedia(post) : null;
+    if(matchesPost(post,postId))return withCardMedia(post);
+    // Only the rendered widget can independently match an original permalink
+    // and cover. Pasted links and background lookups require the requested ID.
+    if(renderedCover && post?.__typename==='Tweet' && matchesPost(post,post.id_str) &&
+      /^[a-z0-9_]{1,15}$/i.test(post.user?.screen_name || '') && Array.isArray(post.mediaDetails))return post;
+    return null;
   } catch (e) {
     cancel?.throwIfAborted();
     throw Object.assign(new Error('暂时未能读取 X 提供的视频信息，请稍后重试。'),{temporary:e?.temporary===true || controller.signal.aborted ||
@@ -263,9 +268,12 @@ function describeVideos(post, postId, onlyVideo, fromPost=false) {
   });
 }
 
-export async function readXWidgetItems(frameUrl, source, revalidate = false, signal) {
-  const post = await readWidgetPost(frameUrl,source,revalidate,signal);
+export async function readXWidgetItems(frameUrl, source, revalidate = false, signal, renderedCover=false) {
+  const post = await readWidgetPost(frameUrl,source,revalidate,signal,renderedCover);
   const postId=widgetPost(frameUrl),quote=post?.quoted_tweet,quoteId=quote?.id_str;
+  if(post && !matchesPost(post,postId)){
+    return describeVideos(post,post.id_str,false).filter(i=>widgetPoster(i.poster)?.asset).map(i=>({...i,renderedPost:post.id_str,renderedAuthor:post.user.screen_name}));
+  }
   const includeQuote=quoteId!==postId && matchesPost(quote,quoteId);
   const onlyVideo=countVideos(post)+(includeQuote?countVideos(quote):0)===1;
   const items=describeVideos(post,postId,onlyVideo);
