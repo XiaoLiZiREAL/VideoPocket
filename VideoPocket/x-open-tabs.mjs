@@ -9,10 +9,12 @@ async function documentFor(api,id){
   const frame=await api.webNavigation.getFrame({tabId:id,frameId:0});
   return frame?.documentId && postPage(frame.url) && (!frame.documentLifecycle || frame.documentLifecycle==='active')?frame.documentId:null;
 }
-function inject(api,tabId,documentId,reason){
+async function inject(api,tabId,documentId,reason){
   const files=['player-recording.js','x-cover-css.js','probe.js','x-feed-cover.js','x-text-card.js'];
   if(reason==='update')files.push('x-retire-controls.js');
-  return api.scripting.executeScript({target:{tabId,documentIds:[documentId]},files});
+  const target={tabId,documentIds:[documentId]};
+  await api.scripting.executeScript({target,world:'MAIN',files:['x-search-page.js']}).catch(()=>{});
+  return api.scripting.executeScript({target,files});
 }
 
 // The worker can sleep between installation and thaw. Persist only the exact

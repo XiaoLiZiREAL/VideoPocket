@@ -200,7 +200,8 @@
       }
       receipts.delete(k);receipts.set(k,record);
       if(receipts.size>64)receipts.delete(receipts.keys().next().value);
-      const reply=await chrome.runtime.sendMessage({type:'PAGE_X_FEED_COVER',xPost:target.xPost,poster:target.poster,ordinal:target.ordinal,attemptId:id});
+      const reply=await chrome.runtime.sendMessage({type:'PAGE_X_FEED_COVER',xPost:target.xPost,poster:target.poster,ordinal:target.ordinal,attemptId:id,
+        ...(location.pathname==='/search' && {searchList:true})});
       if(Number.isInteger(reply?.id)){record.downloadId=reply.id;record.page=requests.get(id)?.page;}
       record.accepted=Number.isInteger(reply?.id) || !!reply?.jobId;
       if(!record.accepted && reply?.temporary && reply.error){record.message=reply.error;record.failed=true;}

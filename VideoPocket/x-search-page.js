@@ -1,0 +1,115 @@
+// Runs in X's page world. Observe completed SearchTimeline responses only.
+// Retain identifiers, posters and public CDN renditions, never request data.
+(()=>{
+  if(window!==window.top || globalThis.__vpSearchMedia1)return;
+  const posts=new Map(),num=s=>typeof s==='string' && /^\d{1,22}$/.test(s);
+  function cdn(value,host){
+    if(typeof value!=='string'||value.length>2048)return '';
+    try{const u=new URL(value);return u.origin==='https://'+host && !u.username && !u.password && !u.hash?u.href:'';}catch{return '';}
+  }
+  const limited=t=>!!(t && (t.interstitial || t.limitedActionResults || t.tweetInterstitial || t.tombstone ||
+    t.legacy?.withheld_copyright || t.legacy?.withheld_in_countries?.length || t.withheld_in_countries?.length ||
+    t.core?.user_results?.result?.legacy?.protected || t.core?.user_results?.result?.privacy?.protected ||
+    t.user?.protected || t.user?.legacy?.protected));
+  const plain=t=>t?.__typename==='TweetWithVisibilityResults' && Object.keys(t).every(k=>['__typename','tweet'].includes(k))?t.tweet:t;
+  function unpack(t,id){
+    t=plain(t);
+    if(limited(t))return;
+    if(!t || t.__typename && t.__typename!=='Tweet' || t.rest_id && t.rest_id!==id)return;
+    const v=t.legacy || t;
+    if(v.id_str && v.id_str!==id || !num(id) || !(v.id_str===id || t.rest_id===id))return;
+    const media=v.extended_entities?.media || v.mediaDetails;
+    if(!Array.isArray(media)||!media.length||media.length>4)return;
+    const rows=[];
+    for(const m of media){
+      if(!['video','photo','animated_gif'].includes(m?.type))return;
+      const poster=cdn(m.media_url_https,'pbs.twimg.com');
+      if(m.type==='photo' || m.ext_media_availability && m.ext_media_availability.status?.toLowerCase?.()!=='available'){
+        rows.push({type:'photo',media_url_https:poster});continue;
+      }
+      const variants=m.video_info?.variants;
+      if(!Array.isArray(variants)||variants.length>32)return;
+      if(m.id_str!=null && !num(m.id_str) || m.media_key!=null && !(typeof m.media_key==='string' && /^\d{1,3}_\d{1,22}$/.test(m.media_key)))return;
+      rows.push({type:m.type,media_url_https:poster,...(m.id_str && {id_str:m.id_str}),...(m.media_key && {media_key:m.media_key}),
+        video_info:{duration_millis:Number.isSafeInteger(m.video_info.duration_millis)?m.video_info.duration_millis:0,
+          variants:variants.filter(q=>typeof q?.content_type==='string' && q.content_type.length<=40).map(q=>({content_type:q.content_type,
+            bitrate:Number.isSafeInteger(q.bitrate)?q.bitrate:0,url:cdn(q.url,'video.twimg.com')})).filter(q=>q.url)}});
+    }
+    return {id_str:id,mediaDetails:rows};
+  }
+  function remember(result,outer=true){
+    const t=plain(result),id=t?.rest_id || t?.legacy?.id_str || result?.tweet?.rest_id;if(!num(id))return;
+    const original=t.legacy?.retweeted_status_result?.result;
+    if(outer && t.__typename==='Tweet' && !limited(t) && original)remember(original,false);
+    const p=unpack(t,id);
+    if(!p && !limited(t) && (!t.__typename || t.__typename==='Tweet'))return;
+    posts.delete(id);posts.set(id,p || null);
+    if(posts.size>160)posts.delete(posts.keys().next().value);
+  }
+  function consume(response){
+    const timeline=response?.data?.search_by_raw_query?.search_timeline?.timeline;
+    if(!Array.isArray(timeline?.instructions))return;
+    function content(c){remember(c?.tweet_results?.result);}
+    for(const step of timeline.instructions.slice(0,64)){
+      for(const entry of (step.entries || (step.entry?[step.entry]:[])).slice(0,160)){
+        content(entry.content?.itemContent);
+        for(const i of (entry.content?.items||[]).slice(0,32))content(i.item?.itemContent);
+      }
+      for(const i of (step.moduleItems||[]).slice(0,32))content(i.item?.itemContent);
+    }
+  }
+  function endpoint(url){
+    try{const u=new URL(url,location.href);return ['https://x.com','https://twitter.com','https://api.x.com','https://api.twitter.com'].includes(u.origin) &&
+      !u.username && !u.password && /^\/(?:i\/api\/)?(?:graphql)\/[\w-]+\/SearchTimeline$/.test(u.pathname);}
+    catch{return false;}
+  }
+  // An already open result page may predate installation of this observer.
+  // Inspect only React props of the exact article selected by its permalink.
+  function rendered(id){
+    const found=[...document.querySelectorAll('article')].filter(a=>[...a.querySelectorAll('time')].some(t=>{
+      if(t.closest('article')!==a)return false;
+      const link=t.closest('a');return link?.origin===location.origin && new RegExp('^/(?:\\w{1,15}|i/web)/status/'+id+'/?$').test(link.pathname);
+    }));
+    if(found.length!==1)return;
+    for(const el of [found[0],...Array.from(found[0].querySelectorAll('video,[data-testid="videoComponent"],[data-testid="tweetText"]')).slice(0,12)]){
+      if(el.closest('article')!==found[0])continue;
+      let f=el[Object.keys(el).find(k=>k.startsWith('__reactFiber$'))];
+      for(let n=0;f && n<32;n++,f=f.return){
+        const props=f.memoizedProps;
+        for(const t of [props?.tweet,props?.result,props?.content?.itemContent?.tweet_results?.result]){
+          if(!t?.__typename || !(t.core?.user_results?.result || t.user))continue;
+          const p=unpack(t,id);if(p)return p;
+        }
+      }
+    }
+  }
+  Object.defineProperty(globalThis,'__vpSearchMedia1',{value:id=>location.pathname==='/search' && num(id)?
+    structuredClone((posts.has(id)?posts.get(id):rendered(id)) || null):null});
+  const limit=3*1024*1024;
+  const open=XMLHttpRequest.prototype.open;
+  XMLHttpRequest.prototype.open=function(method,url,...rest){
+    const result=Reflect.apply(open,this,[method,url,...rest]);
+    if(endpoint(url))this.addEventListener('load',()=>{
+      try{if(this.status!==200 || !endpoint(this.responseURL))return;
+        if(this.responseType==='json'){consume(this.response);return;}
+        if((!this.responseType || this.responseType==='text') && this.responseText.length<=limit)consume(JSON.parse(this.responseText));
+      }catch{}
+    },{once:true});return result;
+  };
+  const fetch=globalThis.fetch;
+  globalThis.fetch=function(...args){
+    const result=Reflect.apply(fetch,this,args);
+    if(endpoint(typeof args[0]==='string'?args[0]:args[0]?.url || args[0]?.href))
+      result.then(async r=>{
+        if(r.status!==200 || !endpoint(r.url) || Number(r.headers.get('content-length'))>limit)return;
+        const reader=r.clone().body?.getReader();if(!reader)return;
+        const decoder=new TextDecoder();let count=0,s='';
+        try{for(;;){const {done,value}=await reader.read();if(done)break;count+=value.byteLength;
+          if(count>limit){void reader.cancel().catch(()=>{});return;}s+=decoder.decode(value,{stream:true});}
+          consume(JSON.parse(s+decoder.decode()));
+        }finally{reader.releaseLock();}
+      }).catch(()=>{});
+    return result;
+  };
+  addEventListener('pagehide',()=>posts.clear());
+})();

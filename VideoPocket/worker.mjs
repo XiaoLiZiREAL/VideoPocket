@@ -1,5 +1,6 @@
 import {publicReplaySource,readReplayPage,sameReplayPoster} from './x-replay-page.mjs';
 import {rememberUnstarted} from './x-download-history.mjs';
+import {currentSearchItem} from './x-search-item.mjs';
 import {xRecoveryAction,recoveryStarter,confirmedMissing,missingAsset} from './x-recovery.mjs';
 import {createXTextCardHandler} from './x-text-card-worker.mjs';
 import {attachOpenXTabs,watchXTabThaw,xPendingTabKey} from './x-open-tabs.mjs';
@@ -1202,6 +1203,14 @@ async function savePublicXCard(msg,sender,hasObservedFile=false,playingFile,scro
     msg.type==='PAGE_X_FEED_COVER'?r?.scrolledAway===true || r?.mountedPlayer===true:r?.scrolledPlayer===true);
   const lookupConfirm=async()=>{const r=await confirm();return {ok:!!r?.ok || removed(r)};};
   const first=await confirm();if((scrolledOnly || !first?.ok) && !removed(first))return changed;
+  if(first?.ok && msg.searchList && !declared && !scrolledOnly){
+    const local=await currentSearchItem(chrome,sender,msg);
+    if(local){
+      const started=await downloadXItem(tabId,local,{documentId:sender.documentId,attemptId:msg.attemptId},false,undefined,
+        await inspectXQuality(local),lookupConfirm);
+      return stalled && (Number.isInteger(started?.id)||started?.jobId)?{...started,stalledAsset:poster.asset}:started;
+    }
+  }
   const preview=msg.type==='PAGE_X_FEED_COVER' && xPlayedCoverFile(first.played,msg.poster);
   const stream=msg.type==='PAGE_X_FEED_COVER' && xPlayedCoverHls(first.played,msg.poster);
   const direct=playingFile && msg.type==='PAGE_SAVE' && msg.url===msg.playerSrc && msg.url===playingFile.url && xPlaybackFile(msg.url,msg.poster);
@@ -1553,6 +1562,14 @@ async function handlePage(msg, sender) {
   const checkedAt = Date.now();
   let media = await checkedMedia(tabId, false, clicked);
   if (msg.type === "PAGE_SAVE_CURRENT") {
+    if(msg.searchList && !media.protected && !media.incompatibleSource && msg.playerSrc?.startsWith('blob:'+new URL(sender.url).origin+'/') && !media.items.some(it=>it.liveTimeline)){
+      const local=await currentSearchItem(chrome,sender,msg);
+      if(local){
+        const check=()=>chrome.tabs.sendMessage(tabId,{type:'VP_CONFIRM_PLAYER',attemptId:msg.attemptId,xPost:msg.xPost,ordinal:msg.ordinal,
+          poster:msg.poster,playerSrc:msg.playerSrc || msg.url},{documentId:sender.documentId}).catch(()=>null);
+        if((await check())?.ok)return downloadXItem(tabId,local,{documentId:sender.documentId,attemptId:msg.attemptId},false,undefined,await inspectXQuality(local),check);
+      }
+    }
     const mangoVideoId = /^https:\/\/(?:w|www)\.mgtv\.com\/b\/\d+\/(\d+)\.html(?:[?#]|$)/.exec(sender.url || "")?.[1];
     const pick = () => media.items.find(item => (item.soleFrameManifest
       || (["bili","tiktok","bsky"].includes(item.kind) && item.playerSrc && item.playerSrc === msg.playerSrc)) && !item.ambiguous

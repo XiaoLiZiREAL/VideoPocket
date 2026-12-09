@@ -860,6 +860,13 @@
         }
         if(!hasNoXPlayerSource(v))sourceWasPresent=true;
         const expired=performance.now()>=deadline;
+        if(location.pathname==='/search' && v.readyState<2 && sameTarget() && !v.error && !v.srcObject && v.duration!==Infinity &&
+          (empty() || (v.currentSrc || v.src || '').startsWith('blob:'+location.origin+'/'))){
+          const selectedSrc=v.currentSrc || v.src || '';
+          return await saveStalledXPost(v,target,()=>sameTarget() && !v.error && v.duration!==Infinity &&
+            (!v.seekable?.length || v.seekable.start(0)<=1) && (v.readyState<2 || !movingTimeline(v)) &&
+            (v.currentSrc || v.src || '')===selectedSrc,sameTarget,undefined,confirmScrolled);
+        }
         if((expired || v.preload==='none') && v.readyState<2 && !v.videoWidth){
           const declared=target.declarations.current();
           if(declared && (!target.stamp.url || target.stamp.url===declared.url)){
@@ -1498,7 +1505,7 @@
         return;
       }
       const xPost = clickedPost;
-      const binding=xPost?{xPost,...(waitedX && {waitedX:true}),...(waitedGuard?.paused && {waitedPaused:true}),...(confirmStalled ?
+      const binding=xPost?{xPost,...(location.pathname==='/search' && {searchList:true}),...(waitedX && {waitedX:true}),...(waitedGuard?.paused && {waitedPaused:true}),...(confirmStalled ?
         {poster:stamp.poster.split(/[?#]/,1)[0],ordinal:stamp.ordinal} : {poster:playerPoster(video).split(/[?#]/,1)[0],...xHint(video,xPost)})}:{};
       const clear=!waitedGuard && xPost && rememberXPlayer(video,attempt,binding);
       const widgetSave=!confirmStalled && source?.startsWith('blob:'+location.origin+'/') &&
