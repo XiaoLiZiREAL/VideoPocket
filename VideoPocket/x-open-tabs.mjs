@@ -14,7 +14,7 @@ async function inject(api,tabId,documentId,reason){
   if(reason==='update')files.push('x-retire-controls.js');
   files.push('x-resume-hover.js');
   const target={tabId,documentIds:[documentId]};
-  await api.scripting.executeScript({target,world:'MAIN',files:['x-search-page.js']}).catch(()=>{});
+  await api.scripting.executeScript({target,world:'MAIN',files:['x-mse-proof.js','x-search-page.js']}).catch(()=>{});
   return api.scripting.executeScript({target,files});
 }
 

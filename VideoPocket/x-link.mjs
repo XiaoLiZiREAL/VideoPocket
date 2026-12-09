@@ -10,7 +10,7 @@ import {otherVideoPage,vimeoDownload} from './page-link.mjs';
 import {lookupPage} from './page-lookup.mjs';
 import {redditLink} from './reddit.mjs';
 import {waitForPublicPlayer} from './x-public-player.mjs';
-import {parseXUserLink as parseXPostLink, readXShareResult} from './x-widget-source.mjs';
+import {hasXVisualChoices, parseXUserLink as parseXPostLink, readXShareResult} from './x-widget-source.mjs';
 import {xPublisherPages} from './x-publisher.mjs';
 import {isXChatHost,bareXChatLinks} from './x-chat-link.mjs';
 import {streamablePage} from './streamable.mjs';
@@ -357,10 +357,7 @@ async function findPost(page,pickedUrl,showArchiveFiles=false,menuTab,resultBox,
     if (selected && !post.photo && !page?.visualOnly) { await download(selected, source, version, page, post.ordinal); return; }
     // When a plain post contains several distinct videos, a thumbnail is a
     // useful explicit choice. Never substitute one for a numbered or photo URL.
-    const covers=items.map(i=>xChoiceThumbnail(i.poster));
-    const visualPost=post.ordinal===null && !post.photo && items.length>=2 && items.length<=4 &&
-      items.every(i=>i.postId===post.postId && !i.parentPostId && !i.promoRole) &&
-      covers.every(Boolean) && new Set(covers.map(u=>new URL(u).pathname)).size===items.length;
+    const visualPost=hasXVisualChoices(post,items);
     if(page && !visualPost && !(post.ordinal===null && items.length===2 && items.some(i=>i.promoRole==='cover') && items.some(i=>i.promoRole==='main'))){
       status.textContent='没有确认到你要的那一段。请在想保存的视频画面上直接点「下载视频」。';
       return;

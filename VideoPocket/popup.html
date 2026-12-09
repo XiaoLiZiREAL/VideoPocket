@@ -15,10 +15,14 @@
     <div class="source"><span class="dot"></span><span id="host">当前标签页</span></div>
     <h2 id="headline">正在查找视频…</h2>
     <p id="description"></p>
-    <div id="progress" role="progressbar" aria-label="分段处理进度" hidden><i></i></div>
+    <div id="progress" role="progressbar" aria-label="下载进度" hidden><i></i></div>
     <button id="primary" class="primary" disabled>正在查找…</button>
     <div id="x-current-result"></div>
     <div id="extras"></div>
+    <details id="queue" hidden>
+      <summary>本页等待下载的视频</summary>
+      <ol></ol>
+    </details>
     <details id="bili-parts" hidden>
       <summary>选择分 P 下载</summary>
       <div><select aria-label="选择想保存的分 P" hidden></select><button type="button" hidden>下载这一集</button></div>

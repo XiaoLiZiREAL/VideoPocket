@@ -21,7 +21,12 @@ p { margin: 0 0 17px; line-height: 1.7; color: var(--sub); font-size: 12px; over
 .primary:hover { background: #28554b; }
 .primary[data-symbol]:before { content: attr(data-symbol); font-family: Arial,sans-serif; font-size: 17px; line-height: 1; }
 button:disabled { opacity: .65; cursor: default; }
-#extras { display: flex; justify-content: center; }
+#extras { display: flex; flex-wrap: wrap; justify-content: center; }
+#queue ol { list-style: none; margin: 7px 0 0; padding: 0; max-height: 155px; overflow: auto; }
+#queue li { display: flex; align-items: center; gap: 8px; padding: 6px 2px; }
+#queue li + li { border-top: 1px solid var(--line); }
+#queue li span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+#queue li button { flex: none; padding: 5px 8px; border-radius: 6px; background: #e9ece3; }
 .secondary { border-radius: 5px; background: transparent; margin-top: 7px; padding: 6px 9px; font-size: 12px; }
 details { border-top: 1px solid var(--line); margin-top: 12px; }
 summary { padding: 11px 0 2px; font-weight: 600; }
@@ -46,6 +51,11 @@ footer { display: flex; align-items: center; justify-content: center; gap: 7px; 
 .folder:before { content: ""; position: absolute; width: 5px; height: 2px; top: -3px; left: -1px; border: 1px solid currentColor; border-bottom: 0; border-radius: 2px 2px 0 0; }
 #progress { height: 4px; border-radius: 4px; margin: -7px 0 14px; background: #dbe2d7; overflow: hidden; }
 #progress i { display: block; height: 100%; background: #43836b; transition: width .25s; }
+#progress:not([aria-valuenow]) i { width: 35%; animation: pending 1.4s ease-in-out infinite alternate; }
+@keyframes pending { to { transform: translateX(185%); } }
+@media (prefers-reduced-motion: reduce) {
+  #progress i { animation: none !important; transition: none; }
+}
 #local-update:not([hidden]) {display:flex;align-items:center;gap:8px;margin:0 12px 10px;font-size:12px}
 #apply-update {flex:none;cursor:pointer}
 #bili-parts > div:first-of-type {display:flex;gap:6px;align-items:center;margin-top:6px}

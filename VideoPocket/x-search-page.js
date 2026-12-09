@@ -64,7 +64,11 @@
       (user?.privacy?.protected===false || user?.legacy?.protected===false) && !limited(t) &&
       !t.card && !v.card && !t.quoted_status_result && !v.is_quote_status && !v.quoted_status_id_str &&
       !v.retweeted_status_result && !v.retweeted_status_id_str &&
-      Array.isArray(slots)?{record:p,count:slots.filter(m=>m?.type==='video' || m?.type==='animated_gif').length,ordered:orderedSlots(slots,id)}:null;
+      Array.isArray(slots)?{record:{...p,playingSoloPublic:slots.length===1 && slots[0]?.type==='video' &&
+        !user?.protected && !t.withheld_copyright && !v.withheld_copyright && !v.withheld_in_countries?.length &&
+        !t.retweeted_status_result && !v.retweeted_status && !v.quoted_status_result &&
+        (!slots[0].source_status_id_str || slots[0].source_status_id_str===id) && orderedSlots(slots,id)},
+        count:slots.filter(m=>m?.type==='video' || m?.type==='animated_gif').length,ordered:orderedSlots(slots,id)}:null;
   }
   function orderedSlots(slots,id){
     const allVideo=slots.every(m=>m.type!=='photo');

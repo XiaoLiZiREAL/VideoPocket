@@ -1,5 +1,6 @@
 import {publicReplaySource,readReplayPage,sameReplayPoster} from './x-replay-page.mjs';
 import {rememberUnstarted} from './x-download-history.mjs';
+import {findPlayingHls} from './x-playback-hls.mjs';
 import {currentSearchItem,searchLookupEvidence,lookupReceipt,matchesLookupItem,searchDeclaration,confirmSearchQuote,upgradeSearchFile} from './x-search-item.mjs';
 import {xRecoveryAction,recoveryStarter,confirmedMissing,missingAsset} from './x-recovery.mjs';
 import {createXTextCardHandler} from './x-text-card-worker.mjs';
@@ -21,7 +22,7 @@ import {findMangoPlayback,getMedia, installDiscovery, savePageBlob, setCaptureHu
 import {matchMangoFragment} from "./hls.mjs";
 import {resolveBiliShare} from './bili-share.mjs';
 import {biliPage,biliTargetMatches,getBiliMedia,readBiliPageRange,releaseBiliRead} from "./bili.mjs";
-import {isXPlayerFrame,widgetPoster,xProgressiveFile,xGifAsset,xPlaybackFile,xPlayedCoverFile,xPlayedCoverHls,xDeclaredSource,withXPlaybackFile,xQueuedAsset,xPlayingWidgetFile,xPlayingFeedPost,xFeedLookupTimeouts,confirmPlayingXFile,confirmScrolledXStream} from "./x-player.mjs";
+import {isXPlayerFrame,xMissingFileResponse,widgetPoster,xProgressiveFile,xGifAsset,xPlaybackFile,xPlayedCoverFile,xPlayedCoverHls,xDeclaredSource,withXPlaybackFile,xQueuedAsset,xPlayingWidgetFile,xPlayingFeedPost,xFeedLookupTimeouts,confirmPlayingXFile,confirmScrolledXStream} from "./x-player.mjs";
 import {publicWidgetUrl,parseXPostLink, parseXUserLink, readXCardVideo, readXSolePlayerVideo, readMissingSearchVideo, readXNumberedCard, readXPostLinkItems, readXWidgetItems, readOnXClick, saveWidgetPopupChoice, widgetPopupChoices} from "./x-widget-source.mjs";
 import {resolveTikTokFile,tikTokPostLink} from "./tiktok.mjs";
 import {bindBlueskyVideo, resolveBlueskyFile, blueskyPostLink, resolveBlueskyPost} from "./bsky.mjs";
@@ -1617,9 +1618,18 @@ async function handlePage(msg, sender) {
       const local=await currentSearchItem(chrome,sender,msg);
       if(local){
         const check=()=>chrome.tabs.sendMessage(tabId,{type:'VP_CONFIRM_PLAYER',attemptId:msg.attemptId,xPost:msg.xPost,ordinal:msg.ordinal,
+          ...(local.playingSoloMs && {playingSolo:{duration:local.playingSoloMs/1000,width:local.width,height:local.height,poster:local.poster,master:local.hlsUrl}}),
           poster:msg.poster,quoteParent:msg.quoteParent,playerSrc:msg.playerSrc || msg.url},{documentId:sender.documentId}).catch(()=>null);
+        const confirm=async()=>{
+          if(local.playingSoloMs){
+            const now=await currentSearchItem(chrome,sender,msg);
+            if(!now || now.mediaId!==local.mediaId || now.url!==local.url || now.hlsUrl!==local.hlsUrl ||
+                now.poster!==local.poster || now.playingSoloMs!==local.playingSoloMs)return {ok:false};
+          }
+          return msg.quoteParent?confirmSearchQuote(chrome,sender,msg,local,check):check();
+        };
         if((await check())?.ok)return downloadXItem(tabId,local,{documentId:sender.documentId,attemptId:msg.attemptId},false,undefined,
-          await inspectXQuality(local),msg.quoteParent?()=>confirmSearchQuote(chrome,sender,msg,local,check):check);
+          await inspectXQuality(local),confirm);
       }
     }
     if(msg.quoteParent)return {ok:false,noMatchingXFile:true,error:'无法确认这条引用帖子的视频来源，未开始下载。'};
@@ -1723,9 +1733,17 @@ async function handlePage(msg, sender) {
       return {ok:true,id,message:'已开始下载这段视频的 MP4。'};
     }
   }
-  if(clicked && isXPlayerFrame(sender.url))return {ok:false,
-    ...(!media.protected && /^https:\/\/platform\.(?:x|twitter)\.com\/embed\/Tweet\.html\?/.test(sender.url) && {widgetLookup:true}),
-    error:media.protected?'这个播放器已启用内容保护。':'没能确认你点的这条视频。请让这段视频播放一下，再点下载。'};
+  if(clicked && isXPlayerFrame(sender.url)){
+    if(!media.protected && !media.incompatibleSource && !msg.quoteParent){
+      const hit=await findPlayingHls(chrome,sender,msg,AbortSignal.timeout(16000)).catch(()=>null);
+      if(hit){
+        const job=await beginXSegments({tabId,url:hit.url,title:'X 视频 '+hit.asset.split('/')[1],
+          owner:{documentId:sender.documentId,attemptId:msg.attemptId},linkScope:sender.tab.incognito?'private':'normal',queueAsset:hit.asset});
+        return {ok:true,...job,message:job.queued?'已排队下载这段视频。':'正在下载并合并这段视频的画面和声音。'};
+      }
+    }
+    return xMissingFileResponse(sender,msg,media.protected);
+  }
   if (media.protected && !media.items.length) return {ok: true, message: "播放器已启用内容保护，请使用网站的离线入口。"};
   if (clicked && !media.protected && !media.items.length) {
     return {ok:true, offerPlayerRecording:true, message:"点工具栏里的「视频口袋」，可以录制当前标签页。"};
