@@ -8,6 +8,7 @@ import {otherVideoPage} from './page-link.mjs';
 import {streamablePage} from './streamable.mjs';
 import {biliEmbed} from './bili-share.mjs';
 import {cctvPage} from './cctv.mjs';
+import {drawQueue} from './popup-queue.mjs';
 
 const el = id => document.getElementById(id);
 const primary = el("primary");
@@ -18,6 +19,7 @@ let localNotice;
 let busy = false;
 let loading = true;
 let pageOK = false;
+let discoveryError = false;
 let selectedUrl;
 let failedPlayerTarget;
 let pictureOnlyTarget;
@@ -116,18 +118,25 @@ function draw() {
       desc = (assembly.title || "视频") + (assembly.total ? " · " + assembly.done + " / " + assembly.total + " 段" : " · 正在读取播放列表");
     }
     if (assembly.needsPage) desc += "。请保持原视频网页打开。";
-    if (assembly.total) {
-      bar.hidden = false;
-      const percent = Math.min(100, Math.round(assembly.done / assembly.total * 100));
+    bar.hidden = false;
+    if (assembly.total > 0) {
+      const percent = Math.max(0, Math.min(100, Math.round((assembly.done || 0) / assembly.total * 100)));
       bar.firstElementChild.style.width = percent + "%";
       bar.setAttribute("aria-valuenow", String(percent));
+    } else {
+      bar.removeAttribute("aria-valuenow");
+      bar.firstElementChild.style.width = "";
     }
     caption = assembly.phase === "saving" ? "正在交给浏览器保存…" : file ? "取消下载" : "取消这段视频的合并";
     action = assembly.phase === "saving" ? null : () => perform("CANCEL_ASSEMBLY", {jobId: assembly.id});
+    if (assembly.canceling) { caption = "正在取消…"; action = null; }
   } else if (loading) {
     title = "正在查找视频…"; desc = ""; caption = "正在查找…";
   } else if (!pageOK) {
-    title = "打开一个视频网页"; desc = "在播放视频的网页上点开视频口袋。"; caption = "等待视频网页";
+    title = "用链接下载视频"; desc = "这个标签页无法查找视频。可以粘贴分享链接，也可以在视频网页上打开插件。"; caption = "粘贴视频链接";
+    action = () => { el("x-links").open = true; el("x-link-input").focus(); };
+  } else if (discoveryError && !media.items.length) {
+    title = "暂时无法读取本页视频"; desc = "可以重新查找，或在下方粘贴视频链接。"; caption = "重新查找"; action = refresh;
   } else if (media.protected && !item) {
     title = "播放器已启用内容保护"; desc = "可以查看网站或播放器里的离线下载入口。"; caption = "受保护的视频";
   } else if (media.preferTabRecording && !media.protected && !selectedUrl) {
@@ -215,7 +224,7 @@ function draw() {
       title='哔哩哔哩播放器';desc='按链接中的分集信息保存视频。';caption=label;symbol='↓';action=lookup;
     }
   }
-  else if (!recording && !assembly && !loading && !media.protected && pageOK && otherVideoPage(tab.url)) {
+  else if (!recording && !assembly && !loading && !discoveryError && !media.protected && pageOK && otherVideoPage(tab.url)) {
     const lookup=()=>findPageFiles(tab.url);
     if(!item && !media.hasVideo && !media.playerRecordTarget && !media.preferTabRecording){
       extra.push([caption,action]);
@@ -285,9 +294,8 @@ function draw() {
   el("headline").title = title;
   if(waiting.length){
     desc+=' · 还有 '+waiting.length+' 条视频排队等待下载';
-    const last=waiting[waiting.length-1];
-    extra.push(['取消最后一条排队下载',()=>perform('CANCEL_ASSEMBLY',{jobId:last.id})]);
   }
+  drawQueue(el("queue"),waiting,busy,id=>perform("CANCEL_ASSEMBLY",{jobId:id}));
   el("description").textContent = desc;
   primary.textContent = busy ? "正在处理…" : caption;
   primary.disabled = busy || !action;
@@ -357,10 +365,14 @@ async function refresh() {
   try {
     const [newMedia, newState] = await Promise.all([send("MEDIA",{cctvPage:cctvPage(tab?.url) || undefined}), send("STATUS")]);
     if (seq !== refreshSequence) return;
+    discoveryError = false;
+    if (localNotice?.discoveryError) localNotice = null;
     media = newMedia; state = newState;
     if (selectedUrl && !media.items.some(it => it.url === selectedUrl)) selectedUrl = null;
     drawChoices();
-  } catch (e) { feedback(e.message, true); }
+  } catch (e) {
+    if (seq === refreshSequence) { discoveryError = true; feedback(e.message, true); localNotice.discoveryError = true; }
+  }
   finally {
     if (seq === refreshSequence) {
       loading = false; el("refresh").disabled = false; draw();

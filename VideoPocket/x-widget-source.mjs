@@ -75,17 +75,24 @@ function widgetRequest(frameUrl, source) {
 
 // In mixed posts X numbers every attachment, including photos. The official
 // expanded link on a photo may also end in /video/N.
-function orderedAttachments(media, postId) {
+function verifiedPositions(media, postId) {
+  if (!media.length || media.length > 4) return [];
   const allVideos = media.every(m => m?.type === 'video' || m?.type === 'animated_gif');
-  return media.length > 0 && media.length <= 4 && media.every((m,index) => {
-    if (!m || !['photo','video','animated_gif'].includes(m.type)) return false;
-    if (m.expanded_url === undefined) return allVideos;
+  const positions = [];
+  for (const [index,m] of media.entries()) {
+    if (!m || !['photo','video','animated_gif'].includes(m.type)) return [];
+    // Some mixed galleries omit a neighbor's permalink. Its own position
+    // remains unknown, while an explicit canonical link still identifies
+    // the selected attachment. A contradictory link invalidates all slots.
+    if (m.expanded_url === undefined) { positions.push(allVideos); continue; }
     const url = endpoint(m.expanded_url);
-    if (!url) return false;
+    if (!url) return [];
     if (m.type === 'photo') url.pathname = url.pathname.replace(/\/photo\/([1-4])\/?$/, '/video/$1');
     const link = parseXPostLink(url.href);
-    return link?.postId === postId && link.ordinal === index+1;
-  });
+    if (link?.postId !== postId || link.ordinal !== index+1) return [];
+    positions.push(true);
+  }
+  return positions;
 }
 
 function retryDelay(header,limit=3000){
@@ -240,7 +247,15 @@ async function readWidgetPost(frameUrl, source, revalidate, cancel, renderedCove
       text += decoder.decode(value, {stream: true});
     }
     const post = JSON.parse(text + decoder.decode());
-    if(matchesPost(post,postId))return withCardMedia(post);
+    if(matchesPost(post,postId)){
+      const quote=post.quoted_tweet;
+      const quoteId=quote?.id_str ?? (typeof quote?.id==='string' || Number.isSafeInteger(quote?.id)?String(quote.id):null);
+      // A direct quote carries its own card and attachment table. Normalize
+      // that card under its own ID so it participates in counts and choices.
+      const outer=withCardMedia(post);
+      return quoteId!==postId && matchesPost(quote,quoteId)
+        ? {...outer,quoted_tweet:withCardMedia(quote)} : outer;
+    }
     // Only the rendered widget can independently match an original permalink
     // and cover. Pasted links and background lookups require the requested ID.
     if(renderedCover && post?.__typename==='Tweet' && matchesPost(post,post.id_str) &&
@@ -270,8 +285,11 @@ function describeVideos(post, postId, onlyVideo, fromPost=false) {
     label:(author || 'X 帖子 '+postId)+' · '+(item.promoRole==='cover'?'封面片段':'正文片段'),
     detail:item.duration?item.duration+' 秒':'视频'}));
   const media = Array.isArray(post?.mediaDetails) ? post.mediaDetails : [];
-  const videoOrder = !post?.[cardPost] && orderedAttachments(media,postId);
-  return (fromPost?xPostItems(post,postId,videoOrder):xWidgetItems(post,postId)).map(item => {
+  const positions = post?.[cardPost] ? [] : verifiedPositions(media,postId);
+  // xPostItems only uses position as a fallback for rows with expanded_url.
+  // Every such URL was checked above before any positions were returned.
+  return (fromPost?xPostItems(post,postId,positions.includes(true)):xWidgetItems(post,postId)).map(item => {
+    const videoOrder = positions[item.index] === true;
     const duration = post.mediaDetails[item.index].video_info?.duration_millis;
     const seconds = Number.isSafeInteger(duration) && duration > 0 ? Math.round(duration / 1000) : 0;
     const label = (author || 'X 帖子 ' + postId) + ' · ' + (item.mixedClipName || '第 ' + (item.index + 1) + ' 段');
@@ -349,6 +367,19 @@ export async function readXPostLinkItems(postId,source,ordinal,revalidate = fals
   return postLinkItems(post,postId,ordinal,photoOrdinal);
 }
 
+// A gallery can include a direct quote. Each clickable preview must still
+// name an item returned for this post and show distinct artwork.
+export function hasXVisualChoices(link,items){
+  if(link.ordinal!==null || link.photo || items.length<2)return false;
+  const seen=new Set();
+  return items.every(item=>{
+    if((item.parentPostId ?? item.postId)!==link.postId || item.promoRole || !xChoiceThumbnail(item.poster))return false;
+    const key=widgetPoster(item.poster).key;
+    if(seen.has(key))return false;
+    seen.add(key);return true;
+  });
+}
+
 // External pages are offered in the popup only. An explicit attachment link
 // must never silently resolve to a different video on another website.
 export async function readXShareResult(link,source,signal){
@@ -367,8 +398,9 @@ export async function readXShareResult(link,source,signal){
 function postLinkItems(post,postId,ordinal,photoOrdinal){
   if(photoOrdinal!==undefined){
     const media=post?.mediaDetails;
+    const positions=Array.isArray(media)?verifiedPositions(media,postId):[];
     if(!Number.isInteger(photoOrdinal) || photoOrdinal<1 || photoOrdinal>4 || !Array.isArray(media) ||
-      media[photoOrdinal-1]?.type!=='photo' || !orderedAttachments(media,postId))
+      media[photoOrdinal-1]?.type!=='photo' || !positions[photoOrdinal-1] || !positions.every(Boolean))
       throw Error('无法确认链接指向的图片位置，请使用帖子的完整链接。');
     return describeVideos(post,postId,false,true).map(item=>({...item,photoOrdinal}));
   }
@@ -440,7 +472,7 @@ export async function readMissingSearchVideo(postId,source,ordinal,expectedType)
     post.mediaDetails.some(m=>!['video','animated_gif','photo'].includes(m?.type)))return null;
   const slots=post.mediaDetails;
   const index=ordinal==null?(countVideos(post)===1?slots.findIndex(m=>m.type!=='photo'):-1):
-    Number.isInteger(ordinal) && ordinal>=1 && ordinal<=4 && orderedAttachments(slots,postId)?ordinal-1:-1;
+    Number.isInteger(ordinal) && ordinal>=1 && ordinal<=4 && verifiedPositions(slots,postId)[ordinal-1]?ordinal-1:-1;
   const m=slots[index];
   if(!m || m.type==='photo' || (expectedType && m.type!==expectedType) || (m.source_status_id_str!=null && m.source_status_id_str!==postId) ||
     (m.ext_media_availability!=null && m.ext_media_availability.status?.toLowerCase?.()!=='available'))return null;

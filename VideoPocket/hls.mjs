@@ -287,7 +287,54 @@ function segmentPlan(lines, base, live) {
   return {init, segments, duration, targetDuration, sequence, ended:lines.includes('#EXT-X-ENDLIST')};
 }
 
-async function readPlaylist(url, {signal, credentialOrigin, cache},exactPublicUrl=false) {
+// Definitions belong to one playlist. A child must IMPORT values explicitly.
+// Bound expansion before allocating strings containing repeated long values.
+function expandPlaylist(lines, parentVariables) {
+  const variables = new Map();
+  if (!lines.some(line => line.startsWith('#EXT-X-DEFINE:') || line.includes('{$'))) {
+    return {lines, variables};
+  }
+  let remaining = MAX_PLAYLIST;
+  function expand(value) {
+    const pieces = [];
+    let start = 0;
+    for (const match of value.matchAll(/\{\$([a-zA-Z0-9_-]+)\}/g)) {
+      const replacement = variables.get(match[1]);
+      if (replacement === undefined) throw unsupported('播放列表引用了未定义的地址变量');
+      remaining -= Math.max(0, replacement.length - match[0].length);
+      if (remaining < 0) throw unsupported('展开后的播放列表过大');
+      pieces.push(value.slice(start, match.index), replacement);
+      start = match.index + match[0].length;
+    }
+    return start ? pieces.join('') + value.slice(start) : value;
+  }
+  const expanded = lines.map(line => {
+    remaining -= line.length;
+    if (remaining < 0) throw unsupported('展开后的播放列表过大');
+    if (line.startsWith('#EXT-X-DEFINE:')) {
+      const info = attributes(line);
+      const name = info.IMPORT ?? info.NAME ?? info.QUERYPARAM;
+      if (!/^[a-zA-Z0-9_-]+$/.test(name ?? '') || variables.has(name) || variables.size >= 256 ||
+          [info.IMPORT,info.NAME,info.QUERYPARAM].filter(v => v !== undefined).length !== 1) {
+        throw unsupported('播放列表变量声明不受支持');
+      }
+      // Do not copy request query parameters into new addresses.
+      if (info.QUERYPARAM !== undefined) {variables.set(name, undefined); return line;}
+      const value = info.IMPORT !== undefined ? parentVariables?.get(name) :
+        (info.VALUE === undefined ? undefined : expand(info.VALUE));
+      if (value === undefined || /["\u0000-\u001f\u007f]/.test(value)) throw unsupported('播放列表地址变量无效');
+      variables.set(name, value);
+      return line;
+    }
+    if (!line.includes('{$')) return line;
+    if (!line.startsWith('#')) return expand(line);
+    if (!/^#EXT-X-(?:MEDIA|MAP|STREAM-INF):/.test(line)) return line;
+    return line.replace(/"([^"]*)"/g, (_, value) => '"' + expand(value) + '"');
+  });
+  return {lines: expanded, variables};
+}
+
+async function readPlaylist(url, {signal, credentialOrigin, cache, parentVariables},exactPublicUrl=false) {
   const { bytes, finalUrl } = await readBytes(url, {signal, limit: MAX_PLAYLIST, credentialOrigin, cache,exactPublicUrl});
   const lines = new TextDecoder().decode(bytes).split(/\r?\n/).map(line => line.trim()).filter(Boolean);
   if (lines[0] !== '#EXTM3U') throw unsupported('网站返回的内容不是 HLS 播放列表');
@@ -295,8 +342,7 @@ async function readPlaylist(url, {signal, credentialOrigin, cache},exactPublicUr
       (line.startsWith('#EXT-X-KEY:') && attributes(line).METHOD !== 'NONE'))) {
     throw protectedMedia();
   }
-  if (lines.some(line => line.includes('{$'))) throw unsupported('该播放列表使用动态地址变量');
-  return {lines, finalUrl};
+  return {...expandPlaylist(lines, parentVariables), finalUrl};
 }
 
 function checkReplayDuration(plan,expected){
@@ -418,7 +464,7 @@ async function downloadPlaylist(url, options, seen = new Set(), depth = 0, allow
   const {signal} = options;
   if (depth > 4 || seen.has(url) || seen.size >= 24) throw unsupported('清晰度播放列表层级异常');
   seen.add(url);
-  const {lines, finalUrl} = await readPlaylist(url, options);
+  const {lines, finalUrl, variables} = await readPlaylist(url, options);
   if (!lines.some(line => line.startsWith('#EXT-X-STREAM-INF:'))) {
     const edge = options.liveEdges?.find(entry => entry.playlist === url);
     if (edge || !lines.includes('#EXT-X-ENDLIST')) {
@@ -455,8 +501,8 @@ async function downloadPlaylist(url, options, seen = new Set(), depth = 0, allow
   for (const variant of variants(lines, finalUrl).slice(0, 24)) {
     try {
       const file=variant.audioUrl ? await downloadPair(variant.url, variant.audioUrl, {
-        ...options, independent:lines.includes('#EXT-X-INDEPENDENT-SEGMENTS')
-      }) : await downloadPlaylist(variant.url, options, seen, depth + 1, variant.allowSilent);
+        ...options, parentVariables:variables, independent:lines.includes('#EXT-X-INDEPENDENT-SEGMENTS')
+      }) : await downloadPlaylist(variant.url, {...options,parentVariables:variables}, seen, depth + 1, variant.allowSilent);
       if(unavailablePixels>variant.pixels && variant.pixels && !file.warning)
         file.warning='更高清的版本未能下载，已保存 '+variant.width+'×'+variant.height+' 的同一段视频。';
       return file;
@@ -679,7 +725,7 @@ async function checkProviderManifest(selected,signal,cctvPlayer) {
   if (!master.lines.some(line=>line.startsWith('#EXT-X-STREAM-INF:'))) return check(master);
   const listed = variants(master.lines,master.finalUrl);
   if (listed.length > 4 || listed.some(v=>v.audioUrl)) return;
-  const results = await Promise.allSettled(listed.map(async v=>check(await readPlaylist(v.url,options))));
+  const results = await Promise.allSettled(listed.map(async v=>check(await readPlaylist(v.url,{...options,parentVariables:master.variables}))));
   if (results.length && results.every(r=>r.status==='rejected' && r.reason?.name==='IncompatibleMediaError')) {
     throw incompatible();
   }
@@ -750,7 +796,7 @@ async function matchesPlaylist(master, evidence, duration, ranges, options, read
     (!options.liveObservations || !v.audioUrl || evidence.has(v.audioUrl))).slice(0, 4);
   const plans = await Promise.allSettled(children.map(async child => {
     const urls = options.liveObservations && child.audioUrl ? [child.url,child.audioUrl] : [child.url];
-    return Promise.all(urls.map(async url => planFor(await read(url,options),url)));
+    return Promise.all(urls.map(async url => planFor(await read(url,{...options,parentVariables:master.variables}),url)));
   }));
   const family = plans.flatMap(entry => entry.status === 'fulfilled' ? entry.value : []);
   const results = await Promise.allSettled(plans.map(async entry => {
@@ -788,7 +834,7 @@ export async function matchXPlaybackStart({url,asset,evidence,duration},signal){
   const pairs=variants(master.lines,master.finalUrl).filter(v=>v.audioUrl && v.url!==v.audioUrl && seen.has(v.url) && seen.has(v.audioUrl));
   if(pairs.length!==1)return false;
   const tracks=await Promise.all([pairs[0].url,pairs[0].audioUrl].map(async address=>{
-    const list=await readPlaylist(address,options,true);return mediaPlan(list.lines,list.finalUrl);
+    const list=await readPlaylist(address,{...options,parentVariables:master.variables},true);return mediaPlan(list.lines,list.finalUrl);
   }));
   return tracks.every((t,i)=>{
     const first=t.segments[0],prefix=path+(u.pathname.slice(asset.length+2).startsWith('pu/')?'pu/':'')+(i?'aud/':'vid/');
@@ -819,8 +865,11 @@ export async function matchHlsGroup(urls, evidence, duration, signal, ranges, li
   const cached = new Map();
   function read(url, options) {
     const key = options.credentialOrigin + '\n' + url;
-    if (!cached.has(key)) cached.set(key, readPlaylist(url, options));
-    return cached.get(key);
+    const scope = options.parentVariables?.size ? options.parentVariables : null;
+    if (!cached.has(scope)) cached.set(scope, new Map());
+    const cache = cached.get(scope);
+    if (!cache.has(key)) cache.set(key, readPlaylist(url, options));
+    return cache.get(key);
   }
   const optionsFor = url => ({signal, selectedUrl:url, credentialOrigin: new URL(url).origin, liveObservations, cctvPlayer, onLiveEdge,
     cache: liveObservations ? 'no-store' : undefined});
