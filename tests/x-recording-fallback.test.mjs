@@ -3,10 +3,22 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import {readFileSync} from 'node:fs';
 import {xMissingFileResponse} from '../VideoPocket/x-player.mjs';
+import {rememberUnstarted} from '../VideoPocket/x-download-history.mjs';
 import {currentSearchItem} from '../VideoPocket/x-search-item.mjs';
 
 const sender={url:'https://x.com/home',frameId:0,documentId:'page'};
 const request={type:'PAGE_SAVE_CURRENT',playerSrc:'blob:https://x.com/sample',attemptId:'a'.repeat(32)};
+test('an unstarted player download reports its cause without storing the post or media URL',async()=>{
+  const records=[],api={storage:{session:{set:value=>records.push(Object.values(value)[0])}}};
+  const normal={...sender,tab:{incognito:false}};
+  for(const protectedMedia of [false,true]){
+    await rememberUnstarted(api,normal,request,xMissingFileResponse(normal,request,protectedMedia));
+  }
+  await rememberUnstarted(api,{...normal,tab:{incognito:true}},request,xMissingFileResponse(normal,request,false));
+  await rememberUnstarted(api,normal,request,{ok:true,id:7});
+  assert.deepEqual(records.map(r=>r.kind),['missing','protected']);
+  assert(records.every(r=>Object.keys(r).sort().join(',')==='kind,time'));
+});
 test('recording offers are limited to a top-level X request for its own playback, never a cover or protected player',()=>{
   assert.equal(xMissingFileResponse(sender,request,false).offerPlayerRecording,true);
   for(const [s,m,protectedMedia] of [[sender,request,true],[{...sender,frameId:1},request,false],
@@ -55,7 +67,7 @@ function fixture({canRewind=true,solo=false,resources=[]}={}){
     setTimeout:()=>1,clearTimeout(){},clearInterval(){},fetch:async()=>{throw Error('MediaSource');},
     chrome:{runtime:{id:'vp',getURL:s=>'chrome-extension://vp/'+s,onMessage:{addListener:fn=>receiver=fn},
       sendMessage:async m=>{messages.push(m.type);if(m.type==='VP_QUERY_HUD')return {hidden:false};
-        if(m.type==='PAGE_SAVE_CURRENT'){await onLookup?.(m,send);return xMissingFileResponse(sender,m,false);}
+        if(m.type==='PAGE_SAVE_CURRENT')return (await onLookup?.(m,send)) || xMissingFileResponse(sender,m,false);
         return {ok:true};}}},
     videoPocketPlayerRecording:{canOffer:v=>!v.mediaKeys && v.isConnected,canRewind:()=>canRewind,
       async start(v,options){captures.push({video:v,fromStart:options.fromStart});return {};}}
@@ -67,6 +79,7 @@ function fixture({canRewind=true,solo=false,resources=[]}={}){
   };
   const focus=async()=>{document.activeElement=video;await document.fire('focusin',{target:video,composedPath:()=>[video]});await new Promise(setImmediate);};
   return {video,open,focus,buttons,messages,captures,setLookup:fn=>onLookup=fn,
+    receipt:()=>send({type:'VP_X_CURRENT_RECEIPT',page:location.href}),
     load:()=>document.fire('loadstart',{target:video,isTrusted:true,timeStamp:1})};
 }
 
@@ -81,6 +94,16 @@ test('popup returns an actionable message; retry does not capture; only an expli
   await f.buttons[1].fire('click',{isTrusted:true,detail:0});assert.deepEqual(f.captures,[{video:f.video,fromStart:true}]);
 });
 
+test('the popup can recover only the receipt of the same visible player and source',async()=>{
+  const f=fixture();await f.focus();
+  assert.equal((await f.receipt()).id,undefined);
+  f.setLookup(()=>({ok:true,id:71}));
+  assert.equal((await f.open()).id,71);
+  assert.equal((await f.receipt()).id,71);
+  f.video.currentSrc+='-next';
+  assert.equal((await f.receipt()).id,undefined);
+  assert.equal(f.messages.filter(m=>m==='PAGE_SAVE_CURRENT').length,1);
+});
 test('nonseekable player is explicitly offered current-position recording; stale player cannot start',async()=>{
   const f=fixture({canRewind:false});await f.focus();
   assert.match((await f.open()).message,/从当前进度录制/);

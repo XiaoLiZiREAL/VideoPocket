@@ -97,13 +97,25 @@ test('reject mixed fragments, wrong track, malformed data, encrypted events, rel
     const f=fixture();await f.append(init());await f.append(part('one'));await change(f);assert.deepEqual(f.read(),[]);
   }
 });
-test('likes players work after direct and in-document navigation',async()=>{
-  for(const start of ['https://x.com/home','https://x.com/i/history/likes']){
-    const f=fixture(start,'/i/history/likes');
-    await f.append(init());await f.append(part('one'));await f.append(part('two'));
-    assert.deepEqual(f.read(),['one','two'].map(hex));
-    f.ctx.location.pathname='/home';assert.deepEqual(f.read(),[]);
+test('likes and detail players work after direct and in-document navigation',async()=>{
+  for(const path of ['/i/history/likes','/example/status/123','/i/web/status/123/video/1']){
+    for(const start of ['https://x.com/home','https://x.com'+path]){
+      const f=fixture(start,path);
+      await f.append(init());await f.append(part('one'));await f.append(part('two'));
+      assert.deepEqual(f.read(),['one','two'].map(hex));
+      f.ctx.location.pathname='/home';assert.deepEqual(f.read(),[]);
+    }
   }
+});
+test('a short fully buffered VOD can still be saved after looping for a minute',async()=>{
+  const f=fixture('https://x.com/test/status/123');
+  await f.append(init());await f.append(part('one'));await f.append(part('two'));
+  f.source.readyState='ended';f.video.duration=6;
+  f.video.buffered={length:1,start:()=>0,end:()=>6};
+  f.advance(60000);
+  assert.deepEqual(f.read(),['one','two'].map(hex));
+  f.video.buffered.end=()=>3;assert.deepEqual(f.read(),[]);
+  f.video.buffered.end=()=>6;f.source.readyState='open';assert.deepEqual(f.read(),[]);
 });
 test('never hash outside supported timelines or on oversized segments',async()=>{
   for(const url of ['https://example.com/search','https://platform.x.com/search'])

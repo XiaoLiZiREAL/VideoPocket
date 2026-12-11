@@ -4,6 +4,8 @@ const week=7*86400000;
 const origin=/^https:\/\/(?:(?:www|mobile|platform)\.)?(?:twitter|x)\.com\//;
 const prestartKey='x-last-unstarted';
 const unstarted={
+  protected:'播放器已启用内容保护，请使用网站提供的离线功能。',
+  request:'插件处理下载请求时出错。请回到当前视频重试，查看画面上的提示。',
   metadata:'X 暂时没有返回视频信息。稍后回到这段视频，再点一次下载。',
   changed:'插件没能确认还是刚才点的画面。请在想保存的视频上重新点「下载视频」。',
   missing:'没有找到能确认属于该画面的视频文件。可以先播放几秒，再点「下载视频」。'
@@ -13,11 +15,12 @@ const unstarted={
 export async function rememberUnstarted(api,sender,msg,reply){
   if(sender?.tab?.incognito!==false || sender.frameId!==0 || !sender.documentId ||
     !/^https:\/\/(?:(?:www|mobile)\.)?(?:twitter|x)\.com\//.test(sender.url||'') ||
-    !['PAGE_X_FEED_COVER','PAGE_X_STALLED_POST'].includes(msg.type) ||
-    !/^\d{1,22}$/.test(msg.xPost||'') || !/^[0-9a-f]{32}$/.test(msg.attemptId||'') ||
+    !['PAGE_X_FEED_COVER','PAGE_X_STALLED_POST','PAGE_SAVE_CURRENT','PAGE_SAVE'].includes(msg.type) ||
+    (msg.type.startsWith('PAGE_X_') && !/^\d{1,22}$/.test(msg.xPost||'')) || !/^[0-9a-f]{32}$/.test(msg.attemptId||'') ||
     !reply || Number.isInteger(reply.id) || reply.jobId || reply.queued)return;
   const kind=reply.playerChanged===true?'changed':reply.ok===false && reply.temporary===true?'metadata':
-    reply.ok===false && reply.noMatchingXFile===true?'missing':null;
+    reply.ok===false && reply.protectedPlayer===true?'protected':
+    reply.ok===false && reply.noMatchingXFile===true?'missing':reply.ok===false && reply.error?'request':null;
   if(kind)await api.storage.session.set({[prestartKey]:{kind,time:Date.now()}});
 }
 const notes={

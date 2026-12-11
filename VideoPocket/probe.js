@@ -60,7 +60,7 @@
   // Resource Timing's default buffer can fill before a video enters view.
   // Keep only a small in-document window of public X master and video fragment URLs.
   const xMasters=new Map(),xFragments=new Map();
-  const xPlaybackTimeline=()=>/^\/(?:search|hashtag\/[^/]+|i\/history\/likes)\/?$/.test(location.pathname);
+  const xPlaybackTimeline=()=>/^\/(?:search|hashtag\/[^/]+|i\/history\/likes|(?:\w{1,15}|i\/web)\/status\/\d{1,22}(?:\/video\/[1-4])?|i\/videos\/tweet\/\d{1,22})\/?$/.test(location.pathname);
   if(isXFullscreenPage && typeof PerformanceObserver==='function'){
     const observer=new PerformanceObserver(list=>{
       if(!xPlaybackTimeline())return;
@@ -1033,7 +1033,7 @@
 
   chrome.runtime.onMessage.addListener((message, sender, respond) => {
     if (sender.id !== chrome.runtime.id) return;
-    if(message?.type==='VP_X_VISIBLE_SAVE'){
+    if(message?.type==='VP_X_VISIBLE_SAVE' || message?.type==='VP_X_CURRENT_RECEIPT'){
       if((sender.url?sender.url!==chrome.runtime.getURL('popup.html'):sender.origin!==new URL(chrome.runtime.getURL('/')).origin) || window!==window.top ||
         !/^https:\/\/(?:(?:www|mobile)\.)?(?:x|twitter)\.com$/.test(location.origin) || message.page!==location.href){
         respond({error:'网页已切换，请重新打开视频口袋。'});return;
@@ -1047,6 +1047,15 @@
       const playing=visible.filter(v=>!v.paused && !v.ended);
       const choice=xChoice?.page===location.href && (submittedXChoices.has(xChoice) || performance.now()-xChoice.at<=30000) ? xChoice : null;
       const recent=choice?.video.deref();
+      if(message.type==='VP_X_CURRENT_RECEIPT'){
+        const v=choice?(visible.includes(recent)?recent:null):playing.length===1?playing[0]:visible.length===1?visible[0]:null;
+        const attempt=v && downloadAttempts.get(v);
+        if(attempt && attempt.page===location.href && (attempt.stamp.xPost ?? null)===xPostForVideo(v) &&
+           matchesSave(v,attempt.stamp,attempt.stalled)){
+          respond({id:attempt.downloadId,jobId:attempt.jobId});
+        }else respond({});
+        return;
+      }
       if(choice?.loading && recent){
         if(message.photo || (message.postId && message.postId!==choice.stamp.xPost) || (message.ordinal && message.ordinal!==choice.stamp.ordinal)){
           respond({error:'帖子已切换，请在想保存的视频上重新点下载。'});return;
@@ -1716,6 +1725,7 @@
       }finally{attempt.searchFile?.close();delete attempt.searchFile;delete attempt.playingSolo;delete attempt.confirmStalled;delete attempt.confirmScrolled;delete attempt.readPlayback;delete attempt.waitedGuard;if(clear)clear();}
       if(attempt.stalled && response?.stalledAsset)attempt.stalled.asset=response.stalledAsset;
       if(isXFilePage && Number.isInteger(response?.id)){attempt.downloadId=response.id;syncFileProgress();}
+      if(isXFilePage && response?.jobId)attempt.jobId=response.jobId;
       if (attempt.failed) return {error:'文件下载中断，请重试。'};
       if (response?.playerChanged && video === activeVideo && video.isConnected && !hudHidden && !protectedVideo(video)) {
         show(video);

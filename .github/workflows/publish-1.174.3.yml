@@ -1,8 +1,8 @@
-name: Publish VideoPocket 1.174.2
+name: Publish VideoPocket 1.174.3
 on:
   push:
     branches: [main]
-    paths: ['packages/VideoPocket-1.174.2.zip']
+    paths: ['packages/VideoPocket-1.174.3.zip']
   workflow_dispatch:
 
 permissions:
@@ -20,7 +20,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          file=packages/VideoPocket-1.174.2.zip
+          file=packages/VideoPocket-1.174.3.zip
           grep -F "  $file" SHA256SUMS | sha256sum -c -
           unzip -q "$file" -d "$RUNNER_TEMP/package"
           diff -qr VideoPocket "$RUNNER_TEMP/package/VideoPocket"
@@ -31,8 +31,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          file=packages/VideoPocket-1.174.2.zip
+          file=packages/VideoPocket-1.174.3.zip
           cp "$file" "$RUNNER_TEMP/VideoPocket.zip"
-          gh release create v1.174.2 "$file" "$RUNNER_TEMP/VideoPocket.zip" \
-            --target "$GITHUB_SHA" --title '视频口袋 1.174.2' \
-            --notes '在 X 喜欢、搜索和话题页点「下载视频」，优先保存原片；能核对分段时自动合并音画。录制需要另外点选。Windows 用户下载 VideoPocket.zip，解压后运行安装助手即可安装或更新。'
+          gh release create v1.174.3 "$file" "$RUNNER_TEMP/VideoPocket.zip" \
+            --target "$GITHUB_SHA" --title '视频口袋 1.174.3' \
+            --notes '在 X 帖子详情、喜欢、搜索和话题页点「下载视频」，优先保存原片；能核对分段时自动合并音画。录制需要另外点选。Windows 用户下载 VideoPocket.zip，解压后运行安装助手即可安装或更新。'

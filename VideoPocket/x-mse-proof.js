@@ -2,7 +2,7 @@
 // bytes. This is only a cross-check for an original download. No recording,
 // URL lookup, storage, network request or media-key access is performed here.
 (()=>{
-  const timeline=()=>/^\/(?:search|hashtag\/[^/]+|i\/history\/likes)\/?$/.test(location.pathname);
+  const timeline=()=>/^\/(?:search|hashtag\/[^/]+|i\/history\/likes|(?:\w{1,15}|i\/web)\/status\/\d{1,22}(?:\/video\/[1-4])?|i\/videos\/tweet\/\d{1,22})\/?$/.test(location.pathname);
   // X changes timelines without creating a new document. Install the hooks
   // once and check the current route when the player actually uses them.
   if(window!==window.top ||
@@ -152,7 +152,12 @@
     Object.defineProperty(globalThis,'__videoPocketXPlaybackProof',{value:v=>{
       if(!active() || !(v instanceof HTMLVideoElement))return [];
       const s=urls.get(v.currentSrc);if(!s || s.blocked || elements(s)!==v || !clearTracks(s))return [];
-      return s.hashes.filter(h=>performance.now()-h.at<=ttl).map(h=>h.hex);
+      // A short VOD can loop from its completed buffer without another append.
+      // Its final samples still describe this source while the entire clip is buffered.
+      const buffered=v.buffered, duration=v.duration;
+      const complete=s.ref.deref()?.readyState==='ended' && Number.isFinite(duration) && duration>0 &&
+        buffered?.length===1 && buffered.start(0)<=0.1 && buffered.end(0)>=duration-0.1;
+      return s.hashes.filter(h=>complete || performance.now()-h.at<=ttl).map(h=>h.hex);
     }});
   }catch{/* Unsupported or immutable browser APIs leave the download path unchanged. */}
 })();

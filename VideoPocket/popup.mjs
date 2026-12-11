@@ -44,7 +44,8 @@ function drawNotice() {
     delete linkStatus.dataset.jobId;
   }
   syncXLinkNotice(remote);
-  const latest = !remote || (localNotice?.time || 0) > remote.time ? localNotice : remote;
+  const scoped = state.unrelatedXNotice ? null : remote;
+  const latest = !scoped || (localNotice?.time || 0) > scoped.time ? localNotice : scoped;
   const box = el("notice");
   box.hidden = !latest?.message;
   box.firstElementChild.textContent = latest?.message || "";
@@ -354,8 +355,21 @@ async function saveItem(item) {
   }
 }
 
+async function readState() {
+  const next = await send("STATUS");
+  const note = next.notice;
+  if (note && (Number.isInteger(note.id) || note.jobId) && /^https:\/\/(?:(?:www|mobile)\.)?(?:x|twitter)\.com\//.test(tab?.url)) {
+    const receipt = await chrome.tabs.sendMessage(tab.id, {
+      type:'VP_X_CURRENT_RECEIPT', page:tab.url, ...parseXPostLink(tab.url)
+    }, {frameId:0}).catch(()=>null);
+    next.unrelatedXNotice = !(Number.isInteger(note.id) && note.id === receipt?.id ||
+      !!note.jobId && note.jobId === receipt?.jobId);
+  }
+  return next;
+}
+
 async function updateState() {
-  state = await send("STATUS");
+  state = await readState();
 }
 
 async function refresh() {
@@ -363,7 +377,7 @@ async function refresh() {
   const seq = ++refreshSequence;
   el("refresh").disabled = true;
   try {
-    const [newMedia, newState] = await Promise.all([send("MEDIA",{cctvPage:cctvPage(tab?.url) || undefined}), send("STATUS")]);
+    const [newMedia, newState] = await Promise.all([send("MEDIA",{cctvPage:cctvPage(tab?.url) || undefined}), readState()]);
     if (seq !== refreshSequence) return;
     discoveryError = false;
     if (localNotice?.discoveryError) localNotice = null;

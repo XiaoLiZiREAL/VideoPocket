@@ -1537,7 +1537,6 @@ async function handlePage(msg, sender) {
   if(msg.type==='PAGE_X_STALLED_POST' || msg.type==='PAGE_X_FEED_COVER'){
     const reply=(await savePublicXCard(msg,sender)) || {ok:false,noMatchingXFile:true,error:msg.type==='PAGE_X_STALLED_POST'?
       '视频还没加载好，原帖也暂时没有可确认的文件。请播放后再点下载。':'没有匹配到这张封面的视频。'};
-    await rememberUnstarted(chrome,sender,msg,reply).catch(()=>{});
     return reply;
   }
   if (msg.type === 'PAGE_X_WIDGET_LIST' || msg.type === 'PAGE_X_WIDGET_SAVE') return handleXWidget(msg, sender);
@@ -1808,6 +1807,12 @@ chrome.runtime.onMessage.addListener((msg, sender, respond) => {
   else if (sender.tab && ["PAGE_SAVE","PAGE_SAVE_CURRENT","PAGE_OPTIONS","PAGE_PROTECTED","PAGE_RECORD_END","PAGE_JOB","PAGE_FINISH_LIVE",
     "PAGE_PLAYER_BEGIN","PAGE_PLAYER_STARTED","PAGE_PLAYER_CHUNK","PAGE_PLAYER_END","PAGE_X_WIDGET_LIST","PAGE_X_WIDGET_SAVE","PAGE_X_TEXT_CARD_INFO","PAGE_X_TEXT_CARD_SAVE","PAGE_X_FEED_COVER","PAGE_X_STALLED_POST","PAGE_X_FILE_STATUS","PAGE_X_FILE_PROGRESS"].includes(msg.type)) pending = handlePage(msg, sender);
   else return false;
+  if(['PAGE_X_FEED_COVER','PAGE_X_STALLED_POST','PAGE_SAVE_CURRENT','PAGE_SAVE'].includes(msg.type) && sender.tab && isXPlayerFrame(sender.url)){
+    pending=pending.catch(fail).then(async reply=>{
+      await rememberUnstarted(chrome,sender,msg,reply).catch(()=>{});
+      return reply;
+    });
+  }
   pending.then(respond, error => respond(fail(error)));
   return true;
 });

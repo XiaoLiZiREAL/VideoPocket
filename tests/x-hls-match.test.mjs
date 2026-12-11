@@ -52,7 +52,7 @@ test('two same-length players are distinguished by the clicked media bytes',asyn
   assert.deepEqual(await matchXPlaybackSegments(input),{url:a.master,asset:'ext_tw_video/123'});
   assert(calls.every(([,opts])=>opts.credentials==='omit' && opts.redirect==='error' && opts.referrerPolicy==='no-referrer'));
 });
-test('likes download confirms the clicked document and player before and after resolving',async t=>{
+test('likes and post details confirm the clicked document and player before and after resolving',async t=>{
   const a=bundle('123'),documentId='likes-doc',playerSrc='blob:https://x.com/test';
   mock(t,a.files);
   let confirmations=0;
@@ -67,9 +67,11 @@ test('likes download confirms the clicked document and player before and after r
       return [{frameId:0,documentId,result:a.proofs}];
     }}
   };
-  assert.deepEqual(await findPlayingHls(api,{url:'https://x.com/i/history/likes',documentId,tab:{id:7},frameId:0},
-    {type:'PAGE_SAVE_CURRENT',playerSrc,attemptId:'f'.repeat(32)}),{url:a.master,asset:'ext_tw_video/123'});
-  assert.equal(confirmations,2);
+  for(const path of ['/i/history/likes','/example/status/123','/i/web/status/123/video/2']){
+    assert.deepEqual(await findPlayingHls(api,{url:'https://x.com'+path,documentId,tab:{id:7},frameId:0},
+      {type:'PAGE_SAVE_CURRENT',playerSrc,attemptId:'f'.repeat(32)}),{url:a.master,asset:'ext_tw_video/123'});
+  }
+  assert.equal(confirmations,6);
 });
 test('a preloaded clip of another length cannot cancel the selected player',async t=>{
   const a=bundle('101'),b=bundle('202','other');
