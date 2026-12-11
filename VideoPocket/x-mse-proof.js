@@ -2,8 +2,10 @@
 // bytes. This is only a cross-check for an original download. No recording,
 // URL lookup, storage, network request or media-key access is performed here.
 (()=>{
-  const timeline=()=>/^\/(?:search|hashtag\/[^/]+)\/?$/.test(location.pathname);
-  if(window!==window.top || !timeline() ||
+  const timeline=()=>/^\/(?:search|hashtag\/[^/]+|i\/history\/likes)\/?$/.test(location.pathname);
+  // X changes timelines without creating a new document. Install the hooks
+  // once and check the current route when the player actually uses them.
+  if(window!==window.top ||
     !/^https:\/\/(?:(?:www|mobile)\.)?(?:x|twitter)\.com$/.test(location.origin) ||
     globalThis.__videoPocketXPlaybackProof || !globalThis.MediaSource ||
     !globalThis.SourceBuffer || !globalThis.crypto?.subtle || typeof WeakRef!=='function')return;

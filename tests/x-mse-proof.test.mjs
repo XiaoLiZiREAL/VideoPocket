@@ -29,7 +29,7 @@ test('hashtag timeline retains proof for the selected video',async()=>{
   await f.append(init()); await f.append(part('one')); await f.append(part('two'));
   assert.deepEqual(f.read(),['one','two'].map(hex));
 });
-function fixture(url='https://x.com/search?q=example'){
+function fixture(url='https://x.com/search?q=example',playerPath){
   const videos=[];let time=0,serial=0,fail=false;const digests=[];
   class Events{
     constructor(){this.fns=new Map();}
@@ -55,6 +55,7 @@ function fixture(url='https://x.com/search?q=example'){
       digest(...args){const p=webcrypto.subtle.digest(...args);digests.push(p);return p;}
     }},addEventListener(){}});
   vm.runInContext(script,ctx);
+  if(playerPath)ctx.location.pathname=playerPath;
   const source=new MS(),blob=ObjectURLs.createObjectURL(source);
   const video=Object.assign(new HVideo(),{ownerDocument:document,isConnected:true,currentSrc:blob});videos.push(video);
   const buffer=source.addSourceBuffer('video/mp4; codecs="avc1"');
@@ -96,9 +97,19 @@ test('reject mixed fragments, wrong track, malformed data, encrypted events, rel
     const f=fixture();await f.append(init());await f.append(part('one'));await change(f);assert.deepEqual(f.read(),[]);
   }
 });
-test('never enable outside X search and never hash oversized segments',async()=>{
-  for(const url of ['https://example.com/search','https://x.com/home','https://platform.x.com/search'])
+test('likes players work after direct and in-document navigation',async()=>{
+  for(const start of ['https://x.com/home','https://x.com/i/history/likes']){
+    const f=fixture(start,'/i/history/likes');
+    await f.append(init());await f.append(part('one'));await f.append(part('two'));
+    assert.deepEqual(f.read(),['one','two'].map(hex));
+    f.ctx.location.pathname='/home';assert.deepEqual(f.read(),[]);
+  }
+});
+test('never hash outside supported timelines or on oversized segments',async()=>{
+  for(const url of ['https://example.com/search','https://platform.x.com/search'])
     assert.equal(fixture(url).ctx.__videoPocketXPlaybackProof,undefined);
+  const home=fixture('https://x.com/home');await home.append(init());await home.append(part('ignored'));
+  assert.deepEqual(home.read(),[]);assert.equal(home.digests.length,0);
   const f=fixture();await f.append(init());await f.append(part(Buffer.alloc(4*1024*1024)));
   assert.deepEqual(f.read(),[]);assert.equal(f.digests.length,0);
 });

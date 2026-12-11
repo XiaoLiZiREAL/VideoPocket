@@ -60,7 +60,7 @@
   // Resource Timing's default buffer can fill before a video enters view.
   // Keep only a small in-document window of public X master and video fragment URLs.
   const xMasters=new Map(),xFragments=new Map();
-  const xPlaybackTimeline=()=>/^\/(?:search|hashtag\/[^/]+)\/?$/.test(location.pathname);
+  const xPlaybackTimeline=()=>/^\/(?:search|hashtag\/[^/]+|i\/history\/likes)\/?$/.test(location.pathname);
   if(isXFullscreenPage && typeof PerformanceObserver==='function'){
     const observer=new PerformanceObserver(list=>{
       if(!xPlaybackTimeline())return;

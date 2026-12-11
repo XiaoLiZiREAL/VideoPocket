@@ -5,7 +5,7 @@ import {matchXPlaybackSegments} from './x-hls-match.mjs';
 export async function findPlayingHls(api,sender,msg,signal) {
   const page=new URL(sender.url);
   if(page.protocol!=='https:' || !/^(?:(?:www|mobile)\.)?(?:x|twitter)\.com$/.test(page.host) ||
-     !/^\/(?:search|hashtag\/[^/]+)\/?$/.test(page.pathname) || sender.frameId!==0 || !sender.documentId ||
+     !/^\/(?:search|hashtag\/[^/]+|i\/history\/likes)\/?$/.test(page.pathname) || sender.frameId!==0 || !sender.documentId ||
      msg.type!=='PAGE_SAVE_CURRENT' || !/^[0-9a-f]{32}$/.test(msg.attemptId || '') ||
      !msg.playerSrc?.startsWith('blob:'+page.origin+'/'))return;
   const confirm=()=>api.tabs.sendMessage(sender.tab.id,{type:'VP_CONFIRM_PLAYER',

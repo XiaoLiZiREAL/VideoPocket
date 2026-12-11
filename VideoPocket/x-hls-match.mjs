@@ -69,7 +69,7 @@ function pairs(lines, parent) {
   requireValid(tracks.length > 0);
   return tracks;
 }
-function vod(lines, parent, kind, duration) {
+function vod(lines, parent, kind) {
   let pending=false, seconds=0, init;
   const urls=new Set();
   requireValid(lines.at(-1) === '#EXT-X-ENDLIST' && !lines.some(l=>l.startsWith('#EXT-X-STREAM-INF:')));
@@ -87,7 +87,7 @@ function vod(lines, parent, kind, duration) {
       requireValid(init && pending && !urls.has(url)); urls.add(url); pending=false;
     }
   }
-  requireValid(init && !pending && urls.size && Math.abs(seconds-duration) <= Math.min(1,Math.max(.3,duration*.01)));
+  requireValid(init && !pending && urls.size && Number.isFinite(seconds));
   return {init,urls,seconds};
 }
 function trackId(bytes, kind) {
@@ -155,7 +155,7 @@ export async function matchXPlaybackSegments({masters,fragments,proofs,duration}
       return memo.get(key);
     }
     async function plan(child,kind) {
-      return cached(kind+child.url,async()=>vod(playlist(await read(child,384*1024)),child,kind,duration));
+      return cached(kind+child.url,async()=>vod(playlist(await read(child,384*1024)),child,kind));
     }
     async function idFor(child,kind) {
       return cached(kind+child.init.url,async()=>trackId(await read(child.init,256*1024),kind));
@@ -166,7 +166,11 @@ export async function matchXPlaybackSegments({masters,fragments,proofs,duration}
       if(possible.length<2) continue;
       const options=pairs(playlist(await read(root,128*1024)),root), hits=new Set();
       for(const option of options) {
-        const v=await plan(option.video,'vide'), a=await plan(option.sound,'soun');
+        const tolerance=Math.min(1,Math.max(.3,duration*.01));
+        const v=await plan(option.video,'vide');
+        if(Math.abs(v.seconds-duration)>tolerance)continue;
+        const a=await plan(option.sound,'soun');
+        if(Math.abs(a.seconds-duration)>tolerance)continue;
         requireValid(Math.abs(v.seconds-a.seconds)<=1);
         const members=possible.filter(f=>v.urls.has(f.url));
         if(!members.length)continue;

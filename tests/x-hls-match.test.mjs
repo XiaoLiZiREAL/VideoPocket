@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {matchXPlaybackSegments} from '../VideoPocket/x-hls-match.mjs';
+import {findPlayingHls} from '../VideoPocket/x-playback-hls.mjs';
 
 const uint=(...n)=>{const out=Buffer.alloc(n.length*4);n.forEach((x,i)=>out.writeUInt32BE(x,i*4));return out;};
 const box=(type,...data)=>{const b=Buffer.concat(data);return Buffer.concat([uint(8+b.length),Buffer.from(type),b]);};
@@ -50,6 +51,34 @@ test('two same-length players are distinguished by the clicked media bytes',asyn
   const input={...a.input,masters:[b.master,a.master],fragments:[...b.fragments,...a.fragments]};
   assert.deepEqual(await matchXPlaybackSegments(input),{url:a.master,asset:'ext_tw_video/123'});
   assert(calls.every(([,opts])=>opts.credentials==='omit' && opts.redirect==='error' && opts.referrerPolicy==='no-referrer'));
+});
+test('likes download confirms the clicked document and player before and after resolving',async t=>{
+  const a=bundle('123'),documentId='likes-doc',playerSrc='blob:https://x.com/test';
+  mock(t,a.files);
+  let confirmations=0;
+  const api={
+    tabs:{async sendMessage(tab,message,target){
+      assert.equal(tab,7);assert.equal(target.documentId,documentId);
+      assert.equal(message.playerSrc,playerSrc);confirmations++;
+      return {ok:true,...a.input};
+    }},
+    scripting:{async executeScript({target,args}){
+      assert.deepEqual(target.documentIds,[documentId]);assert.deepEqual(args,[playerSrc]);
+      return [{frameId:0,documentId,result:a.proofs}];
+    }}
+  };
+  assert.deepEqual(await findPlayingHls(api,{url:'https://x.com/i/history/likes',documentId,tab:{id:7},frameId:0},
+    {type:'PAGE_SAVE_CURRENT',playerSrc,attemptId:'f'.repeat(32)}),{url:a.master,asset:'ext_tw_video/123'});
+  assert.equal(confirmations,2);
+});
+test('a preloaded clip of another length cannot cancel the selected player',async t=>{
+  const a=bundle('101'),b=bundle('202','other');
+  for(const track of [b.video,b.audio])b.files.set(track,b.files.get(track).replace('10.733','30.5'));
+  mock(t,new Map([...a.files,...b.files]));
+  for(const masters of [[a.master,b.master],[b.master,a.master]]){
+    assert.deepEqual(await matchXPlaybackSegments({...a.input,masters,fragments:[...b.fragments,...a.fragments]}),
+      {url:a.master,asset:'ext_tw_video/101'});
+  }
 });
 test('ambiguous roots and two players serving identical video bytes do not match',async t=>{
   const a=bundle('101'),b=bundle('202'),files=new Map([...a.files,...b.files]);mock(t,files);
